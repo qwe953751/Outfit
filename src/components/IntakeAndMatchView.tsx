@@ -14,11 +14,10 @@ import {
   Table2,
   Upload,
 } from 'lucide-react';
-import { CategoryType, StyleId, WardrobeItem } from '../types';
+import { CategoryType, WardrobeItem } from '../types';
 import { DeviceTier } from './AppShell';
 
 interface IntakeAndMatchViewProps {
-  styleId: StyleId;
   device: DeviceTier;
   initialTab: 'upload' | 'match';
   items: WardrobeItem[];
@@ -31,7 +30,6 @@ interface IntakeAndMatchViewProps {
 const CATEGORIES: CategoryType[] = ['外套', '上衣', '褲裙', '洋裝', '鞋', '包', '配件'];
 
 export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
-  styleId,
   device,
   initialTab,
   items,
@@ -153,20 +151,14 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Header + Mode Tabs */}
-      <div
-        className={`flex flex-wrap items-end justify-between gap-4 ${
-          styleId === 'atelier' ? 'border-b border-[var(--border-subtle)] pb-4' : ''
-        }`}
-      >
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
         <div>
-          {styleId === 'atelier' && (
-            <div className="ui-mono mb-1 text-[10px] tracking-[0.2em] uppercase text-[var(--text-muted)]">
-              F02 INTAKE & R04 VISUAL CLOSET LOOKUP
-            </div>
-          )}
+          <div className="ui-mono mb-1 text-[10px] tracking-[0.2em] uppercase text-[var(--text-muted)]">
+            F02 INTAKE & R04 VISUAL CLOSET LOOKUP
+          </div>
           <h1
             className={`ui-display font-semibold tracking-tight ${
-              styleId === 'atelier' ? (isMobile ? 'text-2xl' : 'text-4xl') : 'text-2xl'
+              isMobile ? 'text-2xl' : 'text-3xl lg:text-4xl'
             }`}
           >
             單品入庫與拍照找衣

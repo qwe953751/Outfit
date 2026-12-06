@@ -15,14 +15,12 @@ import {
   CategoryType,
   SelectedConstraint,
   SelectionRole,
-  StyleId,
   WardrobeItem,
   WearStatus,
 } from '../types';
 import { DeviceTier } from './AppShell';
 
 interface WardrobeViewProps {
-  styleId: StyleId;
   device: DeviceTier;
   items: WardrobeItem[];
   selectedConstraints: SelectedConstraint[];
@@ -42,7 +40,6 @@ const ROLE_META: Record<SelectionRole, { label: string; desc: string }> = {
 };
 
 export const WardrobeView: React.FC<WardrobeViewProps> = ({
-  styleId,
   device,
   items,
   selectedConstraints,
@@ -92,33 +89,19 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
     ? 'grid-cols-2 gap-3'
     : isTablet
       ? 'grid-cols-3 gap-4'
-      : styleId === 'atelier'
-        ? 'grid-cols-4 gap-6'
-        : 'grid-cols-4 gap-4';
+      : 'grid-cols-4 xl:grid-cols-5 gap-5';
 
   return (
     <div className="space-y-5">
-      {/* Header Row — tailored per style */}
-      <div
-        className={`flex flex-wrap items-end justify-between gap-4 ${
-          styleId === 'atelier' ? 'border-b border-[var(--border-subtle)] pb-5' : ''
-        }`}
-      >
+      {/* Header Row */}
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
         <div>
-          {styleId === 'atelier' && (
-            <div className="ui-mono mb-1 text-[10px] tracking-[0.2em] uppercase text-[var(--text-muted)]">
-              PRIVATE ARCHIVE · R03 MULTI-SELECT CATALOG
-            </div>
-          )}
+          <div className="ui-mono mb-1 text-[10px] tracking-[0.2em] uppercase text-[var(--text-muted)]">
+            PRIVATE ARCHIVE · R03 MULTI-SELECT CATALOG
+          </div>
           <h1
             className={`ui-display font-semibold tracking-tight ${
-              styleId === 'atelier'
-                ? isMobile
-                  ? 'text-2xl'
-                  : 'text-4xl'
-                : isMobile
-                  ? 'text-xl'
-                  : 'text-2xl'
+              isMobile ? 'text-2xl' : 'text-3xl lg:text-4xl'
             }`}
           >
             我的私人衣櫃
@@ -259,13 +242,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
 
       {/* Selected Today's Styling Tray */}
       {selectedConstraints.length > 0 && (
-        <div
-          className={`ui-surface flex flex-wrap items-center justify-between gap-3 p-3.5 ${
-            styleId === 'nocturne'
-              ? 'nocturne-glow border-[var(--border-strong)]'
-              : 'border-[var(--accent)]/35 bg-[var(--accent-soft)]/45'
-          }`}
-        >
+        <div className="ui-surface flex flex-wrap items-center justify-between gap-3 border-[var(--accent)]/35 bg-[var(--accent-soft)]/45 p-3.5">
           <div className="flex flex-wrap items-center gap-2">
             <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)]">
               <Sparkles className="h-3.5 w-3.5" />
@@ -331,18 +308,12 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
               onClick={() => onOpenItem(item)}
               className={`group ui-surface relative flex cursor-pointer flex-col overflow-hidden transition duration-200 ${
                 role
-                  ? styleId === 'nocturne'
-                    ? 'ring-1 ring-[var(--accent)] nocturne-glow'
-                    : 'ring-2 ring-[var(--accent)]'
+                  ? 'ring-2 ring-[var(--accent)]'
                   : 'hover:-translate-y-0.5 hover:border-[var(--border-strong)]'
               } ${isUnavailable ? 'opacity-70' : ''}`}
             >
               {/* Image Plinth */}
-              <div
-                className={`relative aspect-[3/4] w-full overflow-hidden ui-plinth ${
-                  styleId === 'nocturne' ? 'm-2 w-[calc(100%-1rem)] rounded-lg' : ''
-                }`}
-              >
+              <div className="relative aspect-[3/4] w-full overflow-hidden ui-plinth">
                 <img
                   src={item.photos[0]?.url}
                   alt={item.name}
@@ -351,15 +322,9 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
 
                 {/* Top-Left Badge */}
                 <div className="absolute left-2.5 top-2.5 flex flex-wrap gap-1">
-                  {styleId === 'atelier' ? (
-                    <span className="bg-[var(--bg-canvas)]/90 px-2 py-0.5 ui-mono text-[10px] tracking-wider text-[var(--text-primary)] backdrop-blur-xs">
-                      NO.{String(idx + 1).padStart(2, '0')}
-                    </span>
-                  ) : (
-                    <span className="ui-pill bg-black/65 px-2 py-0.5 ui-mono text-[10px] text-white backdrop-blur-xs">
-                      {item.category}
-                    </span>
-                  )}
+                  <span className="bg-[var(--bg-canvas)]/90 px-2 py-0.5 ui-mono text-[10px] tracking-wider text-[var(--text-primary)] backdrop-blur-xs">
+                    NO.{String(idx + 1).padStart(2, '0')}
+                  </span>
                   {isUnavailable && (
                     <span className="ui-pill bg-amber-600/90 px-2 py-0.5 text-[10px] font-semibold text-white">
                       {item.wearStatus}
@@ -411,11 +376,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
                       title={item.color}
                     />
                   </div>
-                  <h3
-                    className={`mt-1 line-clamp-2 font-semibold leading-snug ${
-                      styleId === 'atelier' ? 'ui-display text-[15px]' : 'text-xs sm:text-sm'
-                    }`}
-                  >
+                  <h3 className="ui-display mt-1 line-clamp-2 text-[15px] font-semibold leading-snug">
                     {item.name}
                   </h3>
                 </div>

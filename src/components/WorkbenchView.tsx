@@ -4,17 +4,18 @@ import {
   Bookmark,
   Check,
   CheckCircle2,
+  Columns2,
   ExternalLink,
   History,
   Image as ImageIcon,
   Layers,
   Lock,
   MessageSquare,
+  Rows2,
   Send,
   ShieldCheck,
   Sparkles,
   Tag,
-  Thermometer,
   ThumbsDown,
   ThumbsUp,
   TrendingUp,
@@ -28,14 +29,15 @@ import {
   OutfitSlot,
   PreferenceRule,
   SelectedConstraint,
-  StyleId,
   UserProfile,
   WardrobeItem,
+  WeatherData,
 } from '../types';
 import { DeviceTier } from './AppShell';
+import { WeatherWidget } from './WeatherWidget';
+import { CityPreset } from '../utils/weather';
 
 interface WorkbenchViewProps {
-  styleId: StyleId;
   device: DeviceTier;
   currentUser: UserProfile;
   items: WardrobeItem[];
@@ -49,7 +51,21 @@ interface WorkbenchViewProps {
   onSelectProposal: (proposalId: string) => void;
   onSwitchProposalVersion: (proposalId: string, version: number) => void;
   messages: ChatMessage[];
-  onSendPrompt: (prompt: string, opts: { occasion: string; temp: number; wantTrends: boolean }) => void;
+  weather: WeatherData;
+  weatherLoading: boolean;
+  weatherGeoError: string | null;
+  onRequestGeolocation: () => void;
+  onSelectCity: (city: {
+    name: string;
+    region?: string;
+    lat: number;
+    lon: number;
+    fallbackPreset?: CityPreset;
+  }) => void;
+  onSendPrompt: (
+    prompt: string,
+    opts: { occasion: string; weather: WeatherData; wantTrends: boolean }
+  ) => void;
   onOpenItem: (item: WardrobeItem) => void;
   onOpenUnownedModal: (proposalId: string, slotIndex: number, slot: OutfitSlot) => void;
   onSaveProposal: (proposal: OutfitProposal) => void;
@@ -63,7 +79,6 @@ const OCCASION_PRESETS = ['休閒聚餐', '週末咖啡', '商務會議', '雨�
 const FEEDBACK_REASONS = ['配色協調', '比例修長', '久走舒適', '太正式', '鞋不便走', '怕太熱'];
 
 export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
-  styleId,
   device,
   currentUser,
   items,
@@ -77,6 +92,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   onSelectProposal,
   onSwitchProposalVersion,
   messages,
+  weather,
+  weatherLoading,
+  weatherGeoError,
+  onRequestGeolocation,
+  onSelectCity,
   onSendPrompt,
   onOpenItem,
   onOpenUnownedModal,
@@ -87,10 +107,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   onGoInspirations,
 }) => {
   const [occasion, setOccasion] = useState('休閒聚餐');
-  const [temp, setTemp] = useState(21);
   const [wantTrends, setWantTrends] = useState(true);
   const [promptInput, setPromptInput] = useState('');
-  const [mobileGroupTab, setMobileGroupTab] = useState<'all' | 'ai_best' | 'my_wardrobe'>('all');
+  const [groupFilter, setGroupFilter] = useState<'all' | 'ai_best' | 'my_wardrobe'>('all');
+  const [splitColumns, setSplitColumns] = useState(true);
   const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
   const [expandedFeedbackId, setExpandedFeedbackId] = useState<string | null>(null);
   const [showLowClosetDemo, setShowLowClosetDemo] = useState(false);
@@ -113,13 +133,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     return showLowClosetDemo ? list.slice(0, 2) : list;
   }, [proposals, showLowClosetDemo]);
 
-  const selectedProposal = proposals.find((p) => p.proposalId === selectedProposalId) || proposals[0];
+  const selectedProposal =
+    proposals.find((p) => p.proposalId === selectedProposalId) || proposals[0];
   const activePrefs = preferences.filter((p) => p.enabled);
 
   const handleSubmitPrompt = (text?: string) => {
     const finalText = (text ?? promptInput).trim();
     if (!finalText) return;
-    onSendPrompt(finalText, { occasion, temp, wantTrends });
+    onSendPrompt(finalText, { occasion, weather, wantTrends });
     if (!text) setPromptInput('');
   };
 
@@ -146,9 +167,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           isMobile ? 'p-3.5' : 'p-4'
         } ${
           isSelected
-            ? styleId === 'nocturne'
-              ? 'ring-1 ring-[var(--accent)] nocturne-glow'
-              : 'ring-2 ring-[var(--accent)]'
+            ? 'ring-2 ring-[var(--accent)]'
             : 'hover:border-[var(--border-strong)]'
         }`}
       >
@@ -187,39 +206,39 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 </div>
               )}
             </div>
-            <h3
-              className={`font-semibold leading-snug ${
-                styleId === 'atelier' ? 'ui-display text-lg' : 'text-sm sm:text-base'
-              }`}
-            >
+            <h3 className="ui-display text-lg font-semibold leading-snug sm:text-[19px]">
               {proposal.title}
             </h3>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {isSelected && (
-              <span className="ui-pill ui-accent-btn px-2 py-0.5 text-[10px] font-semibold">
-                續聊鎖定中
-              </span>
-            )}
-          </div>
+          {isSelected && (
+            <span className="ui-pill ui-accent-btn px-2 py-0.5 text-[10px] font-semibold">
+              續聊鎖定中
+            </span>
+          )}
         </div>
 
         {/* Version diff badge */}
         {activeVer.changeNote && (
-          <div className="mt-2 flex items-center gap-1.5 rounded-md bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)]">
+          <div className="mt-2 flex items-center gap-1.5 rounded-xs bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)]">
             <History className="h-3 w-3 shrink-0" />
             <span>{activeVer.changeNote}</span>
           </div>
         )}
 
         {/* Outfit Garment Thumbnails Strip */}
-        <div className="mt-3 grid grid-cols-4 gap-2 sm:grid-cols-5">
+        <div
+          className={`mt-3 grid gap-2 ${
+            activeVer.slots.length <= 4 ? 'grid-cols-4' : 'grid-cols-4 sm:grid-cols-5'
+          }`}
+        >
           {activeVer.slots.map((slot, idx) => {
             const item = slot.itemId ? itemMap.get(slot.itemId) : undefined;
             const isPending = slot.status === 'unowned_pending';
             const isUnlisted = slot.status === 'owned_unlisted';
-            const isLocked = slot.itemId && constraints.some((c) => c.itemId === slot.itemId && c.role === 'must');
+            const isLocked =
+              slot.itemId &&
+              constraints.some((c) => c.itemId === slot.itemId && c.role === 'must');
 
             return (
               <button
@@ -235,18 +254,18 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 }}
                 className={`group flex flex-col overflow-hidden text-left transition ${
                   isPending
-                    ? 'rounded-lg border border-dashed border-[var(--warn)] bg-[var(--warn-soft)]/50 p-1'
+                    ? 'border border-dashed border-[var(--warn)] bg-[var(--warn-soft)]/50 p-1'
                     : isUnlisted
-                      ? 'rounded-lg border border-[var(--ok)]/50 bg-[var(--ok-soft)]/40 p-1'
-                      : 'rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1 hover:border-[var(--border-strong)]'
+                      ? 'border border-[var(--ok)]/50 bg-[var(--ok-soft)]/40 p-1'
+                      : 'border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1 hover:border-[var(--border-strong)]'
                 }`}
               >
-                <div className="relative aspect-[3/4] w-full overflow-hidden rounded ui-plinth">
+                <div className="relative aspect-[3/4] w-full overflow-hidden ui-plinth">
                   {item?.photos[0]?.url ? (
                     <img
                       src={item.photos[0].url}
                       alt={slot.label}
-                      className="h-full w-full object-cover transition group-hover:scale-105"
+                      className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                     />
                   ) : slot.unownedPreviewUrl ? (
                     <img
@@ -299,7 +318,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         {/* F03A Callout if unowned pending */}
         {hasPendingUnowned && (
           <div
-            className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--warn)]/35 bg-[var(--warn-soft)] px-2.5 py-2 text-[11px]"
+            className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border border-[var(--warn)]/35 bg-[var(--warn-soft)] px-2.5 py-2 text-[11px]"
             onClick={(e) => e.stopPropagation()}
           >
             <span className="font-medium text-[var(--warn)]">
@@ -320,7 +339,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         {/* Trend Citation if enabled */}
         {wantTrends && proposal.trendCitation && (
           <div
-            className="mt-2.5 flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-[11px]"
+            className="mt-2.5 flex items-start gap-2 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-[11px]"
             onClick={(e) => e.stopPropagation()}
           >
             <TrendingUp className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
@@ -351,7 +370,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           ))}
         </div>
 
-        {/* Action Row: Quick Refine, Feedback, Preference, Save */}
+        {/* Action Row */}
         <div
           className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3"
           onClick={(e) => e.stopPropagation()}
@@ -434,14 +453,16 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           </button>
         </div>
 
-        {/* Inline Feedback Reason Selector (F07 / R13) */}
+        {/* Inline Feedback Reason Selector */}
         {expandedFeedbackId === proposal.proposalId && (
           <div
-            className="mt-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-[11px]"
+            className="mt-2.5 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-[11px]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-1.5 flex items-center justify-between text-[var(--text-muted)]">
-              <span>補充這次評價原因（連結至 {proposal.code} v{activeVer.version}）：</span>
+              <span>
+                補充這次評價原因（連結至 {proposal.code} v{activeVer.version}）：
+              </span>
               <button onClick={() => setExpandedFeedbackId(null)}>
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -479,58 +500,46 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   };
 
   return (
-    <div className="space-y-5">
-      {/* Page Title & Full-Catalog Status Banner */}
-      <div
-        className={`flex flex-wrap items-end justify-between gap-3 ${
-          styleId === 'atelier' ? 'border-b border-[var(--border-subtle)] pb-4' : ''
-        }`}
-      >
-        <div>
-          {styleId === 'atelier' && (
-            <div className="ui-mono mb-1 text-[10px] tracking-[0.2em] uppercase text-[var(--text-muted)]">
-              F03 DUAL-TRACK STYLING WORKBENCH
-            </div>
-          )}
+    <div
+      className={
+        isDesktop
+          ? 'flex h-[calc(100vh-4.6rem)] min-h-[620px] flex-col gap-3'
+          : 'space-y-4'
+      }
+    >
+      {/* Compact Page Title & Full-Catalog Status Banner */}
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-subtle)] pb-2.5">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
           <h1
             className={`ui-display font-semibold tracking-tight ${
-              styleId === 'atelier'
-                ? isMobile
-                  ? 'text-2xl'
-                  : 'text-4xl'
-                : isMobile
-                  ? 'text-xl'
-                  : 'text-2xl'
+              isMobile ? 'text-2xl' : 'text-2xl lg:text-3xl'
             }`}
           >
             今日搭配工作台
           </h1>
-          <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            問一次「今天怎麼穿」，同頁直出「AI 最佳 3–5 套」與「依我的衣櫃 3 套」，點選任一套即可續聊微調。
+          <p className="text-xs text-[var(--text-secondary)]">
+            問一次「今天怎麼穿」，同頁直出 AI 最佳與依我的衣櫃兩組提案，點選任一套即可續聊微調。
           </p>
         </div>
 
-        {/* Full Catalog Verification Pill (R08) */}
-        <div className="ui-surface flex items-center gap-2.5 px-3 py-2 text-xs">
-          <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--ok)]" />
-          <div>
-            <div className="font-semibold text-[var(--text-primary)]">
-              全圖讀取已核對：
-              <span className="ui-mono text-[var(--ok)]">
-                {currentUser.totalPhotos}/{currentUser.totalPhotos}
-              </span>
-            </div>
-            <div className="ui-mono text-[10px] text-[var(--text-muted)]">
-              單品 {currentUser.itemPhotos} · 靈感 {currentUser.inspirationPhotos} · 實穿{' '}
-              {currentUser.wearPhotos}
-            </div>
-          </div>
+        <div className="ui-surface flex items-center gap-2 px-2.5 py-1.5 text-xs">
+          <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
+          <span className="font-semibold text-[var(--text-primary)]">
+            全圖核對{' '}
+            <span className="ui-mono text-[var(--ok)]">
+              {currentUser.totalPhotos}/{currentUser.totalPhotos}
+            </span>
+          </span>
+          <span className="hidden ui-mono text-[10px] text-[var(--text-muted)] sm:inline">
+            （單品 {currentUser.itemPhotos} · 靈感 {currentUser.inspirationPhotos} · 實穿{' '}
+            {currentUser.wearPhotos}）
+          </span>
         </div>
       </div>
 
-      {/* Top Styling Conditions Bar (R05 / R06) */}
-      <section className="ui-surface p-3.5 sm:p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+      {/* Top Styling Conditions Bar (Occasion + Live Auto/City Weather + Trends + Constraints) */}
+      <section className="shrink-0 ui-surface px-3 py-2.5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           {/* Occasion chips */}
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] font-medium text-[var(--text-muted)]">場合：</span>
@@ -552,21 +561,15 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             })}
           </div>
 
-          {/* Manual Temp + Trend Toggle */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="ui-pill flex items-center gap-2 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1 text-xs">
-              <Thermometer className="h-3.5 w-3.5 text-[var(--accent)]" />
-              <span className="ui-mono font-semibold">{temp}°C</span>
-              <input
-                type="range"
-                min={10}
-                max={34}
-                value={temp}
-                onChange={(e) => setTemp(Number(e.target.value))}
-                className="w-16 accent-[var(--accent)]"
-                aria-label="手動溫度"
-              />
-            </div>
+          {/* Live Geolocation / City Weather + Trend Toggle */}
+          <div className="flex flex-wrap items-center gap-2">
+            <WeatherWidget
+              weather={weather}
+              loading={weatherLoading}
+              geoError={weatherGeoError}
+              onRequestGeolocation={onRequestGeolocation}
+              onSelectCity={onSelectCity}
+            />
 
             <button
               onClick={() => setWantTrends((v) => !v)}
@@ -583,19 +586,19 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         </div>
 
         {/* Locked Items + Inspiration + Preferences Row */}
-        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-3">
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2">
           {constraints.map((c) => {
             const item = itemMap.get(c.itemId);
             if (!item) return null;
             return (
               <div
                 key={c.itemId}
-                className="ui-pill flex items-center gap-1.5 border border-[var(--accent)]/30 bg-[var(--accent-soft)]/50 py-1 pl-1.5 pr-2 text-xs"
+                className="ui-pill flex items-center gap-1.5 border border-[var(--accent)]/30 bg-[var(--accent-soft)]/50 py-0.5 pl-1 pr-2 text-xs"
               >
                 <img
                   src={item.photos[0]?.url}
                   alt={item.name}
-                  className="h-5 w-5 rounded object-cover ui-plinth"
+                  className="h-5 w-5 rounded-xs object-cover ui-plinth"
                 />
                 <span className="font-medium text-[var(--text-primary)]">{item.name}</span>
                 <span className="flex items-center gap-0.5 text-[10px] font-semibold text-[var(--accent)]">
@@ -625,20 +628,20 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
           <button
             onClick={onGoWardrobe}
-            className="ui-pill border border-dashed border-[var(--border-strong)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+            className="ui-pill border border-dashed border-[var(--border-strong)] px-2.5 py-0.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
           >
             ＋ 從衣櫃加必穿／候選
           </button>
 
           {attachedInspiration ? (
-            <div className="ui-pill flex items-center gap-1.5 border border-[var(--ok)]/35 bg-[var(--ok-soft)] py-1 pl-1.5 pr-2 text-xs">
+            <div className="ui-pill flex items-center gap-1.5 border border-[var(--ok)]/35 bg-[var(--ok-soft)] py-0.5 pl-1 pr-2 text-xs">
               <img
                 src={attachedInspiration.photos[0]?.url}
                 alt={attachedInspiration.title}
-                className="h-5 w-5 rounded object-cover"
+                className="h-5 w-5 rounded-xs object-cover"
               />
               <span className="font-medium text-[var(--ok)]">
-                靈感：{attachedInspiration.title.slice(0, 12)}...
+                靈感：{attachedInspiration.title.slice(0, 12)}…
               </span>
               <button onClick={onClearInspiration} className="text-[var(--ok)]">
                 <X className="h-3 w-3" />
@@ -647,7 +650,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           ) : (
             <button
               onClick={onGoInspirations}
-              className="ui-pill flex items-center gap-1 border border-dashed border-[var(--border-strong)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+              className="ui-pill flex items-center gap-1 border border-dashed border-[var(--border-strong)] px-2.5 py-0.5 text-xs text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
             >
               <ImageIcon className="h-3 w-3" />
               <span>帶入靈感圖</span>
@@ -657,7 +660,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           {activePrefs.slice(0, 2).map((pref) => (
             <span
               key={pref.preferenceId}
-              className="ui-pill bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]"
+              className="ui-pill bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
             >
               ★ {pref.rule.slice(0, 18)}…
             </span>
@@ -665,47 +668,50 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         </div>
       </section>
 
-      {/* Main Split Layout: Chat Thread + Dual-Group OOTD Results */}
+      {/* Main Split Layout: Full-Height Slim Chat (Left) + Expanded Scrollable OOTD Canvas (Right) */}
       <div
-        className={`grid gap-5 ${
+        className={`grid gap-3.5 ${
           isDesktop
-            ? styleId === 'atelier'
-              ? 'grid-cols-12 items-start'
-              : 'grid-cols-12 items-start'
+            ? 'min-h-0 flex-1 grid-cols-[290px_minmax(0,1fr)] xl:grid-cols-[316px_minmax(0,1fr)]'
             : 'grid-cols-1'
         }`}
       >
-        {/* Conversation & Prompt Panel */}
+        {/* Left: Full-Height Chat Panel with Tight Horizontal Padding & Zero Bottom Dead Space */}
         <section
           className={`ui-surface flex flex-col overflow-hidden ${
-            isDesktop ? 'col-span-4 sticky top-20' : ''
+            isDesktop ? 'h-full min-h-0' : 'min-h-[340px]'
           }`}
         >
-          <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
-            <div className="flex items-center gap-2">
-              <MessageSquare className="h-4 w-4 text-[var(--accent)]" />
-              <div>
-                <div className="text-xs font-semibold">週六聚餐・米色外套＋深灰長褲</div>
-                <div className="text-[10px] text-[var(--text-muted)]">
+          {/* Compact Chat Header */}
+          <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <MessageSquare className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+              <div className="min-w-0">
+                <div className="truncate text-xs font-semibold">
+                  週六聚餐・米色外套＋深灰長褲
+                </div>
+                <div className="truncate text-[10px] text-[var(--text-muted)]">
                   續聊目標：{selectedProposal?.code}（v{selectedProposal?.currentVersion}）
                 </div>
               </div>
             </div>
-            <span className="ui-mono ui-ok-soft px-2 py-0.5 text-[10px]">對話已存 Sheets</span>
+            <span className="ui-mono ui-ok-soft shrink-0 px-1.5 py-0.5 text-[10px]">
+              已存 Sheets
+            </span>
           </div>
 
-          {/* Messages */}
-          <div className={`space-y-3 overflow-y-auto p-3.5 ${isDesktop ? 'max-h-[420px]' : 'max-h-[240px]'}`}>
+          {/* Scrollable Messages — occupies 100% remaining vertical height */}
+          <div className="flex-1 min-h-0 space-y-2.5 overflow-y-auto px-2.5 py-3">
             {messages.map((msg) => (
               <div
                 key={msg.id}
                 className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
               >
                 <div
-                  className={`max-w-[92%] px-3 py-2 text-xs leading-relaxed ${
+                  className={`max-w-[97%] px-2.5 py-2 text-xs leading-relaxed ${
                     msg.role === 'user'
                       ? 'ui-accent-btn'
-                      : 'rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)]'
+                      : 'border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)]'
                   }`}
                 >
                   {msg.boundProposalCode && (
@@ -715,8 +721,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   )}
                   <p>{msg.text}</p>
                 </div>
-                <div className="mt-1 flex items-center gap-2 ui-mono text-[10px] text-[var(--text-muted)]">
-                  <span>{msg.role === 'user' ? currentUser.displayName.split('（')[0] : 'Outfit Agent'}</span>
+                <div className="mt-1 flex items-center gap-1.5 ui-mono text-[10px] text-[var(--text-muted)]">
+                  <span>
+                    {msg.role === 'user' ? currentUser.displayName.split('（')[0] : 'Outfit Agent'}
+                  </span>
                   <span>{msg.timestamp}</span>
                   {msg.catalogCount && <span className="text-[var(--ok)]">· {msg.catalogCount}</span>}
                 </div>
@@ -724,18 +732,18 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             ))}
           </div>
 
-          {/* Quick Follow-Up Chips + Input */}
-          <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3 space-y-2.5">
-            <div className="flex flex-wrap gap-1.5">
+          {/* Pinned Bottom Quick Chips + Composer */}
+          <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-2.5 space-y-2">
+            <div className="flex flex-wrap gap-1">
               {[
                 `針對 ${selectedProposal?.code} 只換鞋`,
                 '這套下雨能穿嗎？',
-                '加上焦糖斜背包試試',
+                '加上焦糖斜背包',
               ].map((quick) => (
                 <button
                   key={quick}
                   onClick={() => handleSubmitPrompt(quick)}
-                  className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                  className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
                 >
                   {quick}
                 </button>
@@ -747,14 +755,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 e.preventDefault();
                 handleSubmitPrompt();
               }}
-              className="flex items-center gap-2"
+              className="flex items-center gap-1.5"
             >
               <input
                 type="text"
                 value={promptInput}
                 onChange={(e) => setPromptInput(e.target.value)}
                 placeholder={`對 ${selectedProposal?.code} 說「只換鞋」或問新場合...`}
-                className="ui-pill flex-1 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                className="ui-pill min-w-0 flex-1 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
               />
               <button
                 type="submit"
@@ -767,30 +775,65 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           </div>
         </section>
 
-        {/* Dual-Group OOTD Results Column (Same Page!) */}
-        <section className={`${isDesktop ? 'col-span-8' : ''} space-y-4`}>
-          {/* Mobile / Tablet Quick Filter + Low-Closet Edge Case Toggle */}
+        {/* Right: Expanded Dual-Group OOTD Canvas */}
+        <section
+          className={`min-w-0 space-y-3.5 ${
+            isDesktop ? 'h-full min-h-0 overflow-y-auto pr-1 pb-4' : ''
+          }`}
+        >
+          {/* Group Tabs + Layout Switcher + Edge Case Toggle */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1 rounded-lg bg-[var(--bg-subtle)] p-1">
-              {(
-                [
-                  { id: 'all', label: `同頁看兩組 (${aiProposals.length + closetProposals.length})` },
-                  { id: 'ai_best', label: `AI 最佳 (${aiProposals.length})` },
-                  { id: 'my_wardrobe', label: `依我的衣櫃 (${closetProposals.length})` },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  onClick={() => setMobileGroupTab(tab.id)}
-                  className={`ui-pill px-2.5 py-1 text-xs font-medium transition ${
-                    mobileGroupTab === tab.id
-                      ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 bg-[var(--bg-subtle)] p-1">
+                {(
+                  [
+                    { id: 'all', label: `同頁看兩組 (${aiProposals.length + closetProposals.length})` },
+                    { id: 'ai_best', label: `AI 最佳 (${aiProposals.length})` },
+                    { id: 'my_wardrobe', label: `依我的衣櫃 (${closetProposals.length})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    onClick={() => setGroupFilter(tab.id)}
+                    className={`ui-pill px-2.5 py-1 text-xs font-medium transition ${
+                      groupFilter === tab.id
+                        ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
+                        : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {isDesktop && groupFilter === 'all' && (
+                <div className="hidden items-center gap-0.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 xl:flex">
+                  <button
+                    onClick={() => setSplitColumns(true)}
+                    className={`flex items-center gap-1 px-2 py-1 text-[11px] transition ${
+                      splitColumns
+                        ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
+                        : 'text-[var(--text-muted)]'
+                    }`}
+                    title="兩組並排對照"
+                  >
+                    <Columns2 className="h-3.5 w-3.5" />
+                    <span>雙欄並排</span>
+                  </button>
+                  <button
+                    onClick={() => setSplitColumns(false)}
+                    className={`flex items-center gap-1 px-2 py-1 text-[11px] transition ${
+                      !splitColumns
+                        ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
+                        : 'text-[var(--text-muted)]'
+                    }`}
+                    title="大圖單欄檢視"
+                  >
+                    <Rows2 className="h-3.5 w-3.5" />
+                    <span>寬幅單欄</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             <button
@@ -801,25 +844,21 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             </button>
           </div>
 
-          {/* Two Groups Side-by-Side (Bento / Nocturne desktop) or Structured Dual Tracks */}
+          {/* Two Groups Side-by-Side (Expanded OOTD Area) */}
           <div
-            className={`grid gap-5 ${
-              mobileGroupTab === 'all' && isDesktop && styleId !== 'atelier'
-                ? 'grid-cols-2 items-start'
+            className={`grid gap-4 ${
+              groupFilter === 'all' && isDesktop && splitColumns
+                ? 'grid-cols-1 xl:grid-cols-2 items-start'
                 : 'grid-cols-1'
             }`}
           >
-            {/* Group A: AI 最佳 OOTD (3–5 套) */}
-            {(mobileGroupTab === 'all' || mobileGroupTab === 'ai_best') && (
+            {/* Group A: AI 最佳 OOTD */}
+            {(groupFilter === 'all' || groupFilter === 'ai_best') && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
                   <div className="flex items-center gap-2">
                     <Sparkles className="h-4 w-4 text-[var(--accent)]" />
-                    <h2
-                      className={`font-semibold ${
-                        styleId === 'atelier' ? 'ui-display text-xl' : 'text-sm'
-                      }`}
-                    >
+                    <h2 className="ui-display text-xl font-semibold">
                       AI 最佳 OOTD（{aiProposals.length} 套）
                     </h2>
                   </div>
@@ -831,17 +870,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               </div>
             )}
 
-            {/* Group B: 依我的衣櫃 (3 套) */}
-            {(mobileGroupTab === 'all' || mobileGroupTab === 'my_wardrobe') && (
+            {/* Group B: 依我的衣櫃 */}
+            {(groupFilter === 'all' || groupFilter === 'my_wardrobe') && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="h-4 w-4 text-[var(--ok)]" />
-                    <h2
-                      className={`font-semibold ${
-                        styleId === 'atelier' ? 'ui-display text-xl' : 'text-sm'
-                      }`}
-                    >
+                    <h2 className="ui-display text-xl font-semibold">
                       依我的衣櫃（{closetProposals.length} 套）
                     </h2>
                   </div>
@@ -851,7 +886,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 </div>
 
                 {showLowClosetDemo && (
-                  <div className="rounded-lg border border-[var(--warn)]/35 bg-[var(--warn-soft)] p-3 text-xs text-[var(--warn)]">
+                  <div className="border border-[var(--warn)]/35 bg-[var(--warn-soft)] p-3 text-xs text-[var(--warn)]">
                     <strong>衣櫃可成立套數說明（R07）：</strong>
                     因「ITM-0011 米白針織衫」目前標記為「清洗中」，且鎖定必穿 2 件，目前僅能組成 2 套不重複的實穿方案。你可直接挑選以下任一套，或至 AI 最佳組補確認單品。
                   </div>

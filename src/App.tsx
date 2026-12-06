@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AMBER_WARDROBE,
   FRANK_INSPIRATIONS,
@@ -21,14 +21,12 @@ import {
   SavedOutfit,
   SelectedConstraint,
   SelectionRole,
-  StyleId,
   UserProfile,
-  ViewportMode,
   WardrobeItem,
   WearLog,
   WearStatus,
+  WeatherData,
 } from './types';
-import { ReviewBar } from './components/ReviewBar';
 import { AppShell, DeviceTier } from './components/AppShell';
 import { WardrobeView } from './components/WardrobeView';
 import { WorkbenchView } from './components/WorkbenchView';
@@ -39,30 +37,28 @@ import {
   AccountAndProvisionModal,
   ItemDetailModal,
   PreferenceConfirmModal,
-  StyleCompareModal,
   UnownedItemModal,
 } from './components/Modals';
-
-function getInitialStyle(): StyleId {
-  const params = new URLSearchParams(window.location.search);
-  const s = params.get('style');
-  if (s === 'atelier' || s === 'bento' || s === 'nocturne') return s;
-  if (s === '1') return 'atelier';
-  if (s === '2') return 'bento';
-  if (s === '3') return 'nocturne';
-  return 'atelier';
-}
+import {
+  buildFallbackWeather,
+  CITY_PRESETS,
+  CityPreset,
+  fetchWeatherByCoords,
+  reverseGeocodeCity,
+} from './utils/weather';
 
 export function App() {
-  const [styleId, setStyleId] = useState<StyleId>(getInitialStyle);
-  const [viewportMode, setViewportMode] = useState<ViewportMode>('responsive');
-  const [reviewCollapsed, setReviewCollapsed] = useState(false);
   const [windowWidth, setWindowWidth] = useState(
     typeof window !== 'undefined' ? window.innerWidth : 1440
   );
 
   const [activePage, setActivePage] = useState<NavPage>('workbench');
   const [intakeTab, setIntakeTab] = useState<'upload' | 'match'>('upload');
+
+  // Live Geolocation / Specified City Weather
+  const [weather, setWeather] = useState<WeatherData>(() => buildFallbackWeather(CITY_PRESETS[0]));
+  const [weatherLoading, setWeatherLoading] = useState(false);
+  const [weatherGeoError, setWeatherGeoError] = useState<string | null>(null);
 
   // Users (F08 / F10)
   const [profiles, setProfiles] = useState<UserProfile[]>(USER_PROFILES);
@@ -106,14 +102,116 @@ export function App() {
     slot: OutfitSlot;
   } | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
-  const [compareModalOpen, setCompareModalOpen] = useState(false);
   const [prefDraft, setPrefDraft] = useState<{ rule: string; occasion: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
-  };
+  }, []);
+
+  // Load city weather helper
+  const loadCityWeather = useCallback(
+    async (city: {
+      name: string;
+      region?: string;
+      lat: number;
+      lon: number;
+      fallbackPreset?: CityPreset;
+    }) => {
+      setWeatherLoading(true);
+      setWeatherGeoError(null);
+      try {
+        const live = await fetchWeatherByCoords(city.lat, city.lon, city.name, city.region, 'city');
+        setWeather(live);
+        showToast(`已切換天氣：${live.cityName} ${live.temperature}°C ${live.conditionLabel}`);
+      } catch {
+        const fb = buildFallbackWeather(
+          city.fallbackPreset || {
+            name: city.name,
+            region: city.region || '',
+            lat: city.lat,
+            lon: city.lon,
+            fallbackTemp: 21,
+            fallbackCode: 2,
+            fallbackPrecip: 20,
+          }
+        );
+        setWeather({ ...fb, source: 'city' });
+        showToast(`已切換城市：${city.name}（使用離線參考天氣）`);
+      } finally {
+        setWeatherLoading(false);
+      }
+    },
+    [showToast]
+  );
+
+  // Auto-fetch device location weather (with silent fallback to live Taipei if denied)
+  const requestGeolocationWeather = useCallback(
+    (silentOnError = false) => {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        if (!silentOnError) {
+          setWeatherGeoError('此瀏覽器不支援自動定位，請改用下方搜尋指定城市。');
+        }
+        return;
+      }
+      setWeatherLoading(true);
+      setWeatherGeoError(null);
+
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          try {
+            const { latitude, longitude } = pos.coords;
+            const { cityName, region } = await reverseGeocodeCity(latitude, longitude);
+            const live = await fetchWeatherByCoords(
+              latitude,
+              longitude,
+              cityName,
+              region,
+              'geolocation'
+            );
+            setWeather(live);
+            if (!silentOnError) {
+              showToast(`已自動定位：${live.cityName} ${live.temperature}°C ${live.conditionLabel}`);
+            }
+          } catch {
+            if (!silentOnError) {
+              setWeatherGeoError('已取得座標但天氣連線失敗，暫顯示預設資料。');
+            }
+          } finally {
+            setWeatherLoading(false);
+          }
+        },
+        async () => {
+          // Permission denied or unavailable — load live weather for default city Taipei
+          try {
+            const taipei = CITY_PRESETS[0];
+            const live = await fetchWeatherByCoords(
+              taipei.lat,
+              taipei.lon,
+              taipei.name,
+              taipei.region,
+              'city'
+            );
+            setWeather(live);
+          } catch {
+            // Keep fallback
+          }
+          if (!silentOnError) {
+            setWeatherGeoError('無法取得裝置定位權限（請允許定位，或直接於下方指定城市）。');
+          }
+          setWeatherLoading(false);
+        },
+        { enableHighAccuracy: false, timeout: 7000, maximumAge: 10 * 60 * 1000 }
+      );
+    },
+    [showToast]
+  );
+
+  // Attempt automatic device geolocation on initial mount
+  useEffect(() => {
+    requestGeolocationWeather(true);
+  }, [requestGeolocationWeather]);
 
   useEffect(() => {
     const onResize = () => setWindowWidth(window.innerWidth);
@@ -121,20 +219,11 @@ export function App() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const handleSelectStyle = (next: StyleId) => {
-    setStyleId(next);
-    const url = new URL(window.location.href);
-    url.searchParams.set('style', next);
-    window.history.replaceState({}, '', url.toString());
-  };
-
   const device: DeviceTier = useMemo(() => {
-    if (viewportMode === 'mobile') return 'mobile';
-    if (viewportMode === 'tablet') return 'tablet';
-    if (windowWidth < 680) return 'mobile';
-    if (windowWidth < 1120) return 'tablet';
+    if (windowWidth < 720) return 'mobile';
+    if (windowWidth < 1024) return 'tablet';
     return 'desktop';
-  }, [viewportMode, windowWidth]);
+  }, [windowWidth]);
 
   const currentUser =
     profiles.find((p) => p.profileId === currentUserId) || profiles[0];
@@ -211,9 +300,10 @@ export function App() {
   // Workbench interactive follow-up & version bump (F07 / R09)
   const handleSendPrompt = (
     prompt: string,
-    opts: { occasion: string; temp: number; wantTrends: boolean }
+    opts: { occasion: string; weather: WeatherData; wantTrends: boolean }
   ) => {
-    const target = activeProposals.find((p) => p.proposalId === selectedProposalId) || activeProposals[0];
+    const target =
+      activeProposals.find((p) => p.proposalId === selectedProposalId) || activeProposals[0];
     const nowTime = new Date().toTimeString().slice(0, 5);
     const userMsg: ChatMessage = {
       id: `MSG-${Date.now()}`,
@@ -230,7 +320,9 @@ export function App() {
         target.versions[target.versions.length - 1];
       const currentShoeSlot = curVer.slots.find((s) => s.slot === '鞋履');
       const swapToDerby = currentShoeSlot?.itemId === 'ITM-0008';
-      const nextShoeItem = frankItems.find((i) => i.itemId === (swapToDerby ? 'ITM-0009' : 'ITM-0008'));
+      const nextShoeItem = frankItems.find(
+        (i) => i.itemId === (swapToDerby ? 'ITM-0009' : 'ITM-0008')
+      );
       if (nextShoeItem) {
         const nextVersionNum = target.versions.length + 1;
         const newSlots = curVer.slots.map((s) =>
@@ -299,7 +391,7 @@ export function App() {
             : p
         )
       );
-      replyText = `雨天檢查完成：已保留必穿外套 ITM-0001（未擅自更換），並將 ${target.code} 的鞋款升級為防濕耐磨的 ITM-0009 霧黑厚底德比鞋（已建立 v${nextVersionNum}）。若想換防潑水橄欖綠長風衣 ITM-0002，請先點上方移除外套必穿鎖定。`;
+      replyText = `雨天檢查完成（參考 ${opts.weather.cityName} ${opts.weather.temperature}°C · 降雨機率 ${opts.weather.precipProb}%）：已保留必穿外套 ITM-0001，並將 ${target.code} 鞋款升級為防濕耐磨的 ITM-0009 霧黑厚底德比鞋（已建立 v${nextVersionNum}）。`;
     } else if (prompt.includes('焦糖') && target) {
       const curVer =
         target.versions.find((v) => v.version === target.currentVersion) ||
@@ -328,7 +420,8 @@ export function App() {
                   {
                     version: nextVersionNum,
                     summary: `${curVer.summary}＋焦糖棕斜背包`,
-                    reason: '加入 ITM-0010 焦糖棕皮革斜背包後，替米色與深灰增加焦點暖度，剛好呼應你收藏的亮色包偏好。',
+                    reason:
+                      '加入 ITM-0010 焦糖棕皮革斜背包後，替米色與深灰增加焦點暖度，剛好呼應你收藏的亮色包偏好。',
                     timestamp: nowTime,
                     changeNote: `v${target.currentVersion} → v${nextVersionNum}：加入 ITM-0010 焦糖棕斜背包`,
                     slots: newSlots,
@@ -340,7 +433,7 @@ export function App() {
       );
       replyText = `已將 ITM-0010 焦糖棕皮革斜背包加入 ${target.code}（產生 v${nextVersionNum}），整體暖色層次更完整！`;
     } else {
-      replyText = `已以「${opts.occasion} · ${opts.temp}°C${opts.wantTrends ? ' · 含近期潮流查證' : ''}」條件，完整讀取 ${currentUser.totalPhotos}/${currentUser.totalPhotos} 張原圖並檢核必穿限制，已更新同頁兩組 OOTD 建議。點選任一張卡片可針對該版微調或儲存！`;
+      replyText = `已依據「${opts.occasion} · ${opts.weather.cityName} ${opts.weather.temperature}°C ${opts.weather.conditionLabel}（降雨 ${opts.weather.precipProb}%）${opts.wantTrends ? ' · 含近期潮流查證' : ''}」，完整讀取 ${currentUser.totalPhotos}/${currentUser.totalPhotos} 張原圖並檢核必穿限制，已更新同頁兩組 OOTD 建議。`;
     }
 
     const agentMsg: ChatMessage = {
@@ -396,7 +489,7 @@ export function App() {
     const newSaved: SavedOutfit = {
       outfitId: `OUT-000${frankSavedOutfits.length + 1}`,
       title: `${proposal.title}（${proposal.code} v${ver.version}）`,
-      occasion: '週六休閒聚餐',
+      occasion: `休閒聚餐 · ${weather.cityName} ${weather.temperature}°C`,
       createdAt: '2026-12-06',
       sourceGroup: proposal.group,
       inspirationId: attachedInspiration?.inspirationId,
@@ -433,157 +526,130 @@ export function App() {
     showToast(`已確認並寫入個人偏好 ${created.preferenceId}（下次相似場合自動帶入）`);
   };
 
-  const frameWrapperClass =
-    viewportMode === 'mobile'
-      ? 'mx-auto my-5 w-[390px] max-w-full overflow-hidden rounded-[36px] border-[8px] border-neutral-800 shadow-[0_30px_90px_rgba(0,0,0,0.55)] h-[calc(100vh-5.5rem)] overflow-y-auto'
-      : viewportMode === 'tablet'
-        ? 'mx-auto my-5 w-[820px] max-w-full overflow-hidden rounded-[26px] border-[6px] border-neutral-800 shadow-[0_30px_90px_rgba(0,0,0,0.45)] h-[calc(100vh-5.5rem)] overflow-y-auto'
-        : 'min-h-[calc(100vh-44px)]';
-
   return (
-    <div
-      className={`min-h-screen ${
-        viewportMode !== 'responsive' ? 'bg-[#0C0D10]' : ''
-      } theme-${styleId}`}
-    >
-      {/* Top 3-Style & Multi-Device Review Ribbon */}
-      <ReviewBar
-        styleId={styleId}
-        onSelectStyle={handleSelectStyle}
-        viewportMode={viewportMode}
-        onSelectViewport={setViewportMode}
-        collapsed={reviewCollapsed}
-        onToggleCollapse={() => setReviewCollapsed((v) => !v)}
-        onOpenCompare={() => setCompareModalOpen(true)}
-        onOpenLoginPreview={() => setAccountModalOpen(true)}
-      />
+    <div className="min-h-screen ui-canvas">
+      <AppShell
+        device={device}
+        activePage={activePage}
+        onNavigate={setActivePage}
+        currentUser={currentUser}
+        selectedCount={activeConstraints.length}
+        onOpenAccountModal={() => setAccountModalOpen(true)}
+      >
+        {activePage === 'workbench' && (
+          <WorkbenchView
+            device={device}
+            currentUser={currentUser}
+            items={activeItems}
+            constraints={activeConstraints}
+            onRemoveConstraint={(id) => handleSetConstraint(id, null)}
+            attachedInspiration={isFrank ? attachedInspiration : null}
+            onClearInspiration={() => setAttachedInspiration(null)}
+            preferences={activePreferences}
+            proposals={activeProposals}
+            selectedProposalId={selectedProposalId}
+            onSelectProposal={setSelectedProposalId}
+            onSwitchProposalVersion={(pid, ver) =>
+              setFrankProposals((prev) =>
+                prev.map((p) => (p.proposalId === pid ? { ...p, currentVersion: ver } : p))
+              )
+            }
+            messages={activeMessages}
+            weather={weather}
+            weatherLoading={weatherLoading}
+            weatherGeoError={weatherGeoError}
+            onRequestGeolocation={() => requestGeolocationWeather(false)}
+            onSelectCity={loadCityWeather}
+            onSendPrompt={handleSendPrompt}
+            onOpenItem={setActiveItemModal}
+            onOpenUnownedModal={(proposalId, slotIndex, slot) =>
+              setUnownedModalTarget({ proposalId, slotIndex, slot })
+            }
+            onSaveProposal={handleSaveProposal}
+            onRateProposal={handleRateProposal}
+            onOpenPrefConfirm={(rule, occasion) => setPrefDraft({ rule, occasion })}
+            onGoWardrobe={() => setActivePage('wardrobe')}
+            onGoInspirations={() => setActivePage('inspirations')}
+          />
+        )}
 
-      {/* Responsive or Simulated Multi-Device Viewport Container */}
-      <div className={`${frameWrapperClass} theme-${styleId}`}>
-        <AppShell
-          styleId={styleId}
-          device={device}
-          activePage={activePage}
-          onNavigate={setActivePage}
-          currentUser={currentUser}
-          selectedCount={activeConstraints.length}
-          onOpenAccountModal={() => setAccountModalOpen(true)}
-        >
-          {activePage === 'workbench' && (
-            <WorkbenchView
-              styleId={styleId}
-              device={device}
-              currentUser={currentUser}
-              items={activeItems}
-              constraints={activeConstraints}
-              onRemoveConstraint={(id) => handleSetConstraint(id, null)}
-              attachedInspiration={isFrank ? attachedInspiration : null}
-              onClearInspiration={() => setAttachedInspiration(null)}
-              preferences={activePreferences}
-              proposals={activeProposals}
-              selectedProposalId={selectedProposalId}
-              onSelectProposal={setSelectedProposalId}
-              onSwitchProposalVersion={(pid, ver) =>
-                setFrankProposals((prev) =>
-                  prev.map((p) => (p.proposalId === pid ? { ...p, currentVersion: ver } : p))
-                )
-              }
-              messages={activeMessages}
-              onSendPrompt={handleSendPrompt}
-              onOpenItem={setActiveItemModal}
-              onOpenUnownedModal={(proposalId, slotIndex, slot) =>
-                setUnownedModalTarget({ proposalId, slotIndex, slot })
-              }
-              onSaveProposal={handleSaveProposal}
-              onRateProposal={handleRateProposal}
-              onOpenPrefConfirm={(rule, occasion) => setPrefDraft({ rule, occasion })}
-              onGoWardrobe={() => setActivePage('wardrobe')}
-              onGoInspirations={() => setActivePage('inspirations')}
-            />
-          )}
+        {activePage === 'wardrobe' && (
+          <WardrobeView
+            device={device}
+            items={activeItems}
+            selectedConstraints={activeConstraints}
+            onSetConstraint={handleSetConstraint}
+            onOpenItem={setActiveItemModal}
+            onGoWorkbench={() => setActivePage('workbench')}
+            onGoIntake={(tab) => {
+              setIntakeTab(tab);
+              setActivePage('intake');
+            }}
+          />
+        )}
 
-          {activePage === 'wardrobe' && (
-            <WardrobeView
-              styleId={styleId}
-              device={device}
-              items={activeItems}
-              selectedConstraints={activeConstraints}
-              onSetConstraint={handleSetConstraint}
-              onOpenItem={setActiveItemModal}
-              onGoWorkbench={() => setActivePage('workbench')}
-              onGoIntake={(tab) => {
-                setIntakeTab(tab);
-                setActivePage('intake');
-              }}
-            />
-          )}
+        {activePage === 'intake' && (
+          <IntakeAndMatchView
+            device={device}
+            initialTab={intakeTab}
+            items={activeItems}
+            onAddNewItem={handleAddNewItem}
+            onAddPhotoToExisting={handleAddPhotoToExisting}
+            onSelectForToday={(id) => {
+              handleSetConstraint(id, 'must');
+              showToast(`已確認 ${id} 並加入今日必穿單品`);
+            }}
+            onOpenItem={setActiveItemModal}
+          />
+        )}
 
-          {activePage === 'intake' && (
-            <IntakeAndMatchView
-              styleId={styleId}
-              device={device}
-              initialTab={intakeTab}
-              items={activeItems}
-              onAddNewItem={handleAddNewItem}
-              onAddPhotoToExisting={handleAddPhotoToExisting}
-              onSelectForToday={(id) => {
-                handleSetConstraint(id, 'must');
-                showToast(`已確認 ${id} 並加入今日必穿單品`);
-              }}
-              onOpenItem={setActiveItemModal}
-            />
-          )}
+        {activePage === 'inspirations' && (
+          <InspirationView
+            device={device}
+            inspirations={activeInspirations}
+            onAddInspiration={(ins) => setFrankInspirations((prev) => [ins, ...prev])}
+            onUseForWorkbench={(ins) => {
+              setAttachedInspiration(ins);
+              setActivePage('workbench');
+              showToast(`已帶入靈感「${ins.title}」至今日搭配工作台`);
+            }}
+          />
+        )}
 
-          {activePage === 'inspirations' && (
-            <InspirationView
-              styleId={styleId}
-              device={device}
-              inspirations={activeInspirations}
-              onAddInspiration={(ins) => setFrankInspirations((prev) => [ins, ...prev])}
-              onUseForWorkbench={(ins) => {
-                setAttachedInspiration(ins);
-                setActivePage('workbench');
-                showToast(`已帶入靈感「${ins.title}」至今日搭配工作台`);
-              }}
-            />
-          )}
-
-          {activePage === 'diary' && (
-            <ArchiveDiaryView
-              styleId={styleId}
-              device={device}
-              items={activeItems}
-              inspirations={activeInspirations}
-              savedOutfits={activeSavedOutfits}
-              wearLogs={activeWearLogs}
-              preferences={activePreferences}
-              onTogglePreference={(prefId) =>
-                setFrankPreferences((prev) =>
-                  prev.map((p) => (p.preferenceId === prefId ? { ...p, enabled: !p.enabled } : p))
-                )
-              }
-              onAddWearLog={(log) => {
-                setFrankWearLogs((prev) => [log, ...prev]);
-                showToast(`已新增實穿紀錄 ${log.wearId}（原圖進 Drive，不自動新增衣服）`);
-              }}
-              onReopenOutfit={(outfit) => {
-                const locked = outfit.slots
-                  .filter((s) => s.itemId && (s.slot === '外套' || s.slot === '下身'))
-                  .map((s) => ({ itemId: s.itemId!, role: 'must' as const }));
-                setFrankConstraints(locked);
-                setActivePage('workbench');
-                showToast(`已重開「${outfit.title}」回今日搭配工作台`);
-              }}
-              onOpenItem={setActiveItemModal}
-              onOpenPrefConfirm={(rule, occasion) => setPrefDraft({ rule, occasion })}
-            />
-          )}
-        </AppShell>
-      </div>
+        {activePage === 'diary' && (
+          <ArchiveDiaryView
+            device={device}
+            items={activeItems}
+            inspirations={activeInspirations}
+            savedOutfits={activeSavedOutfits}
+            wearLogs={activeWearLogs}
+            preferences={activePreferences}
+            onTogglePreference={(prefId) =>
+              setFrankPreferences((prev) =>
+                prev.map((p) => (p.preferenceId === prefId ? { ...p, enabled: !p.enabled } : p))
+              )
+            }
+            onAddWearLog={(log) => {
+              setFrankWearLogs((prev) => [log, ...prev]);
+              showToast(`已新增實穿紀錄 ${log.wearId}（原圖進 Drive，不自動新增衣服）`);
+            }}
+            onReopenOutfit={(outfit) => {
+              const locked = outfit.slots
+                .filter((s) => s.itemId && (s.slot === '外套' || s.slot === '下身'))
+                .map((s) => ({ itemId: s.itemId!, role: 'must' as const }));
+              setFrankConstraints(locked);
+              setActivePage('workbench');
+              showToast(`已重開「${outfit.title}」回今日搭配工作台`);
+            }}
+            onOpenItem={setActiveItemModal}
+            onOpenPrefConfirm={(rule, occasion) => setPrefDraft({ rule, occasion })}
+          />
+        )}
+      </AppShell>
 
       {/* Global Toast */}
       {toast && (
-        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full bg-neutral-950/92 px-4 py-2.5 text-xs font-medium text-white shadow-2xl ring-1 ring-white/15 backdrop-blur-md">
+        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-xs bg-[#1C1917]/95 px-4 py-2.5 text-xs font-medium text-[#FBF9F5] shadow-2xl backdrop-blur-md">
           {toast}
         </div>
       )}
@@ -664,13 +730,6 @@ export function App() {
         draft={prefDraft}
         onClose={() => setPrefDraft(null)}
         onConfirm={handleConfirmPreference}
-      />
-
-      <StyleCompareModal
-        open={compareModalOpen}
-        currentStyle={styleId}
-        onSelectStyle={handleSelectStyle}
-        onClose={() => setCompareModalOpen(false)}
       />
     </div>
   );

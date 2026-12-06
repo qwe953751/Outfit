@@ -14,14 +14,12 @@ import {
   InspirationItem,
   PreferenceRule,
   SavedOutfit,
-  StyleId,
   WardrobeItem,
   WearLog,
 } from '../types';
 import { DeviceTier } from './AppShell';
 
 interface ArchiveDiaryViewProps {
-  styleId: StyleId;
   device: DeviceTier;
   items: WardrobeItem[];
   inspirations: InspirationItem[];
@@ -36,7 +34,6 @@ interface ArchiveDiaryViewProps {
 }
 
 export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
-  styleId,
   device,
   items,
   inspirations,
@@ -92,20 +89,14 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div
-        className={`flex flex-wrap items-end justify-between gap-4 ${
-          styleId === 'atelier' ? 'border-b border-[var(--border-subtle)] pb-4' : ''
-        }`}
-      >
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
         <div>
-          {styleId === 'atelier' && (
-            <div className="ui-mono mb-1 text-[10px] tracking-[0.2em] uppercase text-[var(--text-muted)]">
-              R11 SAVED LOOKS · R12 WEAR JOURNAL · R13 PREFERENCES
-            </div>
-          )}
+          <div className="ui-mono mb-1 text-[10px] tracking-[0.2em] uppercase text-[var(--text-muted)]">
+            R11 SAVED LOOKS · R12 WEAR JOURNAL · R13 PREFERENCES
+          </div>
           <h1
             className={`ui-display font-semibold tracking-tight ${
-              styleId === 'atelier' ? (isMobile ? 'text-2xl' : 'text-4xl') : 'text-2xl'
+              isMobile ? 'text-2xl' : 'text-3xl lg:text-4xl'
             }`}
           >
             我的搭配與實穿日記
@@ -170,11 +161,7 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                         {outfit.occasion} · {outfit.createdAt}
                       </span>
                     </div>
-                    <h3
-                      className={`mt-1 font-semibold ${
-                        styleId === 'atelier' ? 'ui-display text-xl' : 'text-base'
-                      }`}
-                    >
+                    <h3 className="ui-display mt-1 text-xl font-semibold">
                       {outfit.title}
                     </h3>
                   </div>

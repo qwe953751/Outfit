@@ -1,7 +1,3 @@
-export type StyleId = 'atelier' | 'bento' | 'nocturne';
-
-export type ViewportMode = 'responsive' | 'tablet' | 'mobile';
-
 export type NavPage = 'workbench' | 'wardrobe' | 'intake' | 'inspirations' | 'diary';
 
 export type CategoryType = '上衣' | '外套' | '褲裙' | '洋裝' | '鞋' | '包' | '配件';
@@ -9,6 +5,22 @@ export type CategoryType = '上衣' | '外套' | '褲裙' | '洋裝' | '鞋' | '
 export type WearStatus = '可穿' | '清洗中' | '收納中' | '已封存';
 
 export type SelectionRole = 'must' | 'candidate' | 'layer';
+
+export interface WeatherData {
+  cityName: string;
+  region?: string;
+  lat: number;
+  lon: number;
+  temperature: number;
+  apparentTemp: number;
+  tempMax?: number;
+  tempMin?: number;
+  precipProb: number;
+  weatherCode: number;
+  conditionLabel: string;
+  source: 'geolocation' | 'city' | 'fallback';
+  updatedAt: string;
+}
 
 export interface PhotoRecord {
   photoId: string;

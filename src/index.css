@@ -1,26 +1,13 @@
 @import "tailwindcss";
 
-@layer base {
-  html,
-  body {
-    margin: 0;
-    padding: 0;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-  }
-}
-
-/* =========================================================
-   THEME 1: EDITORIAL ATELIER (Warm Paper Lookbook)
-   ========================================================= */
-.theme-atelier {
+:root {
   --bg-canvas: #F7F4EE;
   --bg-surface: #FFFFFF;
   --bg-subtle: #EFEAE1;
   --bg-elevated: #FDFBF7;
   --bg-plinth: #F2EEE6;
   --border-subtle: rgba(28, 25, 23, 0.11);
-  --border-strong: rgba(28, 25, 23, 0.24);
+  --border-strong: rgba(28, 25, 23, 0.25);
   --text-primary: #1C1917;
   --text-secondary: #57524C;
   --text-muted: #8A837A;
@@ -38,78 +25,21 @@
   --font-display: 'Cormorant Garamond', 'Noto Serif TC', Georgia, serif;
   --font-body: 'Plus Jakarta Sans', 'Noto Sans TC', -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, monospace;
-  background-color: var(--bg-canvas);
-  color: var(--text-primary);
-  font-family: var(--font-body);
 }
 
-/* =========================================================
-   THEME 2: STUDIO BENTO (Crisp Modern Utility)
-   ========================================================= */
-.theme-bento {
-  --bg-canvas: #F3F5F9;
-  --bg-surface: #FFFFFF;
-  --bg-subtle: #E9EEF5;
-  --bg-elevated: #FFFFFF;
-  --bg-plinth: #F5F6F8;
-  --border-subtle: rgba(15, 23, 42, 0.08);
-  --border-strong: rgba(15, 23, 42, 0.16);
-  --text-primary: #0F172A;
-  --text-secondary: #475569;
-  --text-muted: #64748B;
-  --accent: #2563EB;
-  --accent-soft: rgba(37, 99, 235, 0.1);
-  --accent-contrast: #FFFFFF;
-  --warn: #D97706;
-  --warn-soft: rgba(245, 158, 11, 0.13);
-  --ok: #059669;
-  --ok-soft: rgba(16, 185, 129, 0.12);
-  --card-radius: 20px;
-  --pill-radius: 9999px;
-  --shadow-card: 0 2px 10px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.03);
-  --shadow-float: 0 18px 40px rgba(15, 23, 42, 0.12);
-  --font-display: 'Inter', 'Noto Sans TC', -apple-system, sans-serif;
-  --font-body: 'Inter', 'Noto Sans TC', -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
-  background-color: var(--bg-canvas);
-  color: var(--text-primary);
-  font-family: var(--font-body);
+@layer base {
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-body);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
 }
 
-/* =========================================================
-   THEME 3: NOCTURNE SHOWROOM (Luxury Obsidian Dark)
-   ========================================================= */
-.theme-nocturne {
-  --bg-canvas: #0B0C0E;
-  --bg-surface: #14161B;
-  --bg-subtle: #1D2028;
-  --bg-elevated: #1A1D24;
-  --bg-plinth: #EAE6DF;
-  --border-subtle: rgba(255, 255, 255, 0.09);
-  --border-strong: rgba(214, 178, 124, 0.35);
-  --text-primary: #F4F3EF;
-  --text-secondary: #B4B8C2;
-  --text-muted: #7C818E;
-  --accent: #D6B27C;
-  --accent-soft: rgba(214, 178, 124, 0.14);
-  --accent-contrast: #12110F;
-  --warn: #F59E0B;
-  --warn-soft: rgba(245, 158, 11, 0.16);
-  --ok: #5EEAD4;
-  --ok-soft: rgba(94, 234, 212, 0.12);
-  --card-radius: 12px;
-  --pill-radius: 8px;
-  --shadow-card: 0 8px 24px rgba(0, 0, 0, 0.32);
-  --shadow-float: 0 22px 54px rgba(0, 0, 0, 0.55);
-  --font-display: 'Space Grotesk', 'Noto Sans TC', sans-serif;
-  --font-body: 'Inter', 'Noto Sans TC', -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
-  background-color: var(--bg-canvas);
-  color: var(--text-primary);
-  font-family: var(--font-body);
-}
-
-/* Semantic utility helpers using CSS custom properties */
 .ui-canvas {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
@@ -161,30 +91,12 @@
   border-radius: var(--pill-radius);
 }
 
-/* Editorial subtle hairline accent for Atelier */
-.theme-atelier .atelier-rule {
-  border-color: rgba(28, 25, 23, 0.14);
-}
-.theme-nocturne .nocturne-glow {
-  box-shadow: 0 0 0 1px rgba(214, 178, 124, 0.25), 0 12px 32px rgba(0, 0, 0, 0.45);
-}
-.theme-bento .bento-glass {
-  background: rgba(255, 255, 255, 0.84);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-}
-.theme-atelier .atelier-glass {
-  background: rgba(247, 244, 238, 0.9);
+.atelier-glass {
+  background: rgba(247, 244, 238, 0.92);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
 }
-.theme-nocturne .nocturne-glass {
-  background: rgba(14, 16, 20, 0.84);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-}
 
-/* Custom sleek scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -193,11 +105,11 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.28);
+  background: rgba(28, 25, 23, 0.2);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 128, 128, 0.45);
+  background: rgba(28, 25, 23, 0.35);
 }
 
 .no-scrollbar::-webkit-scrollbar {

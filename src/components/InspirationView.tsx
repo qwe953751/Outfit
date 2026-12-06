@@ -11,11 +11,10 @@ import {
   Tag,
   X,
 } from 'lucide-react';
-import { InspirationItem, StyleId } from '../types';
+import { InspirationItem } from '../types';
 import { DeviceTier } from './AppShell';
 
 interface InspirationViewProps {
-  styleId: StyleId;
   device: DeviceTier;
   inspirations: InspirationItem[];
   onAddInspiration: (item: InspirationItem) => void;
@@ -23,7 +22,6 @@ interface InspirationViewProps {
 }
 
 export const InspirationView: React.FC<InspirationViewProps> = ({
-  styleId,
   device,
   inspirations,
   onAddInspiration,
@@ -87,20 +85,14 @@ export const InspirationView: React.FC<InspirationViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div
-        className={`flex flex-wrap items-end justify-between gap-4 ${
-          styleId === 'atelier' ? 'border-b border-[var(--border-subtle)] pb-4' : ''
-        }`}
-      >
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
         <div>
-          {styleId === 'atelier' && (
-            <div className="ui-mono mb-1 text-[10px] tracking-[0.2em] uppercase text-[var(--text-muted)]">
-              F05 INSPIRATION ARCHIVE · DRIVE + SHEETS
-            </div>
-          )}
+          <div className="ui-mono mb-1 text-[10px] tracking-[0.2em] uppercase text-[var(--text-muted)]">
+            F05 INSPIRATION ARCHIVE · DRIVE + SHEETS
+          </div>
           <h1
             className={`ui-display font-semibold tracking-tight ${
-              styleId === 'atelier' ? (isMobile ? 'text-2xl' : 'text-4xl') : 'text-2xl'
+              isMobile ? 'text-2xl' : 'text-3xl lg:text-4xl'
             }`}
           >
             靈感收藏板
@@ -265,11 +257,7 @@ export const InspirationView: React.FC<InspirationViewProps> = ({
                     <span className="ui-mono">{ins.createdAt}</span>
                   </div>
 
-                  <h3
-                    className={`font-semibold leading-snug ${
-                      styleId === 'atelier' ? 'ui-display text-xl' : 'text-base'
-                    }`}
-                  >
+                  <h3 className="ui-display text-xl font-semibold leading-snug">
                     {ins.title}
                   </h3>
 

@@ -17,12 +17,10 @@ import {
 } from 'lucide-react';
 import {
   OutfitSlot,
-  StyleId,
   UserProfile,
   WardrobeItem,
   WearStatus,
 } from '../types';
-import { STYLE_META, STYLE_ORDER } from '../styles/theme';
 
 /* =========================================================
    1. ITEM DETAIL MODAL (單品卡)
@@ -711,130 +709,6 @@ export const PreferenceConfirmModal: React.FC<{
             <CheckCircle2 className="h-3.5 w-3.5" />
             <span>確認寫入偏好</span>
           </button>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-/* =========================================================
-   5. 3-STYLE COMPARISON MODAL (3 種風格比較表)
-   ========================================================= */
-export const StyleCompareModal: React.FC<{
-  open: boolean;
-  currentStyle: StyleId;
-  onSelectStyle: (id: StyleId) => void;
-  onClose: () => void;
-}> = ({ open, currentStyle, onSelectStyle, onClose }) => {
-  if (!open) return null;
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-6"
-      onClick={onClose}
-    >
-      <div
-        className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-white/15 bg-[#121318] p-5 text-neutral-100 shadow-2xl sm:p-7"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="mb-5 flex items-start justify-between gap-4 border-b border-white/10 pb-4">
-          <div>
-            <div className="font-mono text-[11px] tracking-widest uppercase text-amber-300">
-              UI DIRECTION REVIEW · 3 DISTINCT SYSTEMS
-            </div>
-            <h2 className="mt-1 text-xl font-semibold sm:text-2xl">
-              3 種風格方向總覽與比較（支援桌面／平板／手機多裝置）
-            </h2>
-            <p className="mt-1 text-xs text-neutral-400">
-              三套風格皆完整對應 Doc/plan v1.5 所有流程（F01–F10），點任一卡片立即切換實機操作體驗。
-            </p>
-          </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-neutral-400 hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          {STYLE_ORDER.map((id) => {
-            const meta = STYLE_META[id];
-            const active = id === currentStyle;
-            return (
-              <div
-                key={id}
-                className={`flex flex-col justify-between rounded-2xl border p-5 transition ${
-                  active
-                    ? 'border-amber-300/70 bg-white/8 ring-1 ring-amber-300/40'
-                    : 'border-white/10 bg-white/[0.03] hover:border-white/25'
-                }`}
-              >
-                <div className="space-y-3.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-xs text-amber-300">STYLE {meta.index}</span>
-                    {active && (
-                      <span className="rounded-full bg-amber-300 px-2 py-0.5 text-[10px] font-bold text-neutral-950">
-                        目前預覽中
-                      </span>
-                    )}
-                  </div>
-
-                  <div>
-                    <h3 className="text-lg font-bold text-white">{meta.name}</h3>
-                    <div className="text-sm font-medium text-neutral-300">{meta.subtitle}</div>
-                    <p className="mt-1 text-xs text-neutral-400">{meta.tagline}</p>
-                  </div>
-
-                  {/* Swatches */}
-                  <div className="flex items-center gap-1.5">
-                    {meta.paletteSwatches.map((hex) => (
-                      <div
-                        key={hex}
-                        className="h-6 flex-1 rounded-md ring-1 ring-white/15"
-                        style={{ backgroundColor: hex }}
-                        title={hex}
-                      />
-                    ))}
-                  </div>
-
-                  <ul className="space-y-1.5 text-xs text-neutral-300">
-                    {meta.highlights.map((h) => (
-                      <li key={h} className="flex items-start gap-1.5">
-                        <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                        <span>{h}</span>
-                      </li>
-                    ))}
-                  </ul>
-
-                  <div className="space-y-1 rounded-xl bg-black/35 p-3 text-[11px] text-neutral-400">
-                    <div>
-                      <strong className="text-neutral-200">導覽架構：</strong>
-                      {meta.navigationNote}
-                    </div>
-                    <div>
-                      <strong className="text-neutral-200">適合情境：</strong>
-                      {meta.bestFor}
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  onClick={() => {
-                    onSelectStyle(id);
-                    onClose();
-                  }}
-                  className={`mt-5 w-full rounded-xl py-2.5 text-xs font-semibold transition ${
-                    active
-                      ? 'bg-amber-300 text-neutral-950'
-                      : 'bg-white text-neutral-950 hover:bg-neutral-200'
-                  }`}
-                >
-                  {active ? '繼續體驗此風格' : `切換預覽「${meta.subtitle}」`}
-                </button>
-              </div>
-            );
-          })}
         </div>
       </div>
     </div>
