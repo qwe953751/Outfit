@@ -1,0 +1,53 @@
+name: Publish Outfit Site
+
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: 這次發布的原因（會印在紀錄中，方便追查）
+        required: false
+        default: 手動觸發正式站發布
+
+permissions:
+  contents: write
+
+concurrency:
+  group: outfit-publish-site
+  cancel-in-progress: false
+
+jobs:
+  build-test-publish:
+    name: 建置、驗證並發布至 GitHub Pages
+    runs-on: ubuntu-latest
+    steps:
+      - name: 簽出程式碼
+        uses: actions/checkout@v4
+
+      - name: 設定 Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: 安裝相依套件
+        run: npm ci
+
+      - name: 建置靜態網站並產生 manifest.json
+        run: npm run build
+
+      - name: 驗證前端與發布契約（發布門檻）
+        run: npm test
+
+      - name: 發布至 gh-pages（orphan 快照＋容量守門）
+        env:
+          GH_PAGES_REMOTE: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+          GH_PAGES_BRANCH: gh-pages
+        run: |
+          chmod +x scripts/publish-gh-pages.sh
+          scripts/publish-gh-pages.sh dist
+
+      - name: 輸出這次發布摘要
+        run: |
+          echo "發布原因：${{ inputs.reason }}"
+          echo "來源 commit：${GITHUB_SHA}"
+          cat dist/manifest.json

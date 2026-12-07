@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -9,10 +9,12 @@ import {
   Search,
   Sparkles,
   Tag,
+  Upload,
   X,
 } from 'lucide-react';
 import { InspirationItem } from '../types';
 import { DeviceTier } from './AppShell';
+import { assetUrl, processUploadedImage } from '../utils/assets';
 
 interface InspirationViewProps {
   device: DeviceTier;
@@ -33,7 +35,23 @@ export const InspirationView: React.FC<InspirationViewProps> = ({
   const [newSource, setNewSource] = useState('外部 AI 生成穿搭圖');
   const [newTags, setNewTags] = useState('大地色, 寬鬆輪廓, 咖啡廳');
   const [newNotes, setNewNotes] = useState('喜歡上寬下寬的垂墜比例，色調溫潤很適合 20°C 微涼天氣。');
+  const [newPhotoUrl, setNewPhotoUrl] = useState<string>(assetUrl('images/insp-earth-tone.jpg'));
+  const [newFilename, setNewFilename] = useState<string>('inspiration_ref.png');
+  const [newMimeType, setNewMimeType] = useState<string>('image/png');
   const [saveToast, setSaveToast] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleUploadInspirationPhoto = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    try {
+      const processed = await processUploadedImage(files[0]);
+      setNewPhotoUrl(processed.dataUrl);
+      setNewFilename(processed.originalFilename);
+      setNewMimeType(processed.mimeType);
+    } catch {
+      // ignore
+    }
+  };
 
   const isMobile = device === 'mobile';
   const isTablet = device === 'tablet';
@@ -66,9 +84,9 @@ export const InspirationView: React.FC<InspirationViewProps> = ({
           photoId,
           entityType: 'inspiration',
           entityId: id,
-          url: '/images/insp-earth-tone.jpg',
-          originalFilename: `inspiration_${inspirations.length + 1}.png`,
-          mimeType: 'image/png',
+          url: newPhotoUrl,
+          originalFilename: newFilename,
+          mimeType: newMimeType,
           driveFileId: `Drive-INS-0${inspirations.length + 1}`,
           role: '參考主圖',
         },
@@ -135,15 +153,29 @@ export const InspirationView: React.FC<InspirationViewProps> = ({
 
           <div className={`grid gap-4 ${isMobile ? 'grid-cols-1' : 'grid-cols-12'}`}>
             <div className={isMobile ? '' : 'col-span-4'}>
-              <div className="relative overflow-hidden rounded-xl border border-[var(--border-subtle)] ui-plinth">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => handleUploadInspirationPhoto(e.target.files)}
+              />
+              <div
+                onClick={() => fileInputRef.current?.click()}
+                className="group relative cursor-pointer overflow-hidden rounded-xl border border-[var(--border-subtle)] ui-plinth"
+              >
                 <img
-                  src="/images/insp-earth-tone.jpg"
+                  src={newPhotoUrl}
                   alt="靈感參考主圖"
                   className="aspect-[3/4] w-full object-cover"
                 />
                 <span className="absolute left-2 top-2 rounded bg-[var(--accent)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-contrast)]">
-                  參考主圖（可附多張）
+                  參考主圖（點擊上傳更換）
                 </span>
+                <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1.5 bg-black/65 py-1.5 text-[11px] font-medium text-white opacity-90 transition group-hover:opacity-100">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>選擇參考圖片</span>
+                </div>
               </div>
             </div>
 

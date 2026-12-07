@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -12,10 +12,12 @@ import {
   Search,
   Sparkles,
   Table2,
+  Trash2,
   Upload,
 } from 'lucide-react';
-import { CategoryType, WardrobeItem } from '../types';
+import { CategoryType, PhotoRecord, WardrobeItem } from '../types';
 import { DeviceTier } from './AppShell';
+import { assetUrl, processUploadedImage } from '../utils/assets';
 
 interface IntakeAndMatchViewProps {
   device: DeviceTier;
@@ -48,6 +50,29 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
   const [location, setLocation] = useState('主衣櫃左區');
   const [simulateTimeout, setSimulateTimeout] = useState(false);
 
+  // Real uploaded photos for F02 single-item intake
+  const [draftPhotos, setDraftPhotos] = useState<
+    { label: string; tag: '主圖' | '細節'; file: string; mimeType: string; url: string }[]
+  >([
+    {
+      label: '正面主圖',
+      tag: '主圖',
+      file: 'IMG_5012.HEIC',
+      mimeType: 'image/heic',
+      url: assetUrl('images/beige-jacket.jpg'),
+    },
+    {
+      label: '領口細節',
+      tag: '細節',
+      file: 'IMG_5013.HEIC',
+      mimeType: 'image/heic',
+      url: assetUrl('images/beige-jacket.jpg'),
+    },
+  ]);
+  const [mainPhotoIndex, setMainPhotoIndex] = useState(0);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+  const matchInputRef = useRef<HTMLInputElement>(null);
+
   // Sync state machine (F06)
   const [syncStage, setSyncStage] = useState<
     'idle' | 'queued' | 'drive' | 'sheets' | 'retry_needed' | 'verified'
@@ -56,8 +81,48 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
   const [pendingItemId, setPendingItemId] = useState('ITM-0012');
 
   // Photo match state (R04)
-  const [matchSample, setMatchSample] = useState<'jacket' | 'trousers' | 'new_item'>('jacket');
+  const [matchSample, setMatchSample] = useState<'jacket' | 'trousers' | 'new_item' | 'custom'>('jacket');
+  const [customMatchPhoto, setCustomMatchPhoto] = useState<string | null>(null);
   const [matchConfirmedId, setMatchConfirmedId] = useState<string | null>(null);
+
+  const handleUploadFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const added: { label: string; tag: '主圖' | '細節'; file: string; mimeType: string; url: string }[] = [];
+    for (const file of Array.from(files)) {
+      try {
+        const processed = await processUploadedImage(file);
+        added.push({
+          label: file.name.replace(/\.[^.]+$/, ''),
+          tag: '細節',
+          file: processed.originalFilename,
+          mimeType: processed.mimeType,
+          url: processed.dataUrl,
+        });
+      } catch {
+        // skip unreadable file
+      }
+    }
+    if (added.length > 0) {
+      setDraftPhotos((prev) => {
+        const isStillDemo = prev.length === 2 && prev[0].file === 'IMG_5012.HEIC';
+        const next = isStillDemo ? added : [...prev, ...added];
+        if (isStillDemo) setMainPhotoIndex(0);
+        return next;
+      });
+    }
+  };
+
+  const handleMatchFile = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    try {
+      const processed = await processUploadedImage(files[0]);
+      setCustomMatchPhoto(processed.dataUrl);
+      setMatchSample('custom');
+      setMatchConfirmedId(null);
+    } catch {
+      // ignore
+    }
+  };
 
   const isMobile = device === 'mobile';
   const isDesktop = device === 'desktop';
@@ -65,7 +130,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
   const duplicateCandidates = items.filter((i) => i.category === '外套').slice(0, 3);
 
   const matchCandidates =
-    matchSample === 'jacket'
+    matchSample === 'jacket' || matchSample === 'custom'
       ? [
           { item: items[0], score: '候選 #1 · 領型與米色斜紋最接近' },
           { item: items[1], score: '候選 #2 · 同屬結構外套輪廓' },
@@ -115,7 +180,30 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
 
   const finishSync = (targetId: string) => {
     setSyncStage('verified');
-    setSyncMessage(`4/4 核對完成！${targetId} 已發布至「我的衣櫃」，並加入下次全圖 AI 推薦清單。`);
+    setSyncMessage(`4/4 核對完成！${targetId} 已發布至「我的衣櫃」，並保存於本機 IndexedDB。`);
+    const orderedPhotos = [
+      ...(draftPhotos[mainPhotoIndex] ? [draftPhotos[mainPhotoIndex]] : []),
+      ...draftPhotos.filter((_, idx) => idx !== mainPhotoIndex),
+    ];
+    const photos: PhotoRecord[] = (orderedPhotos.length > 0 ? orderedPhotos : [
+      {
+        label: '主圖',
+        tag: '主圖' as const,
+        file: 'IMG_NEW_01.JPG',
+        mimeType: 'image/jpeg',
+        url: assetUrl('images/beige-jacket.jpg'),
+      },
+    ]).map((ph, idx) => ({
+      photoId: `PH-${Date.now().toString().slice(-4)}-${idx + 1}`,
+      entityType: 'item',
+      entityId: targetId,
+      url: ph.url,
+      originalFilename: ph.file,
+      mimeType: ph.mimeType,
+      driveFileId: `Drive-NEW-${Date.now().toString().slice(-3)}-${idx + 1}`,
+      role: idx === 0 ? '主圖' : '細節',
+    }));
+
     const newItem: WardrobeItem = {
       itemId: targetId,
       name: name || '新入庫單品',
@@ -129,19 +217,8 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
       location: location || '主衣櫃',
       ownershipStatus: '已擁有',
       wearStatus: '可穿',
-      mainPhotoId: `PH-00${items.length + 20}`,
-      photos: [
-        {
-          photoId: `PH-00${items.length + 20}`,
-          entityType: 'item',
-          entityId: targetId,
-          url: '/images/beige-jacket.jpg',
-          originalFilename: 'IMG_NEW_01.HEIC',
-          mimeType: 'image/heic',
-          driveFileId: 'Drive-NEW-01',
-          role: '主圖',
-        },
-      ],
+      mainPhotoId: photos[0].photoId,
+      photos,
       tags: ['新入庫', '已核對'],
       wearCount: 0,
     };
@@ -227,38 +304,68 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
 
             {uploadMode === 'single' ? (
               <div className="space-y-3">
+                <input
+                  ref={uploadInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => handleUploadFiles(e.target.files)}
+                />
                 <div className="grid grid-cols-3 gap-2.5">
-                  {[
-                    { label: '正面主圖', tag: '主圖', file: 'IMG_5012.HEIC', url: '/images/beige-jacket.jpg' },
-                    { label: '領口細節', tag: '細節', file: 'IMG_5013.HEIC', url: '/images/beige-jacket.jpg' },
-                  ].map((ph, i) => (
+                  {draftPhotos.map((ph, i) => (
                     <div
-                      key={ph.label}
-                      className="relative overflow-hidden rounded-lg border border-[var(--border-subtle)] ui-plinth"
+                      key={`${ph.file}-${i}`}
+                      onClick={() => setMainPhotoIndex(i)}
+                      className={`group relative cursor-pointer overflow-hidden rounded-lg border ui-plinth ${
+                        i === mainPhotoIndex
+                          ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]'
+                          : 'border-[var(--border-subtle)]'
+                      }`}
                     >
                       <img src={ph.url} alt={ph.label} className="aspect-[3/4] w-full object-cover" />
                       <span
                         className={`absolute left-1.5 top-1.5 rounded px-1.5 py-0.5 text-[9px] font-semibold ${
-                          i === 0
+                          i === mainPhotoIndex
                             ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
                             : 'bg-black/65 text-white'
                         }`}
                       >
-                        {ph.tag}
+                        {i === mainPhotoIndex ? '主圖' : '點設主圖'}
                       </span>
+                      {draftPhotos.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDraftPhotos((prev) => prev.filter((_, idx) => idx !== i));
+                            if (mainPhotoIndex >= i && mainPhotoIndex > 0) {
+                              setMainPhotoIndex((m) => m - 1);
+                            }
+                          }}
+                          className="absolute right-1 top-1 rounded bg-black/65 p-1 text-white opacity-0 transition group-hover:opacity-100"
+                          title="移除此照"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
                       <div className="bg-black/65 px-1.5 py-1 ui-mono text-[9px] text-white truncate">
                         {ph.file}
                       </div>
                     </div>
                   ))}
-                  <button className="flex aspect-[3/4] flex-col items-center justify-center rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-2 text-center text-xs text-[var(--text-muted)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]">
+                  <button
+                    type="button"
+                    onClick={() => uploadInputRef.current?.click()}
+                    className="flex aspect-[3/4] flex-col items-center justify-center rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-2 text-center text-xs text-[var(--text-muted)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                  >
                     <Upload className="mb-1.5 h-5 w-5" />
-                    <span>手機拍照／補細節照</span>
-                    <span className="mt-0.5 text-[10px] opacity-75">支援 HEIC/JPG</span>
+                    <span>拍照／選取原檔</span>
+                    <span className="mt-0.5 text-[10px] opacity-75">可多選上傳</span>
                   </button>
                 </div>
                 <div className="rounded-lg bg-[var(--bg-canvas)] p-2.5 text-[11px] text-[var(--text-secondary)]">
-                  原檔格式保留上傳至 Drive「單品原圖／」，網站與 AI 另產生 WebP 預覽圖。
+                  點選照片即可設為主圖；上傳後自動保存至本機 IndexedDB，正式串接 Drive 後同步原檔至「單品原圖／」。
                 </div>
               </div>
             ) : (
@@ -273,9 +380,9 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                   </p>
                 </div>
                 {[
-                  { group: '群組 A · 2 張', title: '米色外套（正面＋洗標）', status: '待確認', img: '/images/beige-jacket.jpg' },
-                  { group: '群組 B · 1 張', title: '深灰寬長褲', status: '待確認', img: '/images/charcoal-trousers.jpg' },
-                  { group: '群組 C · 2 張', title: '焦糖棕斜背包', status: '可合併／拆分', img: '/images/caramel-bag.jpg' },
+                  { group: '群組 A · 2 張', title: '米色外套（正面＋洗標）', status: '待確認', img: assetUrl('images/beige-jacket.jpg') },
+                  { group: '群組 B · 1 張', title: '深灰寬長褲', status: '待確認', img: assetUrl('images/charcoal-trousers.jpg') },
+                  { group: '群組 C · 2 張', title: '焦糖棕斜背包', status: '可合併／拆分', img: assetUrl('images/caramel-bag.jpg') },
                 ].map((g) => (
                   <div
                     key={g.group}
@@ -550,9 +657,9 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
             <div className="grid grid-cols-3 gap-2">
               {(
                 [
-                  { id: 'jacket', label: '實拍米色外套', img: '/images/beige-jacket.jpg' },
-                  { id: 'trousers', label: '實拍深灰長褲', img: '/images/charcoal-trousers.jpg' },
-                  { id: 'new_item', label: '未建檔新鞋', img: '/images/brown-loafers.jpg' },
+                  { id: 'jacket', label: '實拍米色外套', img: assetUrl('images/beige-jacket.jpg') },
+                  { id: 'trousers', label: '實拍深灰長褲', img: assetUrl('images/charcoal-trousers.jpg') },
+                  { id: 'new_item', label: '未建檔新鞋', img: assetUrl('images/brown-loafers.jpg') },
                 ] as const
               ).map((sample) => (
                 <button
@@ -577,10 +684,37 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
               ))}
             </div>
 
-            <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-4 text-center text-xs text-[var(--text-muted)]">
-              <Camera className="mx-auto mb-1.5 h-5 w-5 text-[var(--accent)]" />
-              點擊切換上方範例查詢照，模擬手機現場拍照比對衣櫃。
-            </div>
+            <input
+              ref={matchInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => handleMatchFile(e.target.files)}
+            />
+            <button
+              type="button"
+              onClick={() => matchInputRef.current?.click()}
+              className="w-full rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-4 text-center text-xs text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
+            >
+              {customMatchPhoto && matchSample === 'custom' ? (
+                <div className="flex items-center justify-center gap-3">
+                  <img
+                    src={customMatchPhoto}
+                    alt="自訂查詢照"
+                    className="h-14 w-11 rounded object-cover ui-plinth"
+                  />
+                  <div className="text-left">
+                    <div className="font-semibold text-[var(--accent)]">已載入你的實拍查詢照</div>
+                    <div className="text-[11px] text-[var(--text-muted)]">點擊可更換另一張照片</div>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <Camera className="mx-auto mb-1.5 h-5 w-5 text-[var(--accent)]" />
+                  <div>點擊現場拍照或選取本機照片比對衣櫃</div>
+                </>
+              )}
+            </button>
           </div>
 
           {/* Right: Ranked Closet Candidates */}

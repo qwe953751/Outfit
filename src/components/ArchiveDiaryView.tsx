@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   Calendar,
@@ -8,6 +8,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -18,6 +19,7 @@ import {
   WearLog,
 } from '../types';
 import { DeviceTier } from './AppShell';
+import { assetUrl, processUploadedImage } from '../utils/assets';
 
 interface ArchiveDiaryViewProps {
   device: DeviceTier;
@@ -53,6 +55,18 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
   const [wearComfort, setWearComfort] = useState<WearLog['comfort']>('非常舒適');
   const [wearNotes, setWearNotes] = useState('短版米色外套配寬褲比例很穩，飯後步行穿奶油白德訓鞋完全不累。');
   const [wearOutfitId, setWearOutfitId] = useState<string>(savedOutfits[0]?.outfitId || '');
+  const [wearPhotoUrl, setWearPhotoUrl] = useState<string>(assetUrl('images/wear-saturday-cafe.jpg'));
+  const wearPhotoInputRef = useRef<HTMLInputElement>(null);
+
+  const handleUploadWearPhoto = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    try {
+      const processed = await processUploadedImage(files[0]);
+      setWearPhotoUrl(processed.dataUrl);
+    } catch {
+      // ignore
+    }
+  };
 
   const isMobile = device === 'mobile';
   const isDesktop = device === 'desktop';
@@ -76,7 +90,7 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
       occasion: wearOccasion,
       comfort: wearComfort,
       notes: wearNotes,
-      photoUrl: '/images/wear-saturday-cafe.jpg',
+      photoUrl: wearPhotoUrl,
       driveFileId: `Drive-WEAR-0${wearLogs.length + 1}`,
       itemIds: ids,
       inspirationId: linked?.inspirationId,
@@ -313,21 +327,45 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                 />
               </div>
 
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddWear(false)}
-                  className="ui-pill border border-[var(--border-subtle)] px-4 py-1.5 text-xs"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  className="ui-accent-btn flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>寫入 WearLogs ＋ Photos</span>
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={wearPhotoInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => handleUploadWearPhoto(e.target.files)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => wearPhotoInputRef.current?.click()}
+                    className="ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    <span>上傳／拍攝實穿照</span>
+                  </button>
+                  <img
+                    src={wearPhotoUrl}
+                    alt="實穿預覽"
+                    className="h-9 w-7 rounded-xs border border-[var(--border-subtle)] object-cover ui-plinth"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddWear(false)}
+                    className="ui-pill border border-[var(--border-subtle)] px-4 py-1.5 text-xs"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    className="ui-accent-btn flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>寫入 WearLogs ＋ Photos</span>
+                  </button>
+                </div>
               </div>
             </form>
           )}

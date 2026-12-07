@@ -46,6 +46,13 @@ import {
   fetchWeatherByCoords,
   reverseGeocodeCity,
 } from './utils/weather';
+import { assetUrl } from './utils/assets';
+import {
+  clearPersistedState,
+  loadPersistedState,
+  PersistedAppState,
+  savePersistedState,
+} from './utils/storage';
 
 export function App() {
   const [windowWidth, setWindowWidth] = useState(
@@ -104,11 +111,177 @@ export function App() {
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [prefDraft, setPrefDraft] = useState<{ rule: string; occasion: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [hydrated, setHydrated] = useState(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
   }, []);
+
+  // Hydrate persisted state from IndexedDB on mount
+  useEffect(() => {
+    let active = true;
+    loadPersistedState()
+      .then((saved) => {
+        if (!active || !saved || saved.schemaVersion !== 1) return;
+        if (saved.profiles?.length) setProfiles(saved.profiles);
+        if (saved.currentUserId) setCurrentUserId(saved.currentUserId);
+        if (saved.frankItems) setFrankItems(saved.frankItems);
+        if (saved.frankInspirations) setFrankInspirations(saved.frankInspirations);
+        if (saved.frankConstraints) setFrankConstraints(saved.frankConstraints);
+        if (saved.frankProposals) setFrankProposals(saved.frankProposals);
+        if (saved.frankMessages) setFrankMessages(saved.frankMessages);
+        if (saved.frankPreferences) setFrankPreferences(saved.frankPreferences);
+        if (saved.frankSavedOutfits) setFrankSavedOutfits(saved.frankSavedOutfits);
+        if (saved.frankWearLogs) setFrankWearLogs(saved.frankWearLogs);
+        if (saved.amberItems) setAmberItems(saved.amberItems);
+        if (saved.amberConstraints) setAmberConstraints(saved.amberConstraints);
+        if (saved.amberMessages) setAmberMessages(saved.amberMessages);
+      })
+      .finally(() => {
+        if (active) setHydrated(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Auto-persist changes to IndexedDB with debounce
+  useEffect(() => {
+    if (!hydrated) return;
+    const timer = setTimeout(() => {
+      const snapshot: PersistedAppState = {
+        schemaVersion: 1,
+        savedAt: new Date().toISOString(),
+        currentUserId,
+        profiles,
+        frankItems,
+        frankInspirations,
+        frankConstraints,
+        frankProposals,
+        frankMessages,
+        frankPreferences,
+        frankSavedOutfits,
+        frankWearLogs,
+        amberItems,
+        amberConstraints,
+        amberMessages,
+        selectedCityName: weather.cityName,
+      };
+      void savePersistedState(snapshot);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [
+    hydrated,
+    currentUserId,
+    profiles,
+    frankItems,
+    frankInspirations,
+    frankConstraints,
+    frankProposals,
+    frankMessages,
+    frankPreferences,
+    frankSavedOutfits,
+    frankWearLogs,
+    amberItems,
+    amberConstraints,
+    amberMessages,
+    weather.cityName,
+  ]);
+
+  const handleExportBackup = useCallback(() => {
+    const snapshot: PersistedAppState = {
+      schemaVersion: 1,
+      savedAt: new Date().toISOString(),
+      currentUserId,
+      profiles,
+      frankItems,
+      frankInspirations,
+      frankConstraints,
+      frankProposals,
+      frankMessages,
+      frankPreferences,
+      frankSavedOutfits,
+      frankWearLogs,
+      amberItems,
+      amberConstraints,
+      amberMessages,
+      selectedCityName: weather.cityName,
+    };
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `outfit-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('已匯出 Outfit JSON 備份檔');
+  }, [
+    currentUserId,
+    profiles,
+    frankItems,
+    frankInspirations,
+    frankConstraints,
+    frankProposals,
+    frankMessages,
+    frankPreferences,
+    frankSavedOutfits,
+    frankWearLogs,
+    amberItems,
+    amberConstraints,
+    amberMessages,
+    weather.cityName,
+    showToast,
+  ]);
+
+  const handleImportBackup = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text) as PersistedAppState;
+        if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.frankItems)) {
+          showToast('備份檔案格式不符，未套用變更');
+          return;
+        }
+        if (parsed.profiles?.length) setProfiles(parsed.profiles);
+        if (parsed.currentUserId) setCurrentUserId(parsed.currentUserId);
+        setFrankItems(parsed.frankItems);
+        if (parsed.frankInspirations) setFrankInspirations(parsed.frankInspirations);
+        if (parsed.frankConstraints) setFrankConstraints(parsed.frankConstraints);
+        if (parsed.frankProposals) setFrankProposals(parsed.frankProposals);
+        if (parsed.frankMessages) setFrankMessages(parsed.frankMessages);
+        if (parsed.frankPreferences) setFrankPreferences(parsed.frankPreferences);
+        if (parsed.frankSavedOutfits) setFrankSavedOutfits(parsed.frankSavedOutfits);
+        if (parsed.frankWearLogs) setFrankWearLogs(parsed.frankWearLogs);
+        if (parsed.amberItems) setAmberItems(parsed.amberItems);
+        if (parsed.amberConstraints) setAmberConstraints(parsed.amberConstraints);
+        if (parsed.amberMessages) setAmberMessages(parsed.amberMessages);
+        showToast('已成功從 JSON 備份還原衣櫃與紀錄');
+      } catch {
+        showToast('讀取備份檔案失敗，請確認檔案為有效 JSON');
+      }
+    },
+    [showToast]
+  );
+
+  const handleResetData = useCallback(async () => {
+    await clearPersistedState();
+    setProfiles(USER_PROFILES);
+    setCurrentUserId('USR-FRANK');
+    setFrankItems(FRANK_WARDROBE);
+    setFrankInspirations(FRANK_INSPIRATIONS);
+    setFrankConstraints(INITIAL_SELECTED_CONSTRAINTS);
+    setFrankProposals(INITIAL_PROPOSALS);
+    setFrankMessages(INITIAL_CHAT_MESSAGES);
+    setFrankPreferences(INITIAL_PREFERENCES);
+    setFrankSavedOutfits(INITIAL_SAVED_OUTFITS);
+    setFrankWearLogs(INITIAL_WEAR_LOGS);
+    setAmberItems(AMBER_WARDROBE);
+    setAmberConstraints([]);
+    showToast('已重設為預設衣櫃示範資料');
+  }, [showToast]);
 
   // Load city weather helper
   const loadCityWeather = useCallback(
@@ -282,7 +455,7 @@ export function App() {
                   photoId: `PH-00${i.photos.length + 50}`,
                   entityType: 'item' as const,
                   entityId: itemId,
-                  url: i.photos[0]?.url || '/images/beige-jacket.jpg',
+                  url: i.photos[0]?.url || assetUrl('images/beige-jacket.jpg'),
                   originalFilename: 'IMG_ADDED_ANGLE.HEIC',
                   mimeType: 'image/heic',
                   driveFileId: `Drive-ADD-${Date.now().toString().slice(-3)}`,
@@ -687,7 +860,7 @@ export function App() {
               label: desc,
               status: 'owned_unlisted',
               unlistedNote: desc,
-              unownedPreviewUrl: '/images/brown-loafers.jpg',
+              unownedPreviewUrl: assetUrl('images/brown-loafers.jpg'),
             },
             `已標記「已擁有・未入庫」暫用快照（稍後可進 F02 正式入庫）`
           );
@@ -724,6 +897,9 @@ export function App() {
           setProfiles((prev) => [...prev, created]);
           showToast(`已自動建檔並綁定 ${created.displayName} 的 Drive 資料夾與試算表`);
         }}
+        onExportBackup={handleExportBackup}
+        onImportBackup={handleImportBackup}
+        onResetData={handleResetData}
       />
 
       <PreferenceConfirmModal

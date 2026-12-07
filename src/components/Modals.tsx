@@ -1,17 +1,20 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
   CheckCircle2,
+  Download,
   ExternalLink,
   FolderCheck,
   KeyRound,
   Lock,
   Plus,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Table2,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -305,12 +308,26 @@ export const AccountAndProvisionModal: React.FC<{
   currentUser: UserProfile;
   onSwitchUser: (profileId: string) => void;
   onAddUserProfile: (profile: UserProfile) => void;
-}> = ({ open, onClose, profiles, currentUser, onSwitchUser, onAddUserProfile }) => {
+  onExportBackup: () => void;
+  onImportBackup: (file: File) => void;
+  onResetData: () => void;
+}> = ({
+  open,
+  onClose,
+  profiles,
+  currentUser,
+  onSwitchUser,
+  onAddUserProfile,
+  onExportBackup,
+  onImportBackup,
+  onResetData,
+}) => {
   const [tab, setTab] = useState<'switch' | 'provision'>('switch');
   const [selectedId, setSelectedId] = useState(currentUser.profileId);
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authOk, setAuthOk] = useState<string | null>(null);
+  const backupInputRef = useRef<HTMLInputElement>(null);
 
   // F10 Provisioning form
   const [newName, setNewName] = useState('Kevin');
@@ -517,6 +534,53 @@ export const AccountAndProvisionModal: React.FC<{
               </div>
               <div className="text-[11px] text-[var(--text-muted)]">
                 子資料夾：單品原圖／ · 靈感原圖／ · 實穿原圖／（同層放原生試算表）
+              </div>
+            </div>
+
+            {/* Local IndexedDB Persistence & JSON Backup / Restore */}
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs space-y-2">
+              <div className="font-semibold text-[var(--text-primary)]">
+                本機離線持久化（IndexedDB）與資料備份
+              </div>
+              <p className="text-[11px] text-[var(--text-secondary)]">
+                目前新增的單品、照片、靈感、搭配與實穿紀錄會自動儲存在本機瀏覽器資料庫中，重整頁面不遺失。後端 Drive/Sheets API 正式接通前，可隨時匯出 JSON 備份或還原至其他裝置。
+              </p>
+              <input
+                ref={backupInputRef}
+                type="file"
+                accept="application/json,.json"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) onImportBackup(file);
+                  e.target.value = '';
+                }}
+              />
+              <div className="flex flex-wrap gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={onExportBackup}
+                  className="ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium hover:border-[var(--accent)]"
+                >
+                  <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  <span>匯出 JSON 備份</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => backupInputRef.current?.click()}
+                  className="ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium hover:border-[var(--accent)]"
+                >
+                  <Upload className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  <span>匯入 JSON 還原</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onResetData}
+                  className="ui-pill flex items-center gap-1.5 border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-3 py-1.5 text-[11px] font-medium text-[var(--warn)]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>重設為初始資料</span>
+                </button>
               </div>
             </div>
           </form>
