@@ -34,8 +34,9 @@
 
 ## Skills
 
-- `.claude/skills/` 的 16 個 skill 原樣複製自 `qwe953751/Investment` 的 `Skill/`（commit `bd43202e185a241c42f60b121e80cccf1667dc2a`）。
-- 內容以 Investment 為準，不在這裡改；要更新時整批重新複製，並更新上面的 commit。
+- **載入位置**：Claude Code 從 `.claude/skills/` 載入；Antigravity 與 Codex 從 `.agents/skills/` 載入（專案根目錄的 `AGENTS.md` 亦會由 Antigravity 與 Codex 自動載入為專案規則）。
+- 兩處以一般檔案各保存同一套 16 個 skill（共 21 檔，避免 Windows Git checkout 符號連結異常），來源為 `qwe953751/Investment` 的 `Skill/`（commit `bd43202e185a241c42f60b121e80cccf1667dc2a`）。
+- 內容以 Investment 為準，不在這裡改；要更新時用同一個來源 commit 同步替換兩處完整目錄（含腳本與範本，並保留執行權限），並更新上面的 commit。`tests/skills-contract.test.mjs` 會檢查兩處一致性與 `SKILL.md` frontmatter 格式。
 - Skill 與本檔衝突時，以本檔為準。
 
 ## 執行環境
