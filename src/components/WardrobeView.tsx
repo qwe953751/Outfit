@@ -19,10 +19,13 @@ import {
   WearStatus,
 } from '../types';
 import { DeviceTier } from './AppShell';
+import { assetUrl } from '../utils/assets';
 
 interface WardrobeViewProps {
   device: DeviceTier;
   items: WardrobeItem[];
+  showDemoNotice: boolean;
+  onClearDemo: () => void;
   selectedConstraints: SelectedConstraint[];
   onSetConstraint: (itemId: string, role: SelectionRole | null) => void;
   onOpenItem: (item: WardrobeItem) => void;
@@ -35,13 +38,15 @@ const STATUS_FILTERS: ('全部' | WearStatus)[] = ['全部', '可穿', '清洗�
 
 const ROLE_META: Record<SelectionRole, { label: string; desc: string }> = {
   must: { label: '必穿', desc: '鎖定必用' },
-  candidate: { label: '候選擇一', desc: '請 AI 比較' },
+  candidate: { label: '候選擇一', desc: '幫我挑一件' },
   layer: { label: '多件疊穿', desc: '同時搭配' },
 };
 
 export const WardrobeView: React.FC<WardrobeViewProps> = ({
   device,
   items,
+  showDemoNotice,
+  onClearDemo,
   selectedConstraints,
   onSetConstraint,
   onOpenItem,
@@ -97,7 +102,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
         <div>
           <div className="ui-mono mb-1 text-[10px] tracking-[0.2em] uppercase text-[var(--text-muted)]">
-            PRIVATE ARCHIVE · R03 MULTI-SELECT CATALOG
+            PRIVATE ARCHIVE
           </div>
           <h1
             className={`ui-display font-semibold tracking-tight ${
@@ -107,7 +112,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
             我的私人衣櫃
           </h1>
           <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            像逛精品電商一樣挑選今天想穿的衣服：支援多選類別（例：外套＋褲裙），並設定必穿、候選擇一或疊穿。
+            挑今天想穿的衣服，設成必穿、候選擇一或疊穿；類別可以多選。
           </p>
         </div>
 
@@ -128,6 +133,18 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
           </button>
         </div>
       </div>
+
+      {showDemoNotice && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--warn)]/35 bg-[var(--warn-soft)] px-3.5 py-2.5 text-xs">
+          <span>目前衣櫃裡有示範單品，可以先試用；準備好就清空，換成你自己的。</span>
+          <button
+            onClick={onClearDemo}
+            className="ui-pill bg-[var(--warn)] px-3 py-1.5 text-[11px] font-semibold text-white"
+          >
+            清空示範資料
+          </button>
+        </div>
+      )}
 
       {/* Filter & Multi-Select Rule Panel */}
       <div className="ui-surface p-3.5 sm:p-4 space-y-3.5">
@@ -257,7 +274,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
                   className="ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1 pl-1.5 pr-2 text-xs"
                 >
                   <img
-                    src={item.photos[0]?.url}
+                    src={assetUrl(item.photos[0]?.url)}
                     alt={item.name}
                     className="h-5 w-5 rounded object-cover ui-plinth"
                   />
@@ -315,8 +332,9 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
               {/* Image Plinth */}
               <div className="relative aspect-[3/4] w-full overflow-hidden ui-plinth">
                 <img
-                  src={item.photos[0]?.url}
+                  src={assetUrl(item.photos[0]?.url)}
                   alt={item.name}
+                  loading="lazy"
                   className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.03]"
                 />
 
@@ -358,7 +376,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
                 {/* Bottom Subtle Photo Count */}
                 {item.photos.length > 1 && (
                   <span className="ui-pill absolute bottom-2 right-2 bg-black/55 px-1.5 py-0.5 ui-mono text-[10px] text-white backdrop-blur-xs">
-                    {item.photos.length} 張原圖
+                    {item.photos.length} 張照片
                   </span>
                 )}
               </div>
@@ -368,7 +386,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="ui-mono text-[10px] text-[var(--text-muted)]">
-                      {item.itemId} · {item.brand}
+                      {[item.itemId, item.brand].filter(Boolean).join(' · ')}
                     </span>
                     <span
                       className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/15"
@@ -383,7 +401,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
 
                 <div className="mt-2.5 flex items-center justify-between border-t border-[var(--border-subtle)] pt-2 text-[11px] text-[var(--text-muted)]">
                   <span>
-                    {item.color} · {item.fit}
+                    {[item.color, item.fit].filter(Boolean).join(' · ')}
                   </span>
                   <span className="ui-mono">穿 {item.wearCount} 次</span>
                 </div>
@@ -395,7 +413,9 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
 
       {filteredItems.length === 0 && (
         <div className="ui-surface p-10 text-center text-sm text-[var(--text-muted)]">
-          找不到符合篩選條件的單品，請調整類別或搜尋關鍵字。
+          {items.length === 0
+            ? '衣櫃還是空的，按右上角「新增單品」上傳第一件。'
+            : '找不到符合篩選條件的單品，請調整類別或搜尋關鍵字。'}
         </div>
       )}
     </div>

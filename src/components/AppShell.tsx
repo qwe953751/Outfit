@@ -8,6 +8,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { NavPage, UserProfile } from '../types';
+import type { SaveStatus } from '../state/useAppData';
 
 export type DeviceTier = 'mobile' | 'tablet' | 'desktop';
 
@@ -16,6 +17,8 @@ interface AppShellProps {
   activePage: NavPage;
   onNavigate: (page: NavPage) => void;
   currentUser: UserProfile;
+  photoCount: number;
+  saveStatus: SaveStatus;
   selectedCount: number;
   onOpenAccountModal: () => void;
   children: React.ReactNode;
@@ -40,6 +43,8 @@ export const AppShell: React.FC<AppShellProps> = ({
   activePage,
   onNavigate,
   currentUser,
+  photoCount,
+  saveStatus,
   selectedCount,
   onOpenAccountModal,
   children,
@@ -104,15 +109,28 @@ export const AppShell: React.FC<AppShellProps> = ({
             </nav>
           )}
 
-          {/* Right: Drive Sync Status + User Switcher */}
+          {/* Right: 本機儲存狀態 + User Switcher */}
           <div className="flex items-center gap-3">
-            {isDesktop && (
-              <div className="hidden items-center gap-1.5 border-r border-[var(--border-subtle)] pr-3 text-[11px] text-[var(--text-muted)] lg:flex">
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" />
-                <span>Drive · Sheets 已核對</span>
-                <span className="ui-mono text-[var(--text-secondary)]">
-                  {currentUser.totalPhotos}
+            {(isDesktop || saveStatus === 'failed') && (
+              <div
+                className={`flex items-center gap-1.5 text-[11px] ${
+                  saveStatus === 'failed'
+                    ? 'font-semibold text-[var(--warn)]'
+                    : 'border-r border-[var(--border-subtle)] pr-3 text-[var(--text-muted)]'
+                }`}
+                title="資料存在這台裝置的瀏覽器，尚未同步到 Google Drive"
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    saveStatus === 'failed' ? 'bg-[var(--warn)]' : 'bg-[var(--ok)]'
+                  }`}
+                />
+                <span>
+                  {saveStatus === 'failed' ? '儲存失敗' : saveStatus === 'saving' ? '儲存中' : '已存於本機'}
                 </span>
+                {saveStatus !== 'failed' && (
+                  <span className="ui-mono text-[var(--text-secondary)]">{photoCount} 張照片</span>
+                )}
               </div>
             )}
             <button

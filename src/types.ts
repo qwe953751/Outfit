@@ -29,7 +29,6 @@ export interface PhotoRecord {
   url: string;
   originalFilename: string;
   mimeType: string;
-  driveFileId: string;
   role: '主圖' | '細節' | '背面' | '實穿' | '參考主圖';
 }
 
@@ -96,14 +95,7 @@ export interface OutfitProposal {
   code: string;
   title: string;
   vibeTag: string;
-  matchScore: string;
   appliedPreferences: string[];
-  trendCitation?: {
-    source: string;
-    date: string;
-    url: string;
-    note: string;
-  };
   currentVersion: number;
   versions: ProposalVersion[];
   feedback?: {
@@ -119,7 +111,6 @@ export interface ChatMessage {
   text: string;
   timestamp: string;
   boundProposalCode?: string;
-  catalogCount?: string;
 }
 
 export interface PreferenceRule {
@@ -150,25 +141,58 @@ export interface WearLog {
   occasion: string;
   comfort: '非常舒適' | '舒適' | '普通' | '偏累';
   notes: string;
-  photoUrl: string;
-  driveFileId: string;
+  photoUrl?: string;
   itemIds: string[];
+  /** 當次單品名稱快照：之後改名、封存或刪除單品，舊紀錄仍看得懂。 */
+  itemNames?: Record<string, string>;
   inspirationId?: string;
 }
 
 export interface UserProfile {
   profileId: string;
   displayName: string;
-  username: string;
   avatarInitials: string;
-  passwordDemo: string;
-  driveFolderName: string;
-  driveFolderId: string;
-  sheetName: string;
-  spreadsheetId: string;
-  totalPhotos: number;
-  itemPhotos: number;
-  inspirationPhotos: number;
-  wearPhotos: number;
-  authStatus: '已授權' | '待重新授權';
+}
+
+/** 產生目前這批提案時用的條件；條件變了就知道提案過期。 */
+export interface RunInfo {
+  occasion: string;
+  prompt: string;
+  conditionKey: string;
+  createdAt: string;
+  closetNote?: string;
+  notes: string[];
+}
+
+/** 一位使用者的完整衣櫃。每個 profileId 各有一份，互不共用。 */
+export interface Workspace {
+  items: WardrobeItem[];
+  inspirations: InspirationItem[];
+  constraints: SelectedConstraint[];
+  proposals: OutfitProposal[];
+  messages: ChatMessage[];
+  preferences: PreferenceRule[];
+  savedOutfits: SavedOutfit[];
+  wearLogs: WearLog[];
+  occasion: string;
+  selectedProposalId?: string;
+  attachedInspirationId?: string;
+  run?: RunInfo;
+}
+
+export interface SavedCity {
+  name: string;
+  region?: string;
+  lat: number;
+  lon: number;
+}
+
+export interface AppData {
+  schemaVersion: 2;
+  savedAt: string;
+  currentUserId: string;
+  profiles: UserProfile[];
+  workspaces: Record<string, Workspace>;
+  /** 使用者手動指定的城市；沒有就自動定位。 */
+  city?: SavedCity;
 }

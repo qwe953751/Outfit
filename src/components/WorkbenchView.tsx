@@ -1,11 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bookmark,
   Check,
   CheckCircle2,
   Columns2,
-  ExternalLink,
   History,
   Image as ImageIcon,
   Layers,
@@ -13,12 +12,12 @@ import {
   MessageSquare,
   Rows2,
   Send,
-  ShieldCheck,
+  RefreshCw,
+  Shirt,
   Sparkles,
   Tag,
   ThumbsDown,
   ThumbsUp,
-  TrendingUp,
   Wand2,
   X,
 } from 'lucide-react';
@@ -28,6 +27,7 @@ import {
   OutfitProposal,
   OutfitSlot,
   PreferenceRule,
+  RunInfo,
   SelectedConstraint,
   UserProfile,
   WardrobeItem,
@@ -36,6 +36,8 @@ import {
 import { DeviceTier } from './AppShell';
 import { WeatherWidget } from './WeatherWidget';
 import { CityPreset } from '../utils/weather';
+import { assetUrl } from '../utils/assets';
+import { OCCASION_NAMES } from '../engine/stylist';
 
 interface WorkbenchViewProps {
   device: DeviceTier;
@@ -47,7 +49,13 @@ interface WorkbenchViewProps {
   onClearInspiration: () => void;
   preferences: PreferenceRule[];
   proposals: OutfitProposal[];
-  selectedProposalId: string;
+  run?: RunInfo;
+  /** 條件已變、但提案調整過，等使用者決定要不要重配 */
+  stale: boolean;
+  occasion: string;
+  onChangeOccasion: (occasion: string) => void;
+  onRegenerate: () => void;
+  selectedProposalId?: string;
   onSelectProposal: (proposalId: string) => void;
   onSwitchProposalVersion: (proposalId: string, version: number) => void;
   messages: ChatMessage[];
@@ -62,10 +70,7 @@ interface WorkbenchViewProps {
     lon: number;
     fallbackPreset?: CityPreset;
   }) => void;
-  onSendPrompt: (
-    prompt: string,
-    opts: { occasion: string; weather: WeatherData; wantTrends: boolean }
-  ) => void;
+  onSendPrompt: (prompt: string) => void;
   onOpenItem: (item: WardrobeItem) => void;
   onOpenUnownedModal: (proposalId: string, slotIndex: number, slot: OutfitSlot) => void;
   onSaveProposal: (proposal: OutfitProposal) => void;
@@ -75,7 +80,9 @@ interface WorkbenchViewProps {
   onGoInspirations: () => void;
 }
 
-const OCCASION_PRESETS = ['休閒聚餐', '週末咖啡', '商務會議', '雨天通勤', '戶外久走', '展覽約會'];
+const shorten = (text: string, max: number) =>
+  text.length > max ? `${text.slice(0, max)}…` : text;
+
 const FEEDBACK_REASONS = ['配色協調', '比例修長', '久走舒適', '太正式', '鞋不便走', '怕太熱'];
 
 export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
@@ -88,6 +95,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   onClearInspiration,
   preferences,
   proposals,
+  run,
+  stale,
+  occasion,
+  onChangeOccasion,
+  onRegenerate,
   selectedProposalId,
   onSelectProposal,
   onSwitchProposalVersion,
@@ -106,14 +118,26 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   onGoWardrobe,
   onGoInspirations,
 }) => {
-  const [occasion, setOccasion] = useState('休閒聚餐');
-  const [wantTrends, setWantTrends] = useState(true);
   const [promptInput, setPromptInput] = useState('');
+  const [pendingPrompt, setPendingPrompt] = useState<{ id: string; text: string } | null>(null);
+
+  // 卡片上的「只換鞋」要等這張卡真的成為續聊目標後才送出，否則會改到別套。
+  useEffect(() => {
+    if (pendingPrompt && pendingPrompt.id === selectedProposalId) {
+      setPendingPrompt(null);
+      onSendPrompt(pendingPrompt.text);
+    }
+  }, [pendingPrompt, selectedProposalId, onSendPrompt]);
   const [groupFilter, setGroupFilter] = useState<'all' | 'ai_best' | 'my_wardrobe'>('all');
   const [splitColumns, setSplitColumns] = useState(true);
   const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
   const [expandedFeedbackId, setExpandedFeedbackId] = useState<string | null>(null);
-  const [showLowClosetDemo, setShowLowClosetDemo] = useState(false);
+  const messagesRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = messagesRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages.length]);
 
   const isMobile = device === 'mobile';
   const isDesktop = device === 'desktop';
@@ -128,10 +152,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     () => proposals.filter((p) => p.group === 'ai_best'),
     [proposals]
   );
-  const closetProposals = useMemo(() => {
-    const list = proposals.filter((p) => p.group === 'my_wardrobe');
-    return showLowClosetDemo ? list.slice(0, 2) : list;
-  }, [proposals, showLowClosetDemo]);
+  const closetProposals = useMemo(
+    () => proposals.filter((p) => p.group === 'my_wardrobe'),
+    [proposals]
+  );
 
   const selectedProposal =
     proposals.find((p) => p.proposalId === selectedProposalId) || proposals[0];
@@ -140,9 +164,16 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const handleSubmitPrompt = (text?: string) => {
     const finalText = (text ?? promptInput).trim();
     if (!finalText) return;
-    onSendPrompt(finalText, { occasion, weather, wantTrends });
+    onSendPrompt(finalText);
     if (!text) setPromptInput('');
   };
+
+  const bag = items.find((i) => i.category === '包' && i.wearStatus === '可穿');
+  const quickPrompts = [
+    '今天怎麼穿？',
+    ...(selectedProposal ? [`針對 ${selectedProposal.code} 只換鞋`, '這套下雨能穿嗎？'] : []),
+    ...(selectedProposal && bag ? [`加上${bag.name}`] : []),
+  ];
 
   const handleSaveClick = (p: OutfitProposal) => {
     onSaveProposal(p);
@@ -263,20 +294,20 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 <div className="relative aspect-[3/4] w-full overflow-hidden ui-plinth">
                   {item?.photos[0]?.url ? (
                     <img
-                      src={item.photos[0].url}
+                      src={assetUrl(item.photos[0].url)}
                       alt={slot.label}
                       className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                     />
                   ) : slot.unownedPreviewUrl ? (
                     <img
-                      src={slot.unownedPreviewUrl}
+                      src={assetUrl(slot.unownedPreviewUrl)}
                       alt={slot.label}
                       className="h-full w-full object-cover opacity-85"
                     />
                   ) : (
                     <div className="flex h-full w-full flex-col items-center justify-center p-1 text-center text-[10px] text-[var(--warn)]">
                       <AlertCircle className="mb-1 h-4 w-4" />
-                      <span>AI 建議</span>
+                      <span>{isUnlisted ? '未入庫' : '建議添購'}</span>
                     </div>
                   )}
 
@@ -322,7 +353,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             <span className="font-medium text-[var(--warn)]">
-              含衣櫃外建議單品：點擊虛線單品卡可選替換、標記「已擁有暫用」或請 AI 改配。
+              含衣櫃外建議單品：點虛線單品可換成衣櫃裡的、標記已擁有，或略過。
             </span>
             <button
               onClick={() => {
@@ -331,30 +362,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               }}
               className="ui-pill bg-[var(--warn)] px-2.5 py-1 text-[10px] font-semibold text-white"
             >
-              立即確認補件
+              確認這件
             </button>
-          </div>
-        )}
-
-        {/* Trend Citation if enabled */}
-        {wantTrends && proposal.trendCitation && (
-          <div
-            className="mt-2.5 flex items-start gap-2 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-[11px]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <TrendingUp className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-semibold text-[var(--text-primary)]">
-                  近期潮流查證：{proposal.trendCitation.source}
-                </span>
-                <span className="ui-mono text-[10px] text-[var(--text-muted)]">
-                  {proposal.trendCitation.date}
-                </span>
-                <ExternalLink className="h-3 w-3 text-[var(--text-muted)]" />
-              </div>
-              <p className="mt-0.5 text-[var(--text-secondary)]">{proposal.trendCitation.note}</p>
-            </div>
           </div>
         )}
 
@@ -379,7 +388,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             <button
               onClick={() => {
                 onSelectProposal(proposal.proposalId);
-                handleSubmitPrompt(`針對 ${proposal.code} 只換鞋`);
+                setPendingPrompt({ id: proposal.proposalId, text: `針對 ${proposal.code} 只換鞋` });
               }}
               className="ui-pill flex items-center gap-1 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
             >
@@ -389,7 +398,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
             <button
               onClick={() => {
-                onRateProposal(proposal.proposalId, 'like', ['比例修長']);
+                onRateProposal(proposal.proposalId, 'like', []);
                 setExpandedFeedbackId(
                   expandedFeedbackId === proposal.proposalId ? null : proposal.proposalId
                 );
@@ -405,7 +414,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             </button>
             <button
               onClick={() => {
-                onRateProposal(proposal.proposalId, 'dislike', ['鞋不便走']);
+                onRateProposal(proposal.proposalId, 'dislike', []);
                 setExpandedFeedbackId(proposal.proposalId);
               }}
               className={`ui-pill flex items-center gap-1 px-2 py-1 text-[11px] transition ${
@@ -421,9 +430,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             <button
               onClick={() =>
                 onOpenPrefConfirm(
-                  proposal.group === 'my_wardrobe'
-                    ? '晚餐與散步場合優先「短版外套＋高腰寬褲＋步行鞋」'
-                    : '聚餐場合偏好低飽和米灰配色與俐落輪廓',
+                  `喜歡${activeVer.slots
+                    .map((s) => (s.itemId ? itemMap.get(s.itemId)?.color : ''))
+                    .filter((c, i, all) => c && all.indexOf(c) === i)
+                    .slice(0, 3)
+                    .join('、')}這組配色`,
                   occasion
                 )
               }
@@ -518,21 +529,18 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             今日搭配工作台
           </h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            問一次「今天怎麼穿」，同頁直出 AI 最佳與依我的衣櫃兩組提案，點選任一套即可續聊微調。
+            問一次「今天怎麼穿」，同頁看兩組提案；點選任一套就能接著調整。
           </p>
         </div>
 
         <div className="ui-surface flex items-center gap-2 px-2.5 py-1.5 text-xs">
-          <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
+          <Shirt className="h-3.5 w-3.5 shrink-0 text-[var(--ok)]" />
           <span className="font-semibold text-[var(--text-primary)]">
-            全圖核對{' '}
+            可穿{' '}
             <span className="ui-mono text-[var(--ok)]">
-              {currentUser.totalPhotos}/{currentUser.totalPhotos}
-            </span>
-          </span>
-          <span className="hidden ui-mono text-[10px] text-[var(--text-muted)] sm:inline">
-            （單品 {currentUser.itemPhotos} · 靈感 {currentUser.inspirationPhotos} · 實穿{' '}
-            {currentUser.wearPhotos}）
+              {items.filter((i) => i.wearStatus === '可穿').length}/{items.length}
+            </span>{' '}
+            件
           </span>
         </div>
       </div>
@@ -543,12 +551,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           {/* Occasion chips */}
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] font-medium text-[var(--text-muted)]">場合：</span>
-            {OCCASION_PRESETS.map((occ) => {
+            {OCCASION_NAMES.map((occ) => {
               const active = occasion === occ;
               return (
                 <button
                   key={occ}
-                  onClick={() => setOccasion(occ)}
+                  onClick={() => onChangeOccasion(occ)}
                   className={`ui-pill px-2.5 py-1 text-xs font-medium transition ${
                     active
                       ? 'ui-accent-btn'
@@ -561,7 +569,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             })}
           </div>
 
-          {/* Live Geolocation / City Weather + Trend Toggle */}
+          {/* Live Geolocation / City Weather */}
           <div className="flex flex-wrap items-center gap-2">
             <WeatherWidget
               weather={weather}
@@ -571,17 +579,6 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               onSelectCity={onSelectCity}
             />
 
-            <button
-              onClick={() => setWantTrends((v) => !v)}
-              className={`ui-pill flex items-center gap-1.5 border px-2.5 py-1 text-xs font-medium transition ${
-                wantTrends
-                  ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)]'
-              }`}
-            >
-              <TrendingUp className="h-3.5 w-3.5" />
-              <span>近期潮流查證</span>
-            </button>
           </div>
         </div>
 
@@ -596,7 +593,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 className="ui-pill flex items-center gap-1.5 border border-[var(--accent)]/30 bg-[var(--accent-soft)]/50 py-0.5 pl-1 pr-2 text-xs"
               >
                 <img
-                  src={item.photos[0]?.url}
+                  src={assetUrl(item.photos[0]?.url)}
                   alt={item.name}
                   className="h-5 w-5 rounded-xs object-cover ui-plinth"
                 />
@@ -636,12 +633,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           {attachedInspiration ? (
             <div className="ui-pill flex items-center gap-1.5 border border-[var(--ok)]/35 bg-[var(--ok-soft)] py-0.5 pl-1 pr-2 text-xs">
               <img
-                src={attachedInspiration.photos[0]?.url}
+                src={assetUrl(attachedInspiration.photos[0]?.url)}
                 alt={attachedInspiration.title}
                 className="h-5 w-5 rounded-xs object-cover"
               />
               <span className="font-medium text-[var(--ok)]">
-                靈感：{attachedInspiration.title.slice(0, 12)}…
+                靈感：{shorten(attachedInspiration.title, 12)}
               </span>
               <button onClick={onClearInspiration} className="text-[var(--ok)]">
                 <X className="h-3 w-3" />
@@ -662,7 +659,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               key={pref.preferenceId}
               className="ui-pill bg-[var(--bg-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
             >
-              ★ {pref.rule.slice(0, 18)}…
+              ★ {shorten(pref.rule, 18)}
             </span>
           ))}
         </div>
@@ -688,20 +685,29 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               <MessageSquare className="h-4 w-4 shrink-0 text-[var(--accent)]" />
               <div className="min-w-0">
                 <div className="truncate text-xs font-semibold">
-                  週六聚餐・米色外套＋深灰長褲
+                  {run?.prompt ? shorten(run.prompt, 22) : `${occasion}・今天怎麼穿`}
                 </div>
                 <div className="truncate text-[10px] text-[var(--text-muted)]">
-                  續聊目標：{selectedProposal?.code}（v{selectedProposal?.currentVersion}）
+                  {selectedProposal
+                    ? `續聊目標：${selectedProposal.code}（v${selectedProposal.currentVersion}）`
+                    : '還沒有搭配可以調整'}
                 </div>
               </div>
             </div>
-            <span className="ui-mono ui-ok-soft shrink-0 px-1.5 py-0.5 text-[10px]">
-              已存 Sheets
-            </span>
           </div>
 
           {/* Scrollable Messages — occupies 100% remaining vertical height */}
-          <div className="flex-1 min-h-0 space-y-2.5 overflow-y-auto px-2.5 py-3">
+          <div
+            ref={messagesRef}
+            className={`flex-1 min-h-0 space-y-2.5 overflow-y-auto px-2.5 py-3 ${
+              isDesktop ? '' : 'max-h-[320px]'
+            }`}
+          >
+            {messages.length === 0 && (
+              <p className="px-1 text-xs leading-relaxed text-[var(--text-muted)]">
+                先選場合，或直接打一句「明天開會穿什麼」。選中一套後可以說「只換鞋」「鞋換成白色」「太熱」「拿掉背心」「這套下雨能穿嗎」。目前由搭配規則回覆，還沒接上 AI 模型。
+              </p>
+            )}
             {messages.map((msg) => (
               <div
                 key={msg.id}
@@ -723,10 +729,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 </div>
                 <div className="mt-1 flex items-center gap-1.5 ui-mono text-[10px] text-[var(--text-muted)]">
                   <span>
-                    {msg.role === 'user' ? currentUser.displayName.split('（')[0] : 'Outfit Agent'}
+                    {msg.role === 'user' ? currentUser.displayName : '搭配助手'}
                   </span>
                   <span>{msg.timestamp}</span>
-                  {msg.catalogCount && <span className="text-[var(--ok)]">· {msg.catalogCount}</span>}
                 </div>
               </div>
             ))}
@@ -735,11 +740,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           {/* Pinned Bottom Quick Chips + Composer */}
           <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-2.5 space-y-2">
             <div className="flex flex-wrap gap-1">
-              {[
-                `針對 ${selectedProposal?.code} 只換鞋`,
-                '這套下雨能穿嗎？',
-                '加上焦糖斜背包',
-              ].map((quick) => (
+              {quickPrompts.map((quick) => (
                 <button
                   key={quick}
                   onClick={() => handleSubmitPrompt(quick)}
@@ -761,7 +762,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 type="text"
                 value={promptInput}
                 onChange={(e) => setPromptInput(e.target.value)}
-                placeholder={`對 ${selectedProposal?.code} 說「只換鞋」或問新場合...`}
+                placeholder={
+                  selectedProposal ? `對 ${selectedProposal.code} 說「只換鞋」，或問新場合` : '今天怎麼穿？'
+                }
                 className="ui-pill min-w-0 flex-1 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
               />
               <button
@@ -781,14 +784,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             isDesktop ? 'h-full min-h-0 overflow-y-auto pr-1 pb-4' : ''
           }`}
         >
-          {/* Group Tabs + Layout Switcher + Edge Case Toggle */}
+          {/* Group Tabs + Layout Switcher */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1 bg-[var(--bg-subtle)] p-1">
                 {(
                   [
                     { id: 'all', label: `同頁看兩組 (${aiProposals.length + closetProposals.length})` },
-                    { id: 'ai_best', label: `AI 最佳 (${aiProposals.length})` },
+                    { id: 'ai_best', label: `理想搭配 (${aiProposals.length})` },
                     { id: 'my_wardrobe', label: `依我的衣櫃 (${closetProposals.length})` },
                   ] as const
                 ).map((tab) => (
@@ -836,13 +839,27 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               )}
             </div>
 
-            <button
-              onClick={() => setShowLowClosetDemo((v) => !v)}
-              className="text-[11px] text-[var(--text-muted)] underline decoration-dotted hover:text-[var(--text-primary)]"
-            >
-              {showLowClosetDemo ? '還原衣櫃 3 套' : '預覽衣櫃不足 3 套提示'}
-            </button>
           </div>
+
+          {stale && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-3 py-2 text-xs">
+              <span>場合、天氣或單品條件變了；下面還是你調整過的版本。</span>
+              <button
+                onClick={onRegenerate}
+                className="ui-accent-btn flex items-center gap-1.5 px-3 py-1 text-[11px] font-semibold"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>依新條件重配</span>
+              </button>
+            </div>
+          )}
+          {run && run.notes.length > 0 && (
+            <div className="space-y-1 border border-[var(--warn)]/35 bg-[var(--warn-soft)] px-3 py-2 text-xs text-[var(--warn)]">
+              {run.notes.map((n) => (
+                <p key={n}>{n}</p>
+              ))}
+            </div>
+          )}
 
           {/* Two Groups Side-by-Side (Expanded OOTD Area) */}
           <div
@@ -852,18 +869,18 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 : 'grid-cols-1'
             }`}
           >
-            {/* Group A: AI 最佳 OOTD */}
+            {/* Group A: 理想搭配（接上 AI 模型後改為 AI 最佳） */}
             {(groupFilter === 'all' || groupFilter === 'ai_best') && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
                   <div className="flex items-center gap-2">
                     <Sparkles className="h-4 w-4 text-[var(--accent)]" />
                     <h2 className="ui-display text-xl font-semibold">
-                      AI 最佳 OOTD（{aiProposals.length} 套）
+                      理想搭配（{aiProposals.length} 套）
                     </h2>
                   </div>
                   <span className="text-[11px] text-[var(--text-muted)]">
-                    依場合最佳比例 · 可含待確認單品
+                    衣櫃之外再補一件會更好
                   </span>
                 </div>
                 <div className="space-y-3">{aiProposals.map(renderProposalCard)}</div>
@@ -881,14 +898,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                     </h2>
                   </div>
                   <span className="text-[11px] text-[var(--text-muted)]">
-                    100% 已入庫且可穿實拍單品
+                    只用已入庫且可穿的單品
                   </span>
                 </div>
 
-                {showLowClosetDemo && (
+                {run?.closetNote && (
                   <div className="border border-[var(--warn)]/35 bg-[var(--warn-soft)] p-3 text-xs text-[var(--warn)]">
-                    <strong>衣櫃可成立套數說明（R07）：</strong>
-                    因「ITM-0011 米白針織衫」目前標記為「清洗中」，且鎖定必穿 2 件，目前僅能組成 2 套不重複的實穿方案。你可直接挑選以下任一套，或至 AI 最佳組補確認單品。
+                    {run.closetNote}
                   </div>
                 )}
 

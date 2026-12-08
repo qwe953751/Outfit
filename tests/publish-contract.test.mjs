@@ -32,6 +32,14 @@ test('src/ 不可寫死根路徑 /images/，須透過 assetUrl() 解析', () => 
   assert.deepEqual(offenders, [], `發現寫死 /images/ 路徑：${offenders.join(', ')}`);
 });
 
+test('src/ 不可出現假的雲端狀態、示範密碼或虛構欄位', () => {
+  const fake = /passwordDemo|driveFileId|trendCitation|matchScore|寫入 Sheets|Drive ID|已同步 Drive|AI 辨識完成/;
+  const offenders = collectSourceFiles(path.join(root, 'src'))
+    .filter((file) => fake.test(fs.readFileSync(file, 'utf8')))
+    .map((file) => path.relative(root, file));
+  assert.deepEqual(offenders, []);
+});
+
 test('scripts/publish-gh-pages.sh 具備 orphan commit、bot 身分、.nojekyll 與容量守門', () => {
   const scriptPath = path.join(root, 'scripts/publish-gh-pages.sh');
   const script = fs.readFileSync(scriptPath, 'utf8');

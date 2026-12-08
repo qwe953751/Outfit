@@ -1,42 +1,85 @@
 import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
-  Check,
   CheckCircle2,
   Download,
-  ExternalLink,
-  FolderCheck,
-  KeyRound,
+  ImagePlus,
   Lock,
+  Pencil,
   Plus,
-  RefreshCw,
   RotateCcw,
-  ShieldCheck,
   Sparkles,
-  Table2,
+  Trash2,
   Upload,
-  UserPlus,
   X,
 } from 'lucide-react';
-import {
+import type {
+  CategoryType,
   OutfitSlot,
   UserProfile,
   WardrobeItem,
   WearStatus,
+  Workspace,
 } from '../types';
+import { assetUrl, processPhoto, type ProcessedPhoto } from '../utils/assets';
+import { hexFromColorName } from '../engine/color';
+import { SLOT_CATEGORY } from '../engine/followup';
+
+const CATEGORIES: CategoryType[] = ['外套', '上衣', '褲裙', '洋裝', '鞋', '包', '配件'];
+const FIELD =
+  'ui-pill w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs focus:border-[var(--accent)] focus:outline-none';
 
 /* =========================================================
-   1. ITEM DETAIL MODAL (單品卡)
+   1. ITEM DETAIL MODAL (單品卡：檢視、編輯、補照、換主圖)
    ========================================================= */
 export const ItemDetailModal: React.FC<{
   item: WardrobeItem | null;
   onClose: () => void;
-  onUpdateStatus: (itemId: string, status: WearStatus) => void;
+  onPatch: (itemId: string, patch: Partial<WardrobeItem>) => void;
+  onAddPhotos: (itemId: string, photos: ProcessedPhoto[]) => Promise<void>;
+  onDelete: (item: WardrobeItem) => void;
   onSelectMustWear: (itemId: string) => void;
-}> = ({ item, onClose, onUpdateStatus, onSelectMustWear }) => {
+}> = ({ item, onClose, onPatch, onAddPhotos, onDelete, onSelectMustWear }) => {
   const [photoIdx, setPhotoIdx] = useState(0);
+  const [draft, setDraft] = useState<(Partial<WardrobeItem> & { tagText: string }) | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const photoInput = useRef<HTMLInputElement>(null);
   if (!item) return null;
   const activePhoto = item.photos[photoIdx] || item.photos[0];
+
+  const addPhotos = async (files: FileList | null) => {
+    if (!files?.length) return;
+    setError(null);
+    try {
+      const photos: ProcessedPhoto[] = [];
+      for (const f of Array.from(files)) photos.push(await processPhoto(f));
+      await onAddPhotos(item.itemId, photos);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '照片沒有存進去');
+    }
+  };
+
+  const saveDraft = () => {
+    if (!draft?.name?.trim()) return;
+    const { tagText, ...fields } = draft;
+    const colorChanged = fields.color !== item.color;
+    onPatch(item.itemId, {
+      ...fields,
+      name: draft.name.trim(),
+      colorHex: (colorChanged && hexFromColorName(fields.color || '')) || item.colorHex,
+      tags: tagText.split(/[,，、\s]+/).filter(Boolean),
+    });
+    setDraft(null);
+  };
+
+  const textFields: { key: 'color' | 'fit' | 'size' | 'material' | 'brand' | 'location'; label: string }[] = [
+    { key: 'color', label: '顏色' },
+    { key: 'fit', label: '版型' },
+    { key: 'size', label: '尺寸' },
+    { key: 'material', label: '材質' },
+    { key: 'brand', label: '品牌' },
+    { key: 'location', label: '收納位置' },
+  ];
 
   return (
     <div
@@ -50,12 +93,13 @@ export const ItemDetailModal: React.FC<{
         <div className="mb-4 flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
           <div>
             <div className="ui-mono text-[11px] text-[var(--accent)]">
-              {item.itemId} · {item.category} · {item.brand}
+              {[item.itemId, item.category, item.brand].filter(Boolean).join(' · ')}
             </div>
             <h2 className="ui-display text-lg font-semibold sm:text-xl">{item.name}</h2>
           </div>
           <button
             onClick={onClose}
+            aria-label="關閉"
             className="ui-pill p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
           >
             <X className="h-5 w-5" />
@@ -67,7 +111,7 @@ export const ItemDetailModal: React.FC<{
           <div className="sm:col-span-5 space-y-2.5">
             <div className="relative aspect-[3/4] overflow-hidden rounded-xl border border-[var(--border-subtle)] ui-plinth">
               <img
-                src={activePhoto?.url}
+                src={assetUrl(activePhoto?.url)}
                 alt={item.name}
                 className="h-full w-full object-cover"
               />
@@ -76,90 +120,200 @@ export const ItemDetailModal: React.FC<{
               </span>
             </div>
 
-            {item.photos.length > 1 && (
-              <div className="flex gap-2">
-                {item.photos.map((ph, i) => (
-                  <button
-                    key={ph.photoId}
-                    onClick={() => setPhotoIdx(i)}
-                    className={`h-14 w-11 overflow-hidden rounded border ui-plinth ${
-                      i === photoIdx ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]' : 'border-[var(--border-subtle)] opacity-70'
-                    }`}
-                  >
-                    <img src={ph.url} alt={ph.role} className="h-full w-full object-cover" />
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 ui-mono text-[10px] text-[var(--text-muted)] space-y-1">
-              <div>原檔：{activePhoto?.originalFilename} ({activePhoto?.mimeType})</div>
-              <div>Drive ID：{activePhoto?.driveFileId}（可開啟未轉檔原圖）</div>
+            <div className="flex flex-wrap gap-2">
+              {item.photos.map((ph, i) => (
+                <button
+                  key={ph.photoId}
+                  onClick={() => setPhotoIdx(i)}
+                  className={`h-14 w-11 overflow-hidden rounded border ui-plinth ${
+                    i === photoIdx ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]' : 'border-[var(--border-subtle)] opacity-70'
+                  }`}
+                >
+                  <img src={assetUrl(ph.url)} alt={ph.role} className="h-full w-full object-cover" />
+                </button>
+              ))}
+              <input
+                ref={photoInput}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  void addPhotos(e.target.files).finally(() => {
+                    if (photoInput.current) photoInput.current.value = '';
+                  });
+                }}
+              />
+              <button
+                onClick={() => photoInput.current?.click()}
+                aria-label="補照片"
+                className="flex h-14 w-11 items-center justify-center rounded border border-dashed border-[var(--border-strong)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+              >
+                <ImagePlus className="h-4 w-4" />
+              </button>
             </div>
+            {photoIdx > 0 && activePhoto && (
+              <button
+                onClick={() => {
+                  const rest = item.photos.filter((p) => p !== activePhoto);
+                  onPatch(item.itemId, {
+                    mainPhotoId: activePhoto.photoId,
+                    photos: [
+                      { ...activePhoto, role: '主圖' },
+                      ...rest.map((p) => (p.role === '主圖' ? { ...p, role: '細節' as const } : p)),
+                    ],
+                  });
+                  setPhotoIdx(0);
+                }}
+                className="text-[11px] font-medium text-[var(--accent)] hover:underline"
+              >
+                把這張設為主圖
+              </button>
+            )}
+            {error && <p className="text-[11px] text-[var(--warn)]">{error}</p>}
           </div>
 
           {/* Right Details */}
           <div className="sm:col-span-7 flex flex-col justify-between space-y-4">
-            <div className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-2.5">
-                {[
-                  { label: '顏色', value: item.color },
-                  { label: '版型', value: item.fit },
-                  { label: '尺寸', value: item.size },
-                  { label: '材質', value: item.material },
-                  { label: '收納位置', value: item.location },
-                  { label: '歷史實穿', value: `${item.wearCount} 次（最近 ${item.lastWorn || '尚未'}）` },
-                ].map((f) => (
-                  <div
-                    key={f.label}
-                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5"
-                  >
-                    <div className="text-[10px] text-[var(--text-muted)]">{f.label}</div>
-                    <div className="mt-0.5 font-medium text-[var(--text-primary)]">{f.value}</div>
-                  </div>
-                ))}
-              </div>
-
-              <div>
-                <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
-                  可穿狀態（封存後不再推薦，但保留歷史搭配紀錄）
-                </div>
+            {draft ? (
+              <div className="space-y-2.5 text-xs">
+                <label className="block">
+                  <span className="mb-1 block text-[10px] text-[var(--text-muted)]">名稱（必填）</span>
+                  <input
+                    value={draft.name}
+                    onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                    className={FIELD}
+                  />
+                </label>
                 <div className="flex flex-wrap gap-1.5">
-                  {(['可穿', '清洗中', '收納中', '已封存'] as WearStatus[]).map((st) => (
+                  {CATEGORIES.map((c) => (
                     <button
-                      key={st}
-                      onClick={() => onUpdateStatus(item.itemId, st)}
-                      className={`ui-pill px-3 py-1 text-xs font-medium transition ${
-                        item.wearStatus === st
+                      key={c}
+                      onClick={() => setDraft({ ...draft, category: c })}
+                      className={`ui-pill px-2.5 py-1 text-xs ${
+                        draft.category === c
                           ? 'ui-accent-btn'
-                          : 'border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
+                          : 'border border-[var(--border-subtle)] bg-[var(--bg-canvas)]'
                       }`}
                     >
-                      {st}
+                      {c}
                     </button>
                   ))}
                 </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {textFields.map((f) => (
+                    <label key={f.key} className="block">
+                      <span className="mb-1 block text-[10px] text-[var(--text-muted)]">{f.label}</span>
+                      <input
+                        value={draft[f.key] || ''}
+                        onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
+                        className={FIELD}
+                      />
+                    </label>
+                  ))}
+                </div>
+                <label className="block">
+                  <span className="mb-1 block text-[10px] text-[var(--text-muted)]">
+                    標籤（例：防水、久走舒適、可疊穿，推薦時會參考）
+                  </span>
+                  <input
+                    value={draft.tagText}
+                    onChange={(e) => setDraft({ ...draft, tagText: e.target.value })}
+                    className={FIELD}
+                  />
+                </label>
               </div>
-            </div>
+            ) : (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-2.5">
+                  {[
+                    ...textFields
+                      .filter((f) => f.key !== 'brand')
+                      .map((f) => ({ label: f.label, value: item[f.key] || '未填' })),
+                    { label: '實穿', value: `${item.wearCount} 次${item.lastWorn ? `（最近 ${item.lastWorn}）` : ''}` },
+                  ].map((f) => (
+                    <div
+                      key={f.label}
+                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5"
+                    >
+                      <div className="text-[10px] text-[var(--text-muted)]">{f.label}</div>
+                      <div className="mt-0.5 font-medium text-[var(--text-primary)]">{f.value}</div>
+                    </div>
+                  ))}
+                </div>
+                {item.tags.length > 0 && (
+                  <p className="text-[11px] text-[var(--text-secondary)]">標籤：{item.tags.join('、')}</p>
+                )}
+
+                <div>
+                  <div className="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                    可穿狀態（封存後不再推薦，舊搭配與紀錄仍保留）
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(['可穿', '清洗中', '收納中', '已封存'] as WearStatus[]).map((st) => (
+                      <button
+                        key={st}
+                        onClick={() => onPatch(item.itemId, { wearStatus: st })}
+                        className={`ui-pill px-3 py-1 text-xs font-medium transition ${
+                          item.wearStatus === st
+                            ? 'ui-accent-btn'
+                            : 'border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
-              <button
-                onClick={onClose}
-                className="ui-pill border border-[var(--border-subtle)] px-4 py-2 text-xs text-[var(--text-secondary)]"
-              >
-                關閉
-              </button>
-              {item.wearStatus === '可穿' && (
-                <button
-                  onClick={() => {
-                    onSelectMustWear(item.itemId);
-                    onClose();
-                  }}
-                  className="ui-accent-btn flex items-center gap-1.5 px-4 py-2 text-xs font-semibold"
-                >
-                  <Lock className="h-3.5 w-3.5" />
-                  <span>設為今日必穿單品</span>
-                </button>
+              {draft ? (
+                <>
+                  <button
+                    onClick={() => setDraft(null)}
+                    className="ui-pill border border-[var(--border-subtle)] px-4 py-2 text-xs text-[var(--text-secondary)]"
+                  >
+                    取消
+                  </button>
+                  <button
+                    onClick={saveDraft}
+                    disabled={!draft.name?.trim()}
+                    className="ui-accent-btn px-4 py-2 text-xs font-semibold disabled:opacity-50"
+                  >
+                    儲存
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    onClick={() => onDelete(item)}
+                    className="ui-pill mr-auto flex items-center gap-1 px-2 py-2 text-xs text-[var(--text-muted)] hover:text-[var(--warn)]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>刪除</span>
+                  </button>
+                  <button
+                    onClick={() => setDraft({ ...pickEditable(item), tagText: item.tags.join('、') })}
+                    className="ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] px-4 py-2 text-xs text-[var(--text-secondary)]"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>編輯</span>
+                  </button>
+                  {item.wearStatus === '可穿' && (
+                    <button
+                      onClick={() => {
+                        onSelectMustWear(item.itemId);
+                        onClose();
+                      }}
+                      className="ui-accent-btn flex items-center gap-1.5 px-4 py-2 text-xs font-semibold"
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                      <span>設為今日必穿</span>
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -169,8 +323,19 @@ export const ItemDetailModal: React.FC<{
   );
 };
 
+const pickEditable = ({ name, category, color, fit, size, material, brand, location }: WardrobeItem) => ({
+  name,
+  category,
+  color,
+  fit,
+  size,
+  material,
+  brand,
+  location,
+});
+
 /* =========================================================
-   2. F03A UNOWNED ITEM RESOLUTION MODAL (我有但還沒入庫)
+   2. UNOWNED ITEM MODAL (我有但還沒入庫)
    ========================================================= */
 export const UnownedItemModal: React.FC<{
   target: { proposalId: string; slotIndex: number; slot: OutfitSlot } | null;
@@ -178,12 +343,16 @@ export const UnownedItemModal: React.FC<{
   onClose: () => void;
   onSubstituteCloset: (proposalId: string, slotIndex: number, item: WardrobeItem) => void;
   onConfirmUnlisted: (proposalId: string, slotIndex: number, desc: string) => void;
-  onAskAiSwap: (proposalId: string, slotIndex: number) => void;
-}> = ({ target, closetItems, onClose, onSubstituteCloset, onConfirmUnlisted, onAskAiSwap }) => {
-  const [unlistedDesc, setUnlistedDesc] = useState('深棕色軟皮樂福鞋（鞋櫃下層，還沒拍照建檔）');
+  onSkip: (proposalId: string, slotIndex: number) => void;
+}> = ({ target, closetItems, onClose, onSubstituteCloset, onConfirmUnlisted, onSkip }) => {
+  const [desc, setDesc] = useState(target?.slot.label || '');
   if (!target) return null;
 
-  const similarShoes = closetItems.filter((i) => i.wearStatus === '可穿' && i.category === '鞋');
+  const { slot } = target.slot;
+  const similar = closetItems.filter(
+    (i) => i.wearStatus === '可穿' && i.category === SLOT_CATEGORY[slot]
+  );
+  const optional = slot === '外套' || slot === '疊穿' || slot === '包袋' || slot === '配件';
 
   return (
     <div
@@ -195,119 +364,104 @@ export const UnownedItemModal: React.FC<{
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between border-b border-[var(--border-subtle)] pb-3">
-          <div>
-            <div className="ui-mono text-[10px] font-semibold text-[var(--warn)]">
-              F03A · R17 待確認是否擁有
-            </div>
-            <h2 className="mt-0.5 text-base font-semibold">
-              你有「{target.slot.label}」或類似單品嗎？
-            </h2>
-          </div>
-          <button onClick={onClose} className="ui-pill p-1 text-[var(--text-muted)]">
+          <h2 className="text-base font-semibold">你有「{target.slot.label}」或類似的嗎？</h2>
+          <button onClick={onClose} aria-label="關閉" className="ui-pill p-1 text-[var(--text-muted)]">
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="flex items-center gap-3 rounded-xl border border-[var(--warn)]/35 bg-[var(--warn-soft)] p-3 text-xs">
-          {target.slot.unownedPreviewUrl ? (
-            <img
-              src={target.slot.unownedPreviewUrl}
-              alt={target.slot.label}
-              className="h-16 w-12 shrink-0 rounded object-cover ui-plinth"
-            />
-          ) : (
-            <AlertCircle className="h-6 w-6 shrink-0 text-[var(--warn)]" />
-          )}
-          <p className="leading-relaxed text-[var(--text-primary)]">
-            {target.slot.unownedHint ||
-              '這件單品目前不在你的已入庫清單中，請選擇以下三種方式之一處理：'}
-          </p>
-        </div>
+        {target.slot.unownedHint && (
+          <div className="flex items-center gap-3 rounded-xl border border-[var(--warn)]/35 bg-[var(--warn-soft)] p-3 text-xs">
+            <AlertCircle className="h-5 w-5 shrink-0 text-[var(--warn)]" />
+            <p className="leading-relaxed text-[var(--text-primary)]">{target.slot.unownedHint}</p>
+          </div>
+        )}
 
-        {/* Path 1: Pick similar item from closet */}
         <div className="space-y-2">
-          <div className="text-xs font-semibold">方式一：有，直接換成我衣櫃裡的相近單品</div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {similarShoes.map((shoe) => (
+          <div className="text-xs font-semibold">換成衣櫃裡的</div>
+          {similar.length === 0 && (
+            <p className="text-[11px] text-[var(--text-muted)]">衣櫃裡沒有可穿的同類單品。</p>
+          )}
+          <div className="grid max-h-56 grid-cols-1 gap-2 overflow-y-auto sm:grid-cols-2">
+            {similar.map((it) => (
               <button
-                key={shoe.itemId}
+                key={it.itemId}
                 onClick={() => {
-                  onSubstituteCloset(target.proposalId, target.slotIndex, shoe);
+                  onSubstituteCloset(target.proposalId, target.slotIndex, it);
                   onClose();
                 }}
                 className="flex items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 text-left transition hover:border-[var(--accent)]"
               >
                 <img
-                  src={shoe.photos[0]?.url}
-                  alt={shoe.name}
+                  src={assetUrl(it.photos[0]?.url)}
+                  alt={it.name}
                   className="h-12 w-10 rounded object-cover ui-plinth"
                 />
                 <div className="min-w-0">
-                  <div className="truncate text-xs font-medium">{shoe.name}</div>
-                  <div className="ui-mono text-[10px] text-[var(--ok)]">
-                    {shoe.itemId} · 沿用原卡替換
-                  </div>
+                  <div className="truncate text-xs font-medium">{it.name}</div>
+                  <div className="ui-mono text-[10px] text-[var(--ok)]">{it.itemId}</div>
                 </div>
               </button>
             ))}
           </div>
         </div>
 
-        {/* Path 2: Owned but not yet catalogued */}
         <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
-          <div className="text-xs font-semibold">方式二：有，但我還沒入庫（本次暫用快照）</div>
-          <p className="text-[11px] text-[var(--text-muted)]">
-            輸入款式與顏色，這套將標記「已擁有・未入庫」並可直接儲存搭配；之後想正式建檔再進 F02。
-          </p>
+          <div className="text-xs font-semibold">我有，只是還沒入庫</div>
           <div className="flex gap-2">
             <input
               type="text"
-              value={unlistedDesc}
-              onChange={(e) => setUnlistedDesc(e.target.value)}
-              className="ui-pill flex-1 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs"
+              value={desc}
+              onChange={(e) => setDesc(e.target.value)}
+              aria-label="未入庫單品描述"
+              className={`${FIELD} flex-1`}
             />
             <button
+              disabled={!desc.trim()}
               onClick={() => {
-                onConfirmUnlisted(target.proposalId, target.slotIndex, unlistedDesc);
+                onConfirmUnlisted(target.proposalId, target.slotIndex, desc.trim());
                 onClose();
               }}
-              className="ui-accent-btn shrink-0 px-3.5 py-2 text-xs font-semibold"
+              className="ui-accent-btn shrink-0 px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
             >
-              確認本次暫用
+              這次先用
             </button>
           </div>
         </div>
 
-        {/* Path 3: Don't have it / let AI swap */}
-        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-3">
-          <span className="text-xs text-[var(--text-secondary)]">
-            方式三：沒有這件，請 AI 直接以衣櫃現有鞋款重配
-          </span>
-          <button
-            onClick={() => {
-              onAskAiSwap(target.proposalId, target.slotIndex);
-              onClose();
-            }}
-            className="ui-pill border border-[var(--border-strong)] px-3.5 py-1.5 text-xs font-semibold hover:border-[var(--accent)] hover:text-[var(--accent)]"
-          >
-            請 AI 找替代品
-          </button>
-        </div>
+        {optional && (
+          <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-3">
+            <span className="text-xs text-[var(--text-secondary)]">沒有，這套不加也可以</span>
+            <button
+              onClick={() => {
+                onSkip(target.proposalId, target.slotIndex);
+                onClose();
+              }}
+              className="ui-pill border border-[var(--border-strong)] px-3.5 py-1.5 text-xs font-semibold hover:border-[var(--accent)] hover:text-[var(--accent)]"
+            >
+              略過這件
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
 };
 
 /* =========================================================
-   3. F08 LOGIN / SWITCHER + F10 NEW USER AUTO-PROVISION MODAL
+   3. ACCOUNT MODAL (切換衣櫃、備份)
+   密碼登入與 Google 綁定需要後端；前端驗證密碼沒有保護效果，所以不做假的。
    ========================================================= */
-export const AccountAndProvisionModal: React.FC<{
+export const AccountModal: React.FC<{
   open: boolean;
   onClose: () => void;
   profiles: UserProfile[];
+  workspaces: Record<string, Workspace>;
   currentUser: UserProfile;
+  hasDemo: boolean;
+  onClearDemo: () => void;
   onSwitchUser: (profileId: string) => void;
-  onAddUserProfile: (profile: UserProfile) => void;
+  onAddProfile: (displayName: string) => void;
   onExportBackup: () => void;
   onImportBackup: (file: File) => void;
   onResetData: () => void;
@@ -315,81 +469,19 @@ export const AccountAndProvisionModal: React.FC<{
   open,
   onClose,
   profiles,
+  workspaces,
   currentUser,
+  hasDemo,
+  onClearDemo,
   onSwitchUser,
-  onAddUserProfile,
+  onAddProfile,
   onExportBackup,
   onImportBackup,
   onResetData,
 }) => {
-  const [tab, setTab] = useState<'switch' | 'provision'>('switch');
-  const [selectedId, setSelectedId] = useState(currentUser.profileId);
-  const [password, setPassword] = useState('');
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [authOk, setAuthOk] = useState<string | null>(null);
+  const [newName, setNewName] = useState('');
   const backupInputRef = useRef<HTMLInputElement>(null);
-
-  // F10 Provisioning form
-  const [newName, setNewName] = useState('Kevin');
-  const [newUsername, setNewUsername] = useState('kevin');
-  const [driveUrl, setDriveUrl] = useState(
-    'https://drive.google.com/drive/folders/1KevInEditShareFolder_2026'
-  );
-  const [provStep, setProvStep] = useState<'idle' | 'checking' | 'readonly_error' | 'done'>('idle');
-
   if (!open) return null;
-
-  const selectedTarget = profiles.find((p) => p.profileId === selectedId) || currentUser;
-
-  const handleVerifySwitch = (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    setAuthOk(null);
-    if (password.trim() !== selectedTarget.passwordDemo) {
-      setAuthError(
-        `密碼驗證失敗！已保留目前登入帳號「${currentUser.displayName}」與未儲存草稿。（示範密碼：${selectedTarget.passwordDemo}）`
-      );
-      return;
-    }
-    onSwitchUser(selectedTarget.profileId);
-    setAuthOk(
-      `已切換至 ${selectedTarget.displayName}，並載入固定綁定的 Drive 與 Sheets（原帳號進行中的任務維持隔離）。`
-    );
-    setPassword('');
-    setTimeout(() => {
-      setAuthOk(null);
-      onClose();
-    }, 1100);
-  };
-
-  const handleProvision = (e: React.FormEvent) => {
-    e.preventDefault();
-    setProvStep('checking');
-    setTimeout(() => {
-      if (driveUrl.includes('readonly') || driveUrl.includes('view')) {
-        setProvStep('readonly_error');
-        return;
-      }
-      const created: UserProfile = {
-        profileId: `USR-${newUsername.toUpperCase()}`,
-        displayName: newName.trim() || '新使用者',
-        username: newUsername.trim() || 'guest',
-        avatarInitials: (newName.trim() || 'NU').slice(0, 2).toUpperCase(),
-        passwordDemo: `${newUsername.trim() || 'user'}2026`,
-        driveFolderName: `Outfit 私人衣櫃（${newName.trim()}）`,
-        driveFolderId: driveUrl.split('/').pop() || '1NewFolderID',
-        sheetName: 'Outfit 衣櫃資料',
-        spreadsheetId: `1ShT_${newUsername}_AutoCreated`,
-        totalPhotos: 0,
-        itemPhotos: 0,
-        inspirationPhotos: 0,
-        wearPhotos: 0,
-        authStatus: '已授權',
-      };
-      onAddUserProfile(created);
-      setProvStep('done');
-    }, 850);
-  };
 
   return (
     <div
@@ -401,295 +493,126 @@ export const AccountAndProvisionModal: React.FC<{
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
-          <div>
-            <div className="ui-mono text-[10px] text-[var(--accent)]">
-              F08 密碼登入與切換 · F10 新增使用者與自動建檔
-            </div>
-            <h2 className="mt-0.5 text-base font-semibold">帳號管理與 Google 儲存綁定</h2>
-          </div>
-          <button onClick={onClose} className="ui-pill p-1 text-[var(--text-muted)]">
+          <h2 className="text-base font-semibold">衣櫃與資料</h2>
+          <button onClick={onClose} aria-label="關閉" className="ui-pill p-1 text-[var(--text-muted)]">
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        {/* Tabs */}
-        <div className="ui-pill flex gap-1 bg-[var(--bg-subtle)] p-1">
-          <button
-            onClick={() => setTab('switch')}
-            className={`ui-pill flex flex-1 items-center justify-center gap-1.5 py-1.5 text-xs font-semibold ${
-              tab === 'switch'
-                ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
-                : 'text-[var(--text-secondary)]'
-            }`}
+        <div className="space-y-2">
+          {profiles.map((p) => {
+            const isCurrent = p.profileId === currentUser.profileId;
+            const ws = workspaces[p.profileId];
+            return (
+              <button
+                key={p.profileId}
+                type="button"
+                disabled={isCurrent}
+                onClick={() => onSwitchUser(p.profileId)}
+                className={`flex w-full items-center justify-between rounded-xl border p-3 text-left transition ${
+                  isCurrent
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)]/50'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--text-primary)] text-xs font-bold text-[var(--bg-canvas)]">
+                    {p.avatarInitials}
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold">{p.displayName}</div>
+                    <div className="ui-mono text-[10px] text-[var(--text-muted)]">
+                      {ws?.items.length ?? 0} 件單品 · {ws?.savedOutfits.length ?? 0} 套搭配
+                    </div>
+                  </div>
+                </div>
+                <span className={`text-[11px] ${isCurrent ? 'ui-ok-soft px-1.5 py-0.5' : 'text-[var(--accent)]'}`}>
+                  {isCurrent ? '使用中' : '切換'}
+                </span>
+              </button>
+            );
+          })}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (newName.trim()) onAddProfile(newName.trim());
+            }}
+            className="flex gap-2"
           >
-            <KeyRound className="h-3.5 w-3.5" />
-            <span>密碼登入／切換衣櫃 (F08)</span>
-          </button>
-          <button
-            onClick={() => setTab('provision')}
-            className={`ui-pill flex flex-1 items-center justify-center gap-1.5 py-1.5 text-xs font-semibold ${
-              tab === 'provision'
-                ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
-                : 'text-[var(--text-secondary)]'
-            }`}
-          >
-            <UserPlus className="h-3.5 w-3.5" />
-            <span>新增使用者自動建檔 (F10)</span>
-          </button>
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="新衣櫃的名稱"
+              maxLength={20}
+              className={`${FIELD} flex-1`}
+            />
+            <button
+              type="submit"
+              disabled={!newName.trim()}
+              className="ui-accent-btn flex shrink-0 items-center gap-1 px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>新增衣櫃</span>
+            </button>
+          </form>
         </div>
 
-        {/* TAB 1: F08 Login & Switcher */}
-        {tab === 'switch' && (
-          <form onSubmit={handleVerifySwitch} className="space-y-4">
-            <div className="space-y-2">
-              <div className="text-xs font-medium text-[var(--text-muted)]">
-                選擇帳號（入口預設預選 Frank；不同帳號的 Drive、Sheets 與對話完全隔離）：
-              </div>
-              <div className="space-y-2">
-                {profiles.map((p) => {
-                  const chosen = p.profileId === selectedId;
-                  const isCurrent = p.profileId === currentUser.profileId;
-                  return (
-                    <button
-                      key={p.profileId}
-                      type="button"
-                      onClick={() => {
-                        setSelectedId(p.profileId);
-                        setAuthError(null);
-                      }}
-                      className={`flex w-full items-center justify-between rounded-xl border p-3 text-left transition ${
-                        chosen
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)]/50'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--text-primary)] text-xs font-bold text-[var(--bg-canvas)]">
-                          {p.avatarInitials}
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2 text-xs font-semibold">
-                            <span>{p.displayName}</span>
-                            {isCurrent && (
-                              <span className="ui-ok-soft px-1.5 py-0.5 text-[9px]">目前使用中</span>
-                            )}
-                          </div>
-                          <div className="ui-mono text-[10px] text-[var(--text-muted)]">
-                            Drive: {p.driveFolderId} · {p.totalPhotos} 張圖
-                          </div>
-                        </div>
-                      </div>
-                      <span className="ui-mono text-[10px] text-[var(--text-muted)]">
-                        示範密碼：{p.passwordDemo}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
-                輸入「{selectedTarget.displayName}」的網站密碼
-              </label>
-              <div className="flex gap-2">
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={`輸入密碼（測試請填 ${selectedTarget.passwordDemo}，或亂填測試攔截）`}
-                  className="ui-pill flex-1 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs"
-                />
-                <button type="submit" className="ui-accent-btn px-4 py-2 text-xs font-semibold">
-                  驗證並開啟
-                </button>
-              </div>
-            </div>
-
-            {authError && (
-              <div className="ui-warn-soft rounded-lg border border-[var(--warn)]/40 p-3 text-xs">
-                {authError}
-              </div>
-            )}
-            {authOk && (
-              <div className="ui-ok-soft rounded-lg border border-[var(--ok)]/40 p-3 text-xs">
-                {authOk}
-              </div>
-            )}
-
-            {/* Current Bound Drive & Sheet Details (F09) */}
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs space-y-1.5">
-              <div className="flex items-center justify-between font-semibold">
-                <span className="flex items-center gap-1.5">
-                  <ShieldCheck className="h-4 w-4 text-[var(--ok)]" />
-                  目前固定綁定的 Google 資料（F09）
-                </span>
-                <span className="ui-ok-soft px-2 py-0.5 text-[10px]">{currentUser.authStatus}</span>
-              </div>
-              <div className="ui-mono text-[11px] text-[var(--text-secondary)]">
-                根目錄：{currentUser.driveFolderName}（{currentUser.driveFolderId}）
-              </div>
-              <div className="ui-mono text-[11px] text-[var(--text-secondary)]">
-                原生試算表：{currentUser.sheetName}（{currentUser.spreadsheetId}）
-              </div>
-              <div className="text-[11px] text-[var(--text-muted)]">
-                子資料夾：單品原圖／ · 靈感原圖／ · 實穿原圖／（同層放原生試算表）
-              </div>
-            </div>
-
-            {/* Local IndexedDB Persistence & JSON Backup / Restore */}
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs space-y-2">
-              <div className="font-semibold text-[var(--text-primary)]">
-                本機離線持久化（IndexedDB）與資料備份
-              </div>
-              <p className="text-[11px] text-[var(--text-secondary)]">
-                目前新增的單品、照片、靈感、搭配與實穿紀錄會自動儲存在本機瀏覽器資料庫中，重整頁面不遺失。後端 Drive/Sheets API 正式接通前，可隨時匯出 JSON 備份或還原至其他裝置。
-              </p>
-              <input
-                ref={backupInputRef}
-                type="file"
-                accept="application/json,.json"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) onImportBackup(file);
-                  e.target.value = '';
-                }}
-              />
-              <div className="flex flex-wrap gap-2 pt-0.5">
-                <button
-                  type="button"
-                  onClick={onExportBackup}
-                  className="ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium hover:border-[var(--accent)]"
-                >
-                  <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  <span>匯出 JSON 備份</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => backupInputRef.current?.click()}
-                  className="ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium hover:border-[var(--accent)]"
-                >
-                  <Upload className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  <span>匯入 JSON 還原</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onResetData}
-                  className="ui-pill flex items-center gap-1.5 border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-3 py-1.5 text-[11px] font-medium text-[var(--warn)]"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>重設為初始資料</span>
-                </button>
-              </div>
-            </div>
-          </form>
-        )}
-
-        {/* TAB 2: F10 Provisioning */}
-        {tab === 'provision' && (
-          <form onSubmit={handleProvision} className="space-y-3.5">
-            <p className="text-xs text-[var(--text-secondary)]">
-              管理者貼上該使用者的專屬 Google Drive「編輯分享連結」，系統驗證授權後將自動建好三個原圖資料夾與含完整分頁的原生 Google 試算表，並固定綁定 ID。
-            </p>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">顯示名稱</label>
-                <input
-                  type="text"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  className="ui-pill w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-[var(--text-muted)]">登入帳號</label>
-                <input
-                  type="text"
-                  value={newUsername}
-                  onChange={(e) => setNewUsername(e.target.value)}
-                  className="ui-pill w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                專用 Drive 資料夾編輯分享連結（若網址含 view 會模擬權限不足）
-              </label>
-              <input
-                type="text"
-                value={driveUrl}
-                onChange={(e) => setDriveUrl(e.target.value)}
-                className="ui-pill ui-mono w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[11px]"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs space-y-2">
+          <div className="font-semibold">資料只存在這台裝置的這個瀏覽器</div>
+          <ul className="list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            <li>手機和電腦不會自動同步；換裝置請匯出備份再匯入。</li>
+            <li>清除瀏覽資料會一起刪掉。iPhone 的 Safari 若連續多天沒開這個網站，也可能自動清除，請定期匯出。</li>
+            <li>網站只留縮小後的照片，原始照片請保留在手機或相簿。</li>
+            <li>還沒有密碼：能用這個瀏覽器的人都看得到這裡的衣櫃。</li>
+          </ul>
+          <input
+            ref={backupInputRef}
+            type="file"
+            accept="application/json,.json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) onImportBackup(file);
+              e.target.value = '';
+            }}
+          />
+          <div className="flex flex-wrap gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={onExportBackup}
+              className="ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium hover:border-[var(--accent)]"
+            >
+              <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>匯出備份</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => backupInputRef.current?.click()}
+              className="ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium hover:border-[var(--accent)]"
+            >
+              <Upload className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>匯入備份</span>
+            </button>
+            {hasDemo && (
               <button
                 type="button"
-                onClick={() =>
-                  setDriveUrl('https://drive.google.com/drive/folders/1ReadOnly_view_link')
-                }
-                className="text-[11px] text-[var(--warn)] underline decoration-dotted"
+                onClick={onClearDemo}
+                className="ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium hover:border-[var(--accent)]"
               >
-                改貼「只能檢視」連結測試權限擋下
+                <Trash2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>清空示範資料</span>
               </button>
-              <button
-                type="submit"
-                disabled={provStep === 'checking'}
-                className="ui-accent-btn flex items-center gap-1.5 px-4 py-2 text-xs font-semibold"
-              >
-                {provStep === 'checking' ? (
-                  <>
-                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                    <span>驗證權限並自動建檔中...</span>
-                  </>
-                ) : (
-                  <>
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>驗證權限並自動建立資料夾＋Sheets</span>
-                  </>
-                )}
-              </button>
-            </div>
-
-            {provStep === 'readonly_error' && (
-              <div className="ui-warn-soft rounded-xl border border-[var(--warn)]/40 p-3 text-xs space-y-1">
-                <div className="font-semibold">權限不足：此連結僅供檢視，無法建立檔案</div>
-                <p>使用者保留為「待設定」，請將 Drive 資料夾編輯權授予網站帳號後重試。</p>
-              </div>
             )}
-
-            {provStep === 'done' && (
-              <div className="ui-ok-soft rounded-xl border border-[var(--ok)]/40 p-3.5 text-xs space-y-2">
-                <div className="flex items-center gap-1.5 font-semibold">
-                  <FolderCheck className="h-4 w-4" />
-                  <span>自動建檔與固定綁定完成！已新增至可切換帳號清單</span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5 ui-mono text-[10px]">
-                  <span className="flex items-center gap-1">
-                    <Check className="h-3 w-3" /> 單品原圖／
-                  </span>
-                  <span className="flex items-center gap-1">
-                    <Check className="h-3 w-3" /> 靈感原圖／
-                  </span>
-                  <span className="flex items-center gap-1">
-                    <Check className="h-3 w-3" /> 實穿原圖／
-                  </span>
-                  <span className="flex items-center gap-1">
-                    <Table2 className="h-3 w-3" /> Outfit 衣櫃資料 (10 分頁)
-                  </span>
-                </div>
-                <div className="flex items-center gap-1 text-[11px]">
-                  <ExternalLink className="h-3 w-3" />
-                  <span>下一步：由本人透過一次性連結設定網站密碼後啟用登入。</span>
-                </div>
-              </div>
-            )}
-          </form>
-        )}
+            <button
+              type="button"
+              onClick={onResetData}
+              className="ui-pill flex items-center gap-1.5 border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-3 py-1.5 text-[11px] font-medium text-[var(--warn)]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>全部重設</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -727,18 +650,18 @@ export const PreferenceConfirmModal: React.FC<{
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2.5">
           <div className="flex items-center gap-1.5 text-sm font-semibold">
             <Sparkles className="h-4 w-4 text-[var(--accent)]" />
-            <span>確認記為我的個人偏好（R13）</span>
+            <span>確認記為我的個人偏好</span>
           </div>
           <button onClick={onClose}>
             <X className="h-4 w-4 text-[var(--text-muted)]" />
           </button>
         </div>
         <p className="text-xs text-[var(--text-secondary)]">
-          經你確認後將寫入 Sheets 的 Preferences 分頁，未來遇到相符場合時由 Agent 自動參考；之後也可隨時停用。
+          確認後，遇到相符場合會自動套用，也可以隨時停用。目前看得懂顏色、大地色／低飽和、好走、防水這幾類。
         </p>
         <div className="space-y-3">
           <div>
-            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">建議偏好規則</label>
+            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">偏好規則</label>
             <textarea
               rows={2}
               value={rule}
@@ -747,7 +670,7 @@ export const PreferenceConfirmModal: React.FC<{
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">適用場合</label>
+            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">適用場合（填「所有」表示每次都套用）</label>
             <input
               type="text"
               value={occasion}
@@ -761,17 +684,18 @@ export const PreferenceConfirmModal: React.FC<{
             onClick={onClose}
             className="ui-pill border border-[var(--border-subtle)] px-4 py-1.5 text-xs"
           >
-            先留這次對話就好
+            取消
           </button>
           <button
+            disabled={!rule.trim()}
             onClick={() => {
-              onConfirm(rule, occasion);
+              onConfirm(rule.trim(), occasion.trim());
               onClose();
             }}
-            className="ui-accent-btn flex items-center gap-1 px-4 py-1.5 text-xs font-semibold"
+            className="ui-accent-btn flex items-center gap-1 px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
           >
             <CheckCircle2 className="h-3.5 w-3.5" />
-            <span>確認寫入偏好</span>
+            <span>確認</span>
           </button>
         </div>
       </div>

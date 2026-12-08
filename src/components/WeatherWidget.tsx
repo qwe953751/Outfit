@@ -119,7 +119,7 @@ export const WeatherWidget: React.FC<WeatherWidgetProps> = ({
           {weather.temperature}°C
         </span>
         <span className="hidden text-[11px] text-[var(--text-secondary)] sm:inline">
-          {weather.conditionLabel}
+          {weather.source === 'fallback' ? '參考值' : weather.conditionLabel}
         </span>
         {weather.precipProb >= 30 && (
           <span className="ui-mono hidden items-center gap-0.5 text-[10px] text-[var(--accent)] md:inline-flex">
@@ -142,10 +142,10 @@ export const WeatherWidget: React.FC<WeatherWidgetProps> = ({
                     ? '已自動抓取裝置位置'
                     : weather.source === 'city'
                       ? '指定城市即時天氣'
-                      : '預設城市天氣'}
+                      : '參考值，不是即時天氣'}
                 </span>
                 <span className="ui-mono text-[10px] text-[var(--text-muted)]">
-                  {weather.updatedAt}
+                  {weather.source !== 'fallback' && weather.updatedAt}
                 </span>
               </div>
               <div className="mt-1 flex items-baseline gap-2">

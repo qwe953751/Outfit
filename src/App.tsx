@@ -1,40 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  AMBER_WARDROBE,
-  FRANK_INSPIRATIONS,
-  FRANK_WARDROBE,
-  INITIAL_CHAT_MESSAGES,
-  INITIAL_PREFERENCES,
-  INITIAL_PROPOSALS,
-  INITIAL_SAVED_OUTFITS,
-  INITIAL_SELECTED_CONSTRAINTS,
-  INITIAL_WEAR_LOGS,
-  USER_PROFILES,
-} from './data/mockData';
-import {
+import type {
   ChatMessage,
   InspirationItem,
   NavPage,
   OutfitProposal,
   OutfitSlot,
-  PreferenceRule,
-  SavedOutfit,
-  SelectedConstraint,
   SelectionRole,
-  UserProfile,
   WardrobeItem,
-  WearLog,
-  WearStatus,
   WeatherData,
+  WearLog,
+  Workspace,
 } from './types';
 import { AppShell, DeviceTier } from './components/AppShell';
 import { WardrobeView } from './components/WardrobeView';
 import { WorkbenchView } from './components/WorkbenchView';
-import { IntakeAndMatchView } from './components/IntakeAndMatchView';
+import { IntakeAndMatchView, NewItemDraft } from './components/IntakeAndMatchView';
 import { InspirationView } from './components/InspirationView';
 import { ArchiveDiaryView } from './components/ArchiveDiaryView';
 import {
-  AccountAndProvisionModal,
+  AccountModal,
   ItemDetailModal,
   PreferenceConfirmModal,
   UnownedItemModal,
@@ -46,345 +30,216 @@ import {
   fetchWeatherByCoords,
   reverseGeocodeCity,
 } from './utils/weather';
-import { assetUrl } from './utils/assets';
+import type { ProcessedPhoto } from './utils/assets';
+import { buildBackup, readBackup, requestPersistentStorage, savePhoto } from './utils/storage';
+import { useAppData } from './state/useAppData';
 import {
-  clearPersistedState,
-  loadPersistedState,
-  PersistedAppState,
-  savePersistedState,
-} from './utils/storage';
+  allPhotoIds,
+  emptyWorkspace,
+  hasDemoContent,
+  initialAppData,
+  localDate,
+  localTime,
+  nextId,
+  referencedItemIds,
+  removeDemoContent,
+} from './state/workspace';
+import { detectOccasion, generateProposals, StyleContext } from './engine/stylist';
+import { adjustProposal } from './engine/followup';
+
+const message = (role: ChatMessage['role'], text: string, code?: string): ChatMessage => ({
+  id: `MSG-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+  role,
+  text,
+  timestamp: localTime(),
+  boundProposalCode: code,
+});
+
+/** 影響推薦的條件。天氣用整數溫度與是否有雨，避免小數變動就重算。 */
+function conditionKey(ws: Workspace, weather: WeatherData): string {
+  return JSON.stringify([
+    ws.occasion,
+    weather.apparentTemp,
+    weather.precipProb >= 45,
+    weather.weatherCode >= 51,
+    ws.constraints,
+    ws.attachedInspirationId,
+    ws.preferences.filter((p) => p.enabled).map((p) => [p.rule, p.occasion]),
+    ws.items.map((i) => [i.itemId, i.name, i.category, i.colorHex, i.wearStatus, i.material, i.tags, i.lastWorn]),
+  ]);
+}
+
+function styleContext(ws: Workspace, weather: WeatherData, prompt: string): StyleContext {
+  return {
+    occasion: ws.occasion,
+    prompt,
+    weather,
+    preferences: ws.preferences,
+    inspiration: ws.inspirations.find((i) => i.inspirationId === ws.attachedInspirationId),
+    today: localDate(),
+  };
+}
+
+/** 重新產生兩組提案；條件互相衝突時清空並把原因寫進 notes。 */
+function regenerate(ws: Workspace, weather: WeatherData, prompt: string): Workspace {
+  const r = generateProposals(ws.items, ws.constraints, styleContext(ws, weather, prompt), localTime());
+  const first = r.proposals.find((p) => p.group === 'my_wardrobe') ?? r.proposals[0];
+  return {
+    ...ws,
+    proposals: r.proposals,
+    selectedProposalId: first?.proposalId,
+    run: {
+      occasion: ws.occasion,
+      prompt,
+      conditionKey: conditionKey(ws, weather),
+      createdAt: new Date().toISOString(),
+      closetNote: r.closetNote,
+      notes: [...r.conflicts, ...r.notes],
+    },
+  };
+}
+
+const untouched = (ws: Workspace) =>
+  ws.proposals.every((p) => p.versions.length === 1 && !p.feedback);
+
+function addVersion(
+  p: OutfitProposal,
+  slots: OutfitSlot[],
+  changeNote: string,
+  reason?: string
+): OutfitProposal {
+  const current = p.versions.find((v) => v.version === p.currentVersion) ?? p.versions[0];
+  const version = p.versions.length + 1;
+  return {
+    ...p,
+    currentVersion: version,
+    versions: [
+      ...p.versions,
+      {
+        version,
+        slots,
+        changeNote: `v${p.currentVersion} → v${version}｜${changeNote}`,
+        reason: reason ?? current.reason,
+        summary: slots.map((s) => s.label).join('＋'),
+        timestamp: localTime(),
+      },
+    ],
+  };
+}
 
 export function App() {
-  const [windowWidth, setWindowWidth] = useState(
-    typeof window !== 'undefined' ? window.innerWidth : 1440
-  );
-
+  const { data, setData, status, saveStatus, updateWorkspace } = useAppData();
+  const [windowWidth, setWindowWidth] = useState(window.innerWidth);
   const [activePage, setActivePage] = useState<NavPage>('workbench');
   const [intakeTab, setIntakeTab] = useState<'upload' | 'match'>('upload');
 
-  // Live Geolocation / Specified City Weather
   const [weather, setWeather] = useState<WeatherData>(() => buildFallbackWeather(CITY_PRESETS[0]));
   const [weatherLoading, setWeatherLoading] = useState(false);
   const [weatherGeoError, setWeatherGeoError] = useState<string | null>(null);
 
-  // Users (F08 / F10)
-  const [profiles, setProfiles] = useState<UserProfile[]>(USER_PROFILES);
-  const [currentUserId, setCurrentUserId] = useState<string>('USR-FRANK');
-
-  // Frank's Data
-  const [frankItems, setFrankItems] = useState<WardrobeItem[]>(FRANK_WARDROBE);
-  const [frankInspirations, setFrankInspirations] = useState<InspirationItem[]>(FRANK_INSPIRATIONS);
-  const [frankConstraints, setFrankConstraints] = useState<SelectedConstraint[]>(
-    INITIAL_SELECTED_CONSTRAINTS
-  );
-  const [frankProposals, setFrankProposals] = useState<OutfitProposal[]>(INITIAL_PROPOSALS);
-  const [frankMessages, setFrankMessages] = useState<ChatMessage[]>(INITIAL_CHAT_MESSAGES);
-  const [frankPreferences, setFrankPreferences] = useState<PreferenceRule[]>(INITIAL_PREFERENCES);
-  const [frankSavedOutfits, setFrankSavedOutfits] = useState<SavedOutfit[]>(INITIAL_SAVED_OUTFITS);
-  const [frankWearLogs, setFrankWearLogs] = useState<WearLog[]>(INITIAL_WEAR_LOGS);
-
-  // Amber's Isolated Data (proves F08 account isolation)
-  const [amberItems, setAmberItems] = useState<WardrobeItem[]>(AMBER_WARDROBE);
-  const [amberConstraints, setAmberConstraints] = useState<SelectedConstraint[]>([]);
-  const [amberMessages, setAmberMessages] = useState<ChatMessage[]>([
-    {
-      id: 'AMB-MSG-1',
-      role: 'agent',
-      text: '已切換至 Amber 的獨立衣櫃（28/28 張原圖核對完成）。這裡完全隔離，不顯示 Frank 的照片、靈感、對話或偏好。',
-      timestamp: '21:20',
-      catalogCount: '28 / 28 張已核對',
-    },
-  ]);
-
-  const [selectedProposalId, setSelectedProposalId] = useState<string>('PROP-CL-01');
-  const [attachedInspiration, setAttachedInspiration] = useState<InspirationItem | null>(
-    FRANK_INSPIRATIONS[1]
-  );
-
-  // Modals & Toast
-  const [activeItemModal, setActiveItemModal] = useState<WardrobeItem | null>(null);
-  const [unownedModalTarget, setUnownedModalTarget] = useState<{
+  const [activeItemId, setActiveItemId] = useState<string | null>(null);
+  const [unownedTarget, setUnownedTarget] = useState<{
     proposalId: string;
     slotIndex: number;
     slot: OutfitSlot;
   } | null>(null);
-  const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [prefDraft, setPrefDraft] = useState<{ rule: string; occasion: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [hydrated, setHydrated] = useState(false);
+
+  const profile = data.profiles.find((p) => p.profileId === data.currentUserId) ?? data.profiles[0];
+  const profileId = profile.profileId;
+  const ws = data.workspaces[profileId] ?? emptyWorkspace();
+  const update = useCallback(
+    (fn: (w: Workspace) => Workspace) => updateWorkspace(profileId, fn),
+    [updateWorkspace, profileId]
+  );
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3200);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3600);
   }, []);
 
-  // Hydrate persisted state from IndexedDB on mount
-  useEffect(() => {
-    let active = true;
-    loadPersistedState()
-      .then((saved) => {
-        if (!active || !saved || saved.schemaVersion !== 1) return;
-        if (saved.profiles?.length) setProfiles(saved.profiles);
-        if (saved.currentUserId) setCurrentUserId(saved.currentUserId);
-        if (saved.frankItems) setFrankItems(saved.frankItems);
-        if (saved.frankInspirations) setFrankInspirations(saved.frankInspirations);
-        if (saved.frankConstraints) setFrankConstraints(saved.frankConstraints);
-        if (saved.frankProposals) setFrankProposals(saved.frankProposals);
-        if (saved.frankMessages) setFrankMessages(saved.frankMessages);
-        if (saved.frankPreferences) setFrankPreferences(saved.frankPreferences);
-        if (saved.frankSavedOutfits) setFrankSavedOutfits(saved.frankSavedOutfits);
-        if (saved.frankWearLogs) setFrankWearLogs(saved.frankWearLogs);
-        if (saved.amberItems) setAmberItems(saved.amberItems);
-        if (saved.amberConstraints) setAmberConstraints(saved.amberConstraints);
-        if (saved.amberMessages) setAmberMessages(saved.amberMessages);
-      })
-      .finally(() => {
-        if (active) setHydrated(true);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
+  /* ---------- 天氣 ---------- */
 
-  // Auto-persist changes to IndexedDB with debounce
-  useEffect(() => {
-    if (!hydrated) return;
-    const timer = setTimeout(() => {
-      const snapshot: PersistedAppState = {
-        schemaVersion: 1,
-        savedAt: new Date().toISOString(),
-        currentUserId,
-        profiles,
-        frankItems,
-        frankInspirations,
-        frankConstraints,
-        frankProposals,
-        frankMessages,
-        frankPreferences,
-        frankSavedOutfits,
-        frankWearLogs,
-        amberItems,
-        amberConstraints,
-        amberMessages,
-        selectedCityName: weather.cityName,
-      };
-      void savePersistedState(snapshot);
-    }, 350);
-    return () => clearTimeout(timer);
-  }, [
-    hydrated,
-    currentUserId,
-    profiles,
-    frankItems,
-    frankInspirations,
-    frankConstraints,
-    frankProposals,
-    frankMessages,
-    frankPreferences,
-    frankSavedOutfits,
-    frankWearLogs,
-    amberItems,
-    amberConstraints,
-    amberMessages,
-    weather.cityName,
-  ]);
-
-  const handleExportBackup = useCallback(() => {
-    const snapshot: PersistedAppState = {
-      schemaVersion: 1,
-      savedAt: new Date().toISOString(),
-      currentUserId,
-      profiles,
-      frankItems,
-      frankInspirations,
-      frankConstraints,
-      frankProposals,
-      frankMessages,
-      frankPreferences,
-      frankSavedOutfits,
-      frankWearLogs,
-      amberItems,
-      amberConstraints,
-      amberMessages,
-      selectedCityName: weather.cityName,
-    };
-    const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `outfit-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast('已匯出 Outfit JSON 備份檔');
-  }, [
-    currentUserId,
-    profiles,
-    frankItems,
-    frankInspirations,
-    frankConstraints,
-    frankProposals,
-    frankMessages,
-    frankPreferences,
-    frankSavedOutfits,
-    frankWearLogs,
-    amberItems,
-    amberConstraints,
-    amberMessages,
-    weather.cityName,
-    showToast,
-  ]);
-
-  const handleImportBackup = useCallback(
-    async (file: File) => {
-      try {
-        const text = await file.text();
-        const parsed = JSON.parse(text) as PersistedAppState;
-        if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.frankItems)) {
-          showToast('備份檔案格式不符，未套用變更');
-          return;
-        }
-        if (parsed.profiles?.length) setProfiles(parsed.profiles);
-        if (parsed.currentUserId) setCurrentUserId(parsed.currentUserId);
-        setFrankItems(parsed.frankItems);
-        if (parsed.frankInspirations) setFrankInspirations(parsed.frankInspirations);
-        if (parsed.frankConstraints) setFrankConstraints(parsed.frankConstraints);
-        if (parsed.frankProposals) setFrankProposals(parsed.frankProposals);
-        if (parsed.frankMessages) setFrankMessages(parsed.frankMessages);
-        if (parsed.frankPreferences) setFrankPreferences(parsed.frankPreferences);
-        if (parsed.frankSavedOutfits) setFrankSavedOutfits(parsed.frankSavedOutfits);
-        if (parsed.frankWearLogs) setFrankWearLogs(parsed.frankWearLogs);
-        if (parsed.amberItems) setAmberItems(parsed.amberItems);
-        if (parsed.amberConstraints) setAmberConstraints(parsed.amberConstraints);
-        if (parsed.amberMessages) setAmberMessages(parsed.amberMessages);
-        showToast('已成功從 JSON 備份還原衣櫃與紀錄');
-      } catch {
-        showToast('讀取備份檔案失敗，請確認檔案為有效 JSON');
-      }
-    },
-    [showToast]
-  );
-
-  const handleResetData = useCallback(async () => {
-    await clearPersistedState();
-    setProfiles(USER_PROFILES);
-    setCurrentUserId('USR-FRANK');
-    setFrankItems(FRANK_WARDROBE);
-    setFrankInspirations(FRANK_INSPIRATIONS);
-    setFrankConstraints(INITIAL_SELECTED_CONSTRAINTS);
-    setFrankProposals(INITIAL_PROPOSALS);
-    setFrankMessages(INITIAL_CHAT_MESSAGES);
-    setFrankPreferences(INITIAL_PREFERENCES);
-    setFrankSavedOutfits(INITIAL_SAVED_OUTFITS);
-    setFrankWearLogs(INITIAL_WEAR_LOGS);
-    setAmberItems(AMBER_WARDROBE);
-    setAmberConstraints([]);
-    showToast('已重設為預設衣櫃示範資料');
-  }, [showToast]);
-
-  // Load city weather helper
-  const loadCityWeather = useCallback(
-    async (city: {
-      name: string;
-      region?: string;
-      lat: number;
-      lon: number;
-      fallbackPreset?: CityPreset;
-    }) => {
+  const loadCity = useCallback(
+    async (
+      city: { name: string; region?: string; lat: number; lon: number; fallbackPreset?: CityPreset },
+      remember = true
+    ) => {
       setWeatherLoading(true);
       setWeatherGeoError(null);
+      if (remember) {
+        const { name, region, lat, lon } = city;
+        setData((prev) => ({ ...prev, city: { name, region, lat, lon } }));
+      }
       try {
-        const live = await fetchWeatherByCoords(city.lat, city.lon, city.name, city.region, 'city');
-        setWeather(live);
-        showToast(`已切換天氣：${live.cityName} ${live.temperature}°C ${live.conditionLabel}`);
+        setWeather(await fetchWeatherByCoords(city.lat, city.lon, city.name, city.region, 'city'));
       } catch {
-        const fb = buildFallbackWeather(
-          city.fallbackPreset || {
+        const preset = city.fallbackPreset ?? CITY_PRESETS.find((c) => c.name === city.name);
+        setWeather(
+          buildFallbackWeather({
+            ...(preset ?? CITY_PRESETS[0]),
             name: city.name,
             region: city.region || '',
             lat: city.lat,
             lon: city.lon,
-            fallbackTemp: 21,
-            fallbackCode: 2,
-            fallbackPrecip: 20,
-          }
+          })
         );
-        setWeather({ ...fb, source: 'city' });
-        showToast(`已切換城市：${city.name}（使用離線參考天氣）`);
+        setWeatherGeoError('天氣連線失敗，目前顯示的是參考值，不是即時天氣。');
       } finally {
         setWeatherLoading(false);
       }
     },
-    [showToast]
+    [setData]
   );
 
-  // Auto-fetch device location weather (with silent fallback to live Taipei if denied)
-  const requestGeolocationWeather = useCallback(
-    (silentOnError = false) => {
-      if (typeof navigator === 'undefined' || !navigator.geolocation) {
-        if (!silentOnError) {
-          setWeatherGeoError('此瀏覽器不支援自動定位，請改用下方搜尋指定城市。');
-        }
+  const locate = useCallback(
+    (manual: boolean) => {
+      const useDefaultCity = async (reason: string) => {
+        await loadCity(CITY_PRESETS[0], false);
+        if (manual) setWeatherGeoError(reason);
+      };
+      if (!navigator.geolocation) {
+        void useDefaultCity('此瀏覽器不支援自動定位，請改用下方搜尋指定城市。');
         return;
       }
       setWeatherLoading(true);
       setWeatherGeoError(null);
-
       navigator.geolocation.getCurrentPosition(
-        async (pos) => {
+        async ({ coords }) => {
           try {
-            const { latitude, longitude } = pos.coords;
-            const { cityName, region } = await reverseGeocodeCity(latitude, longitude);
-            const live = await fetchWeatherByCoords(
-              latitude,
-              longitude,
-              cityName,
-              region,
-              'geolocation'
+            const place = await reverseGeocodeCity(coords.latitude, coords.longitude);
+            setWeather(
+              await fetchWeatherByCoords(
+                coords.latitude,
+                coords.longitude,
+                place.cityName,
+                place.region,
+                'geolocation'
+              )
             );
-            setWeather(live);
-            if (!silentOnError) {
-              showToast(`已自動定位：${live.cityName} ${live.temperature}°C ${live.conditionLabel}`);
-            }
+            if (manual) setData((prev) => ({ ...prev, city: undefined }));
           } catch {
-            if (!silentOnError) {
-              setWeatherGeoError('已取得座標但天氣連線失敗，暫顯示預設資料。');
-            }
+            setWeatherGeoError('已取得位置但天氣連線失敗，目前顯示的是參考值。');
           } finally {
             setWeatherLoading(false);
           }
         },
-        async () => {
-          // Permission denied or unavailable — load live weather for default city Taipei
-          try {
-            const taipei = CITY_PRESETS[0];
-            const live = await fetchWeatherByCoords(
-              taipei.lat,
-              taipei.lon,
-              taipei.name,
-              taipei.region,
-              'city'
-            );
-            setWeather(live);
-          } catch {
-            // Keep fallback
-          }
-          if (!silentOnError) {
-            setWeatherGeoError('無法取得裝置定位權限（請允許定位，或直接於下方指定城市）。');
-          }
-          setWeatherLoading(false);
-        },
+        () => void useDefaultCity('無法取得裝置定位權限（請允許定位，或直接於下方指定城市）。'),
         { enableHighAccuracy: false, timeout: 7000, maximumAge: 10 * 60 * 1000 }
       );
     },
-    [showToast]
+    [loadCity, setData]
   );
 
-  // Attempt automatic device geolocation on initial mount
+  // 開站時：有指定過城市就用它，否則自動定位。
   useEffect(() => {
-    requestGeolocationWeather(true);
-  }, [requestGeolocationWeather]);
+    if (status !== 'ready') return;
+    if (data.city) void loadCity(data.city, false);
+    else locate(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在資料載入完成時執行一次
+  }, [status]);
 
   useEffect(() => {
     const onResize = () => setWindowWidth(window.innerWidth);
@@ -392,312 +247,337 @@ export function App() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const device: DeviceTier = useMemo(() => {
-    if (windowWidth < 720) return 'mobile';
-    if (windowWidth < 1024) return 'tablet';
-    return 'desktop';
-  }, [windowWidth]);
+  const device: DeviceTier = windowWidth < 720 ? 'mobile' : windowWidth < 1024 ? 'tablet' : 'desktop';
 
-  const currentUser =
-    profiles.find((p) => p.profileId === currentUserId) || profiles[0];
-  const isFrank = currentUser.profileId === 'USR-FRANK';
+  /* ---------- 搭配 ---------- */
 
-  const activeItems = isFrank ? frankItems : amberItems;
-  const activeConstraints = isFrank ? frankConstraints : amberConstraints;
-  const activeInspirations = isFrank ? frankInspirations : [];
-  const activeMessages = isFrank ? frankMessages : amberMessages;
-  const activePreferences = isFrank ? frankPreferences : [];
-  const activeSavedOutfits = isFrank ? frankSavedOutfits : [];
-  const activeWearLogs = isFrank ? frankWearLogs : [];
-  const activeProposals = isFrank ? frankProposals : frankProposals.slice(0, 2);
+  const currentKey = useMemo(() => conditionKey(ws, weather), [ws, weather]);
+  const stale = ws.run?.conditionKey !== currentKey;
 
-  // Handlers
-  const handleSetConstraint = (itemId: string, role: SelectionRole | null) => {
-    const updater = (prev: SelectedConstraint[]) => {
-      const rest = prev.filter((c) => c.itemId !== itemId);
-      return role ? [...rest, { itemId, role }] : rest;
-    };
-    if (isFrank) setFrankConstraints(updater);
-    else setAmberConstraints(updater);
-  };
+  // 還沒調整過的提案跟著條件自動更新；調整過的留給使用者決定要不要重來。
+  useEffect(() => {
+    if (status !== 'ready' || weatherLoading || !stale || !untouched(ws)) return;
+    update((w) => regenerate(w, weather, w.run?.prompt ?? ''));
+  }, [status, weatherLoading, stale, ws, weather, update]);
 
-  const handleUpdateItemStatus = (itemId: string, wearStatus: WearStatus) => {
-    const updater = (prev: WardrobeItem[]) =>
-      prev.map((i) => (i.itemId === itemId ? { ...i, wearStatus } : i));
-    if (isFrank) setFrankItems(updater);
-    else setAmberItems(updater);
-    setActiveItemModal((cur) => (cur && cur.itemId === itemId ? { ...cur, wearStatus } : cur));
-    showToast(`已更新 ${itemId} 狀態為「${wearStatus}」（已寫入 Sheets · Items）`);
-  };
+  const handleSendPrompt = (prompt: string) => {
+    const target = ws.proposals.find((p) => p.proposalId === ws.selectedProposalId);
+    const adjustment =
+      target &&
+      adjustProposal(prompt, target, ws.items, ws.constraints, styleContext(ws, weather, ws.run?.prompt ?? ''));
 
-  const handleAddNewItem = (item: WardrobeItem) => {
-    if (isFrank) setFrankItems((prev) => [item, ...prev]);
-    else setAmberItems((prev) => [item, ...prev]);
-    setProfiles((prev) =>
-      prev.map((p) =>
-        p.profileId === currentUser.profileId
-          ? { ...p, totalPhotos: p.totalPhotos + 1, itemPhotos: p.itemPhotos + 1 }
-          : p
-      )
-    );
-    showToast(`已核對並入庫 ${item.itemId}「${item.name}」`);
-  };
-
-  const handleAddPhotoToExisting = (itemId: string) => {
-    const updater = (prev: WardrobeItem[]) =>
-      prev.map((i) =>
-        i.itemId === itemId
-          ? {
-              ...i,
-              photos: [
-                ...i.photos,
-                {
-                  photoId: `PH-00${i.photos.length + 50}`,
-                  entityType: 'item' as const,
-                  entityId: itemId,
-                  url: i.photos[0]?.url || assetUrl('images/beige-jacket.jpg'),
-                  originalFilename: 'IMG_ADDED_ANGLE.HEIC',
-                  mimeType: 'image/heic',
-                  driveFileId: `Drive-ADD-${Date.now().toString().slice(-3)}`,
-                  role: '細節' as const,
-                },
-              ],
-            }
-          : i
-      );
-    if (isFrank) setFrankItems(updater);
-    else setAmberItems(updater);
-    showToast(`已沿用原編號 ${itemId} 補上新實拍照（Drive ＋ Photos 已核對）`);
-  };
-
-  // Workbench interactive follow-up & version bump (F07 / R09)
-  const handleSendPrompt = (
-    prompt: string,
-    opts: { occasion: string; weather: WeatherData; wantTrends: boolean }
-  ) => {
-    const target =
-      activeProposals.find((p) => p.proposalId === selectedProposalId) || activeProposals[0];
-    const nowTime = new Date().toTimeString().slice(0, 5);
-    const userMsg: ChatMessage = {
-      id: `MSG-${Date.now()}`,
-      role: 'user',
-      text: prompt,
-      timestamp: nowTime,
-      boundProposalCode: target?.code,
-    };
-
-    let replyText = '';
-    if (prompt.includes('只換鞋') && target) {
-      const curVer =
-        target.versions.find((v) => v.version === target.currentVersion) ||
-        target.versions[target.versions.length - 1];
-      const currentShoeSlot = curVer.slots.find((s) => s.slot === '鞋履');
-      const swapToDerby = currentShoeSlot?.itemId === 'ITM-0008';
-      const nextShoeItem = frankItems.find(
-        (i) => i.itemId === (swapToDerby ? 'ITM-0009' : 'ITM-0008')
-      );
-      if (nextShoeItem) {
-        const nextVersionNum = target.versions.length + 1;
-        const newSlots = curVer.slots.map((s) =>
-          s.slot === '鞋履'
-            ? {
-                slot: '鞋履' as const,
-                itemId: nextShoeItem.itemId,
-                label: nextShoeItem.name,
-                status: 'in_closet' as const,
-              }
-            : s
-        );
-        const newVer = {
-          version: nextVersionNum,
-          summary: `${curVer.summary}（鞋改為 ${nextShoeItem.name}）`,
-          reason: swapToDerby
-            ? '保留其餘所有單品與必穿限制，僅將鞋履換成霧黑厚底德比皮鞋（ITM-0009），讓晚餐整體更沉穩且修飾寬褲比例。'
-            : '保留其餘所有單品與必穿限制，僅將鞋履換回奶油白麂皮德訓步行鞋（ITM-0008），飯後散步久走更舒適。',
-          timestamp: nowTime,
-          changeNote: `v${target.currentVersion} → v${nextVersionNum}：僅替換鞋履為 ${nextShoeItem.name}（其餘部位鎖定保留）`,
-          slots: newSlots,
-        };
-        setFrankProposals((prev) =>
-          prev.map((p) =>
-            p.proposalId === target.proposalId
-              ? { ...p, currentVersion: nextVersionNum, versions: [...p.versions, newVer] }
-              : p
-          )
-        );
-        replyText = `已以 ${target.code}（v${target.currentVersion}）為基礎，重新核對全圖庫並「只換鞋」生成 v${nextVersionNum}：改搭 ${nextShoeItem.itemId} ${nextShoeItem.name}，其餘必穿與單品完全保留。你可以點卡片上的 v1 / v${nextVersionNum} 隨時對照！`;
-      }
-    } else if (prompt.includes('下雨') && target) {
-      const curVer =
-        target.versions.find((v) => v.version === target.currentVersion) ||
-        target.versions[target.versions.length - 1];
-      const nextVersionNum = target.versions.length + 1;
-      const newSlots = curVer.slots.map((s) =>
-        s.slot === '鞋履'
-          ? {
-              slot: '鞋履' as const,
-              itemId: 'ITM-0009',
-              label: '霧黑厚底小牛皮德比皮鞋',
-              status: 'in_closet' as const,
-            }
-          : s
-      );
-      setFrankProposals((prev) =>
-        prev.map((p) =>
-          p.proposalId === target.proposalId
-            ? {
-                ...p,
-                currentVersion: nextVersionNum,
-                versions: [
-                  ...p.versions,
-                  {
-                    version: nextVersionNum,
-                    summary: curVer.summary,
-                    reason:
-                      '因你鎖定 ITM-0001 米色棉質外套為必穿，網站未擅自更換外套（建議帶摺傘）；鞋履已為你改配防水耐磨的霧黑厚底德比皮鞋（ITM-0009）。若願意解鎖外套，可改穿防潑水橄欖綠長風衣 ITM-0002。',
-                    timestamp: nowTime,
-                    changeNote: `v${target.currentVersion} → v${nextVersionNum}：雨天調整鞋履為厚底德比鞋（保留必穿外套）`,
-                    slots: newSlots,
-                  },
-                ],
-              }
-            : p
-        )
-      );
-      replyText = `雨天檢查完成（參考 ${opts.weather.cityName} ${opts.weather.temperature}°C · 降雨機率 ${opts.weather.precipProb}%）：已保留必穿外套 ITM-0001，並將 ${target.code} 鞋款升級為防濕耐磨的 ITM-0009 霧黑厚底德比鞋（已建立 v${nextVersionNum}）。`;
-    } else if (prompt.includes('焦糖') && target) {
-      const curVer =
-        target.versions.find((v) => v.version === target.currentVersion) ||
-        target.versions[target.versions.length - 1];
-      const hasBag = curVer.slots.some((s) => s.slot === '包袋');
-      const nextVersionNum = target.versions.length + 1;
-      const newSlots: OutfitSlot[] = hasBag
-        ? curVer.slots
-        : [
-            ...curVer.slots,
-            {
-              slot: '包袋',
-              itemId: 'ITM-0010',
-              label: '焦糖棕極簡皮革斜背托特包',
-              status: 'in_closet',
-            },
-          ];
-      setFrankProposals((prev) =>
-        prev.map((p) =>
-          p.proposalId === target.proposalId
-            ? {
-                ...p,
-                currentVersion: nextVersionNum,
-                versions: [
-                  ...p.versions,
-                  {
-                    version: nextVersionNum,
-                    summary: `${curVer.summary}＋焦糖棕斜背包`,
-                    reason:
-                      '加入 ITM-0010 焦糖棕皮革斜背包後，替米色與深灰增加焦點暖度，剛好呼應你收藏的亮色包偏好。',
-                    timestamp: nowTime,
-                    changeNote: `v${target.currentVersion} → v${nextVersionNum}：加入 ITM-0010 焦糖棕斜背包`,
-                    slots: newSlots,
-                  },
-                ],
-              }
-            : p
-        )
-      );
-      replyText = `已將 ITM-0010 焦糖棕皮革斜背包加入 ${target.code}（產生 v${nextVersionNum}），整體暖色層次更完整！`;
-    } else {
-      replyText = `已依據「${opts.occasion} · ${opts.weather.cityName} ${opts.weather.temperature}°C ${opts.weather.conditionLabel}（降雨 ${opts.weather.precipProb}%）${opts.wantTrends ? ' · 含近期潮流查證' : ''}」，完整讀取 ${currentUser.totalPhotos}/${currentUser.totalPhotos} 張原圖並檢核必穿限制，已更新同頁兩組 OOTD 建議。`;
+    if (target && adjustment) {
+      update((w) => ({
+        ...w,
+        proposals: adjustment.slots
+          ? w.proposals.map((p) =>
+              p.proposalId === target.proposalId
+                ? addVersion(p, adjustment.slots!, adjustment.changeNote!, adjustment.reason)
+                : p
+            )
+          : w.proposals,
+        messages: [
+          ...w.messages,
+          message('user', prompt, target.code),
+          message('agent', adjustment.reply, target.code),
+        ],
+      }));
+      return;
     }
 
-    const agentMsg: ChatMessage = {
-      id: `MSG-${Date.now() + 1}`,
-      role: 'agent',
-      text: replyText,
-      timestamp: nowTime,
-      boundProposalCode: target?.code,
-      catalogCount: `${currentUser.totalPhotos} / ${currentUser.totalPhotos} 張已核對`,
-    };
-
-    if (isFrank) setFrankMessages((prev) => [...prev, userMsg, agentMsg]);
-    else setAmberMessages((prev) => [...prev, userMsg, agentMsg]);
+    update((w) => {
+      const next = regenerate({ ...w, occasion: detectOccasion(prompt, w.occasion) }, weather, prompt);
+      const closet = next.proposals.filter((p) => p.group === 'my_wardrobe').length;
+      const ideal = next.proposals.length - closet;
+      const reply =
+        next.proposals.length > 0
+          ? `依「${next.occasion}」、${weather.cityName}${weather.source === 'fallback' ? '參考氣溫' : '目前體感'} ${weather.apparentTemp}°C、降雨 ${weather.precipProb}%，配好理想 ${ideal} 套、衣櫃 ${closet} 套。${next.run?.closetNote ?? ''}${next.run?.notes.join(' ') ?? ''}`
+          : `還不能配：${next.run?.notes.join(' ')}`;
+      return { ...next, messages: [...w.messages, message('user', prompt), message('agent', reply)] };
+    });
   };
 
-  // F03A Unowned Item Resolution handlers
-  const updateSlotInProposal = (
-    proposalId: string,
-    slotIndex: number,
-    newSlot: OutfitSlot,
-    changeNote: string
-  ) => {
-    setFrankProposals((prev) =>
-      prev.map((p) => {
+  const replaceSlot = (proposalId: string, index: number, slot: OutfitSlot, note: string) =>
+    update((w) => ({
+      ...w,
+      proposals: w.proposals.map((p) => {
         if (p.proposalId !== proposalId) return p;
-        const curVer =
-          p.versions.find((v) => v.version === p.currentVersion) ||
-          p.versions[p.versions.length - 1];
-        const nextNum = p.versions.length + 1;
-        const slots = curVer.slots.map((s, idx) => (idx === slotIndex ? newSlot : s));
+        const cur = p.versions.find((v) => v.version === p.currentVersion) ?? p.versions[0];
+        return addVersion(p, cur.slots.map((s, i) => (i === index ? slot : s)), note);
+      }),
+    }));
+
+  const handleSaveProposal = (p: OutfitProposal) => {
+    const ver = p.versions.find((v) => v.version === p.currentVersion) ?? p.versions[0];
+    const outfitId = nextId('OUT', ws.savedOutfits.map((o) => o.outfitId));
+    update((w) => ({
+      ...w,
+      savedOutfits: [
+        {
+          outfitId,
+          title: p.title,
+          occasion: w.occasion,
+          createdAt: localDate(),
+          sourceGroup: p.group,
+          inspirationId: w.attachedInspirationId,
+          slots: ver.slots,
+          notes: ver.reason,
+          wearCount: 0,
+        },
+        ...w.savedOutfits,
+      ],
+      inspirations: w.inspirations.map((i) =>
+        i.inspirationId === w.attachedInspirationId
+          ? { ...i, linkedOutfitCount: i.linkedOutfitCount + 1 }
+          : i
+      ),
+    }));
+    showToast(`已存入我的搭配（${outfitId}）`);
+  };
+
+  const setConstraint = (itemId: string, role: SelectionRole | null) =>
+    update((w) => {
+      const rest = w.constraints.filter((c) => c.itemId !== itemId);
+      return { ...w, constraints: role ? [...rest, { itemId, role }] : rest };
+    });
+
+  /* ---------- 衣櫃 ---------- */
+
+  const patchItem = (itemId: string, patch: Partial<WardrobeItem>) =>
+    update((w) => ({
+      ...w,
+      items: w.items.map((i) => (i.itemId === itemId ? { ...i, ...patch } : i)),
+    }));
+
+  /** 先把照片全部寫進本機並核對，成功才建立單品；失敗會丟出錯誤給畫面顯示。 */
+  const handleAddItems = async (drafts: NewItemDraft[]) => {
+    const stored: string[][] = [];
+    for (const d of drafts) {
+      const urls: string[] = [];
+      for (const ph of d.photos) urls.push(await savePhoto(ph.blob));
+      stored.push(urls);
+    }
+    void requestPersistentStorage();
+    update((w) => {
+      const itemIds = w.items.map((i) => i.itemId);
+      const photoIds = allPhotoIds(w);
+      let photoOffset = 0;
+      const created = drafts.map((d, n): WardrobeItem => {
+        const itemId = nextId('ITM', itemIds, n);
+        const photos = d.photos.map((ph, i) => ({
+          photoId: nextId('PH', photoIds, photoOffset++),
+          entityType: 'item' as const,
+          entityId: itemId,
+          url: stored[n][i],
+          originalFilename: ph.originalFilename,
+          mimeType: ph.mimeType,
+          role: i === 0 ? ('主圖' as const) : ('細節' as const),
+        }));
         return {
-          ...p,
-          currentVersion: nextNum,
-          versions: [
-            ...p.versions,
-            {
-              ...curVer,
-              version: nextNum,
-              slots,
-              changeNote,
-              timestamp: new Date().toTimeString().slice(0, 5),
-            },
-          ],
+          itemId,
+          name: d.name,
+          category: d.category,
+          color: d.color,
+          colorHex: d.colorHex,
+          fit: d.fit,
+          brand: d.brand,
+          size: d.size,
+          material: d.material,
+          location: d.location,
+          ownershipStatus: '已擁有',
+          wearStatus: '可穿',
+          mainPhotoId: photos[0].photoId,
+          photos,
+          tags: d.tags,
+          wearCount: 0,
         };
-      })
-    );
+      });
+      return { ...w, items: [...created, ...w.items] };
+    });
+    showToast(drafts.length === 1 ? `「${drafts[0].name}」已入庫` : `${drafts.length} 件單品已入庫`);
   };
 
-  const handleSaveProposal = (proposal: OutfitProposal) => {
-    const ver =
-      proposal.versions.find((v) => v.version === proposal.currentVersion) ||
-      proposal.versions[proposal.versions.length - 1];
-    const newSaved: SavedOutfit = {
-      outfitId: `OUT-000${frankSavedOutfits.length + 1}`,
-      title: `${proposal.title}（${proposal.code} v${ver.version}）`,
-      occasion: `休閒聚餐 · ${weather.cityName} ${weather.temperature}°C`,
-      createdAt: '2026-12-06',
-      sourceGroup: proposal.group,
-      inspirationId: attachedInspiration?.inspirationId,
-      slots: ver.slots,
-      notes: ver.reason,
-      wearCount: 0,
-    };
-    setFrankSavedOutfits((prev) => [newSaved, ...prev]);
-    showToast(`已儲存搭配 ${newSaved.outfitId}（寫入 Sheets · Outfits ＋ OutfitItems）`);
+  const handleAddPhotos = async (itemId: string, photos: ProcessedPhoto[]) => {
+    const urls: string[] = [];
+    for (const ph of photos) urls.push(await savePhoto(ph.blob));
+    void requestPersistentStorage();
+    update((w) => {
+      const ids = allPhotoIds(w);
+      return {
+        ...w,
+        items: w.items.map((i) =>
+          i.itemId === itemId
+            ? {
+                ...i,
+                photos: [
+                  ...i.photos,
+                  ...photos.map((ph, n) => ({
+                    photoId: nextId('PH', ids, n),
+                    entityType: 'item' as const,
+                    entityId: itemId,
+                    url: urls[n],
+                    originalFilename: ph.originalFilename,
+                    mimeType: ph.mimeType,
+                    role: '細節' as const,
+                  })),
+                ],
+              }
+            : i
+        ),
+      };
+    });
+    showToast(`已把 ${photos.length} 張照片補到 ${itemId}`);
   };
 
-  const handleRateProposal = (
-    proposalId: string,
-    sentiment: 'like' | 'dislike',
-    reasons: string[]
+  const handleDeleteItem = (item: WardrobeItem) => {
+    if (referencedItemIds(ws).has(item.itemId)) {
+      showToast('這件出現在已存搭配或實穿紀錄，請改用「已封存」');
+      return;
+    }
+    if (!window.confirm(`刪除「${item.name}」？刪除後無法復原。`)) return;
+    setActiveItemId(null);
+    update((w) => ({
+      ...w,
+      items: w.items.filter((i) => i.itemId !== item.itemId),
+      constraints: w.constraints.filter((c) => c.itemId !== item.itemId),
+    }));
+    showToast(`已刪除「${item.name}」`);
+  };
+
+  const handleClearDemo = () => {
+    if (!window.confirm('清空示範單品、靈感、搭配與紀錄？你自己新增或改過的資料會保留。')) return;
+    update(removeDemoContent);
+    showToast('示範資料已清空，可以開始建立自己的衣櫃');
+  };
+
+  /* ---------- 靈感與實穿 ---------- */
+
+  const handleAddInspiration = async (
+    draft: Pick<InspirationItem, 'title' | 'sourceName' | 'sourceUrl' | 'tags' | 'notes'>,
+    photo: ProcessedPhoto
   ) => {
-    setFrankProposals((prev) =>
-      prev.map((p) =>
-        p.proposalId === proposalId ? { ...p, feedback: { sentiment, reasons } } : p
-      )
-    );
+    const url = await savePhoto(photo.blob);
+    void requestPersistentStorage();
+    update((w) => {
+      const inspirationId = nextId('INS', w.inspirations.map((i) => i.inspirationId));
+      const photoId = nextId('PH', allPhotoIds(w));
+      const created: InspirationItem = {
+        ...draft,
+        inspirationId,
+        mainPhotoId: photoId,
+        photos: [
+          {
+            photoId,
+            entityType: 'inspiration',
+            entityId: inspirationId,
+            url,
+            originalFilename: photo.originalFilename,
+            mimeType: photo.mimeType,
+            role: '參考主圖',
+          },
+        ],
+        createdAt: localDate(),
+        linkedOutfitCount: 0,
+      };
+      return { ...w, inspirations: [created, ...w.inspirations] };
+    });
+    showToast(`已收藏靈感「${draft.title}」`);
   };
 
-  const handleConfirmPreference = (rule: string, occasion: string) => {
-    const created: PreferenceRule = {
-      preferenceId: `PREF-000${frankPreferences.length + 1}`,
-      rule,
-      occasion,
-      source: '本次對話確認',
-      enabled: true,
-      updatedAt: '2026-12-06',
-    };
-    setFrankPreferences((prev) => [created, ...prev]);
-    showToast(`已確認並寫入個人偏好 ${created.preferenceId}（下次相似場合自動帶入）`);
+  const handleAddWearLog = async (
+    draft: Omit<WearLog, 'wearId' | 'photoUrl' | 'itemNames'>,
+    photo: ProcessedPhoto | null
+  ) => {
+    const photoUrl = photo ? await savePhoto(photo.blob) : undefined;
+    update((w) => {
+      const worn = new Set(draft.itemIds);
+      const log: WearLog = {
+        ...draft,
+        wearId: nextId('WEAR', w.wearLogs.map((l) => l.wearId)),
+        photoUrl,
+        itemNames: Object.fromEntries(
+          w.items.filter((i) => worn.has(i.itemId)).map((i) => [i.itemId, i.name])
+        ),
+      };
+      return {
+        ...w,
+        wearLogs: [log, ...w.wearLogs].sort((a, b) => b.date.localeCompare(a.date)),
+        items: w.items.map((i) =>
+          worn.has(i.itemId)
+            ? {
+                ...i,
+                wearCount: i.wearCount + 1,
+                lastWorn: !i.lastWorn || i.lastWorn < draft.date ? draft.date : i.lastWorn,
+              }
+            : i
+        ),
+        savedOutfits: w.savedOutfits.map((o) =>
+          o.outfitId === draft.outfitId ? { ...o, wearCount: o.wearCount + 1 } : o
+        ),
+      };
+    });
+    showToast('已記錄這次實穿');
   };
+
+  /* ---------- 帳號與備份 ---------- */
+
+  const handleExport = async () => {
+    try {
+      const url = URL.createObjectURL(await buildBackup(data));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `outfit-backup-${localDate()}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      showToast('已匯出備份（含全部照片）');
+    } catch {
+      showToast('備份失敗，沒有產生檔案');
+    }
+  };
+
+  const handleImport = async (file: File) => {
+    if (!window.confirm('匯入會取代這個瀏覽器目前的全部衣櫃資料。建議先匯出備份，確定要繼續嗎？')) return;
+    try {
+      const restored = await readBackup(file);
+      if (!restored) {
+        showToast('不是 Outfit 備份檔，沒有變更任何資料');
+        return;
+      }
+      setData(restored);
+      showToast('已還原備份');
+    } catch {
+      showToast('讀取備份失敗，沒有變更任何資料');
+    }
+  };
+
+  const handleReset = () => {
+    if (!window.confirm('重設會清掉這個瀏覽器裡全部衣櫃，回到示範資料，而且無法復原。確定嗎？')) return;
+    setData({ ...initialAppData(), city: data.city });
+    showToast('已回到示範資料');
+  };
+
+  if (status !== 'ready') {
+    return (
+      <div className="ui-canvas flex min-h-screen flex-col items-center justify-center gap-3 p-6 text-center">
+        <span className="ui-display text-3xl font-semibold tracking-[0.14em]">OUTFIT</span>
+        <p className="max-w-sm text-sm text-[var(--text-secondary)]">
+          {status === 'loading'
+            ? '正在讀取衣櫃…'
+            : '讀不到這個瀏覽器裡的衣櫃資料。為了不蓋掉原本的內容，網站先停在這裡。請重新整理；若使用無痕模式，請改用一般視窗。'}
+        </p>
+        {status === 'error' && (
+          <button onClick={() => location.reload()} className="ui-accent-btn px-4 py-2 text-xs font-semibold">
+            重新整理
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  const photoCount = allPhotoIds(ws).length + ws.wearLogs.filter((l) => l.photoUrl).length;
+  const activeItem = ws.items.find((i) => i.itemId === activeItemId) ?? null;
+  const openItem = (item: WardrobeItem) => setActiveItemId(item.itemId);
+  const attached = ws.inspirations.find((i) => i.inspirationId === ws.attachedInspirationId) ?? null;
 
   return (
     <div className="min-h-screen ui-canvas">
@@ -705,41 +585,59 @@ export function App() {
         device={device}
         activePage={activePage}
         onNavigate={setActivePage}
-        currentUser={currentUser}
-        selectedCount={activeConstraints.length}
-        onOpenAccountModal={() => setAccountModalOpen(true)}
+        currentUser={profile}
+        photoCount={photoCount}
+        saveStatus={saveStatus}
+        selectedCount={ws.constraints.length}
+        onOpenAccountModal={() => setAccountOpen(true)}
       >
         {activePage === 'workbench' && (
           <WorkbenchView
+            key={profileId}
             device={device}
-            currentUser={currentUser}
-            items={activeItems}
-            constraints={activeConstraints}
-            onRemoveConstraint={(id) => handleSetConstraint(id, null)}
-            attachedInspiration={isFrank ? attachedInspiration : null}
-            onClearInspiration={() => setAttachedInspiration(null)}
-            preferences={activePreferences}
-            proposals={activeProposals}
-            selectedProposalId={selectedProposalId}
-            onSelectProposal={setSelectedProposalId}
+            currentUser={profile}
+            items={ws.items}
+            constraints={ws.constraints}
+            onRemoveConstraint={(id) => setConstraint(id, null)}
+            attachedInspiration={attached}
+            onClearInspiration={() => update((w) => ({ ...w, attachedInspirationId: undefined }))}
+            preferences={ws.preferences}
+            proposals={ws.proposals}
+            run={ws.run}
+            stale={stale && !untouched(ws)}
+            occasion={ws.occasion}
+            onChangeOccasion={(occasion) => update((w) => ({ ...w, occasion }))}
+            onRegenerate={() => update((w) => regenerate(w, weather, w.run?.prompt ?? ''))}
+            selectedProposalId={ws.selectedProposalId}
+            onSelectProposal={(id) => update((w) => ({ ...w, selectedProposalId: id }))}
             onSwitchProposalVersion={(pid, ver) =>
-              setFrankProposals((prev) =>
-                prev.map((p) => (p.proposalId === pid ? { ...p, currentVersion: ver } : p))
-              )
+              update((w) => ({
+                ...w,
+                proposals: w.proposals.map((p) =>
+                  p.proposalId === pid ? { ...p, currentVersion: ver } : p
+                ),
+              }))
             }
-            messages={activeMessages}
+            messages={ws.messages}
             weather={weather}
             weatherLoading={weatherLoading}
             weatherGeoError={weatherGeoError}
-            onRequestGeolocation={() => requestGeolocationWeather(false)}
-            onSelectCity={loadCityWeather}
+            onRequestGeolocation={() => locate(true)}
+            onSelectCity={(city) => void loadCity(city)}
             onSendPrompt={handleSendPrompt}
-            onOpenItem={setActiveItemModal}
+            onOpenItem={openItem}
             onOpenUnownedModal={(proposalId, slotIndex, slot) =>
-              setUnownedModalTarget({ proposalId, slotIndex, slot })
+              setUnownedTarget({ proposalId, slotIndex, slot })
             }
             onSaveProposal={handleSaveProposal}
-            onRateProposal={handleRateProposal}
+            onRateProposal={(id, sentiment, reasons) =>
+              update((w) => ({
+                ...w,
+                proposals: w.proposals.map((p) =>
+                  p.proposalId === id ? { ...p, feedback: { sentiment, reasons } } : p
+                ),
+              }))
+            }
             onOpenPrefConfirm={(rule, occasion) => setPrefDraft({ rule, occasion })}
             onGoWardrobe={() => setActivePage('wardrobe')}
             onGoInspirations={() => setActivePage('inspirations')}
@@ -749,10 +647,12 @@ export function App() {
         {activePage === 'wardrobe' && (
           <WardrobeView
             device={device}
-            items={activeItems}
-            selectedConstraints={activeConstraints}
-            onSetConstraint={handleSetConstraint}
-            onOpenItem={setActiveItemModal}
+            items={ws.items}
+            showDemoNotice={hasDemoContent(ws)}
+            onClearDemo={handleClearDemo}
+            selectedConstraints={ws.constraints}
+            onSetConstraint={setConstraint}
+            onOpenItem={openItem}
             onGoWorkbench={() => setActivePage('workbench')}
             onGoIntake={(tab) => {
               setIntakeTab(tab);
@@ -763,149 +663,187 @@ export function App() {
 
         {activePage === 'intake' && (
           <IntakeAndMatchView
+            key={`${profileId}-${intakeTab}`}
             device={device}
             initialTab={intakeTab}
-            items={activeItems}
-            onAddNewItem={handleAddNewItem}
-            onAddPhotoToExisting={handleAddPhotoToExisting}
+            items={ws.items}
+            onAddItems={handleAddItems}
+            onAddPhotos={handleAddPhotos}
             onSelectForToday={(id) => {
-              handleSetConstraint(id, 'must');
-              showToast(`已確認 ${id} 並加入今日必穿單品`);
+              setConstraint(id, 'must');
+              showToast(`已把 ${id} 加入今日必穿`);
             }}
-            onOpenItem={setActiveItemModal}
+            onOpenItem={openItem}
           />
         )}
 
         {activePage === 'inspirations' && (
           <InspirationView
+            key={profileId}
             device={device}
-            inspirations={activeInspirations}
-            onAddInspiration={(ins) => setFrankInspirations((prev) => [ins, ...prev])}
+            inspirations={ws.inspirations}
+            onAddInspiration={handleAddInspiration}
             onUseForWorkbench={(ins) => {
-              setAttachedInspiration(ins);
+              update((w) => ({ ...w, attachedInspirationId: ins.inspirationId }));
               setActivePage('workbench');
-              showToast(`已帶入靈感「${ins.title}」至今日搭配工作台`);
+              showToast(`已帶入靈感「${ins.title}」`);
             }}
           />
         )}
 
         {activePage === 'diary' && (
           <ArchiveDiaryView
+            key={profileId}
             device={device}
-            items={activeItems}
-            inspirations={activeInspirations}
-            savedOutfits={activeSavedOutfits}
-            wearLogs={activeWearLogs}
-            preferences={activePreferences}
-            onTogglePreference={(prefId) =>
-              setFrankPreferences((prev) =>
-                prev.map((p) => (p.preferenceId === prefId ? { ...p, enabled: !p.enabled } : p))
-              )
+            items={ws.items}
+            inspirations={ws.inspirations}
+            savedOutfits={ws.savedOutfits}
+            wearLogs={ws.wearLogs}
+            preferences={ws.preferences}
+            onTogglePreference={(id) =>
+              update((w) => ({
+                ...w,
+                preferences: w.preferences.map((p) =>
+                  p.preferenceId === id ? { ...p, enabled: !p.enabled, updatedAt: localDate() } : p
+                ),
+              }))
             }
-            onAddWearLog={(log) => {
-              setFrankWearLogs((prev) => [log, ...prev]);
-              showToast(`已新增實穿紀錄 ${log.wearId}（原圖進 Drive，不自動新增衣服）`);
-            }}
+            onAddWearLog={handleAddWearLog}
             onReopenOutfit={(outfit) => {
-              const locked = outfit.slots
-                .filter((s) => s.itemId && (s.slot === '外套' || s.slot === '下身'))
-                .map((s) => ({ itemId: s.itemId!, role: 'must' as const }));
-              setFrankConstraints(locked);
+              const wearable = new Set(
+                ws.items.filter((i) => i.wearStatus === '可穿').map((i) => i.itemId)
+              );
+              const locked = outfit.slots.filter((s) => s.itemId && wearable.has(s.itemId) && s.slot !== '鞋履' && s.slot !== '包袋');
+              const layered = new Set(outfit.slots.filter((s) => s.slot === '疊穿').map((s) => s.itemId));
+              update((w) => ({
+                ...w,
+                constraints: locked.map((s) => ({
+                  itemId: s.itemId!,
+                  role: layered.has(s.itemId) ? 'layer' : 'must',
+                })),
+                attachedInspirationId: outfit.inspirationId,
+                proposals: [],
+                run: undefined,
+              }));
               setActivePage('workbench');
-              showToast(`已重開「${outfit.title}」回今日搭配工作台`);
+              showToast(`已帶回「${outfit.title}」的主要單品，鞋與包可以重新搭`);
             }}
-            onOpenItem={setActiveItemModal}
+            onOpenItem={openItem}
             onOpenPrefConfirm={(rule, occasion) => setPrefDraft({ rule, occasion })}
           />
         )}
       </AppShell>
 
-      {/* Global Toast */}
       {toast && (
-        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-xs bg-[#1C1917]/95 px-4 py-2.5 text-xs font-medium text-[#FBF9F5] shadow-2xl backdrop-blur-md">
+        <div
+          role="status"
+          className={`fixed left-1/2 z-[60] w-max max-w-[92vw] -translate-x-1/2 rounded-xs bg-[#1C1917]/95 px-4 py-2.5 text-xs font-medium text-[#FBF9F5] shadow-2xl backdrop-blur-md ${
+            device === 'mobile' ? 'bottom-24' : 'bottom-6'
+          }`}
+        >
           {toast}
         </div>
       )}
 
-      {/* Modals */}
       <ItemDetailModal
-        item={activeItemModal}
-        onClose={() => setActiveItemModal(null)}
-        onUpdateStatus={handleUpdateItemStatus}
+        key={`item-${activeItemId}`}
+        item={activeItem}
+        onClose={() => setActiveItemId(null)}
+        onPatch={patchItem}
+        onAddPhotos={handleAddPhotos}
+        onDelete={handleDeleteItem}
         onSelectMustWear={(id) => {
-          handleSetConstraint(id, 'must');
-          showToast(`已將 ${id} 設為今日必穿單品`);
+          setConstraint(id, 'must');
+          showToast(`已將 ${id} 設為今日必穿`);
         }}
       />
 
       <UnownedItemModal
-        target={unownedModalTarget}
-        closetItems={activeItems}
-        onClose={() => setUnownedModalTarget(null)}
-        onSubstituteCloset={(pid, idx, item) => {
-          updateSlotInProposal(
+        key={`unowned-${unownedTarget?.proposalId}-${unownedTarget?.slotIndex}`}
+        target={unownedTarget}
+        closetItems={ws.items}
+        onClose={() => setUnownedTarget(null)}
+        onSubstituteCloset={(pid, idx, item) =>
+          replaceSlot(
             pid,
             idx,
-            { slot: '鞋履', itemId: item.itemId, label: item.name, status: 'in_closet' },
-            `已用衣櫃單品 ${item.itemId}「${item.name}」替換未入庫鞋款`
-          );
-          showToast(`已沿用衣櫃單品 ${item.itemId} 替換完成`);
-        }}
-        onConfirmUnlisted={(pid, idx, desc) => {
-          updateSlotInProposal(
+            { slot: unownedTarget!.slot.slot, itemId: item.itemId, label: item.name, status: 'in_closet' },
+            `改用衣櫃的${item.name}`
+          )
+        }
+        onConfirmUnlisted={(pid, idx, desc) =>
+          replaceSlot(
             pid,
             idx,
-            {
-              slot: '鞋履',
-              label: desc,
-              status: 'owned_unlisted',
-              unlistedNote: desc,
-              unownedPreviewUrl: assetUrl('images/brown-loafers.jpg'),
-            },
-            `已標記「已擁有・未入庫」暫用快照（稍後可進 F02 正式入庫）`
-          );
-          showToast('已標記為「已擁有・未入庫」，現在可以直接儲存這套搭配');
-        }}
-        onAskAiSwap={(pid, idx) => {
-          const fallback = frankItems.find((i) => i.itemId === 'ITM-0009')!;
-          updateSlotInProposal(
-            pid,
-            idx,
-            {
-              slot: '鞋履',
-              itemId: fallback.itemId,
-              label: fallback.name,
-              status: 'substituted',
-            },
-            `AI 已自動從你的衣櫃改配 ${fallback.itemId}「${fallback.name}」`
-          );
-          showToast(`AI 已從你衣櫃改配 ${fallback.name}`);
-        }}
+            { slot: unownedTarget!.slot.slot, label: desc, status: 'owned_unlisted', unlistedNote: desc },
+            `${desc}：已擁有・未入庫`
+          )
+        }
+        onSkip={(pid, idx) =>
+          update((w) => ({
+            ...w,
+            proposals: w.proposals.map((p) => {
+              if (p.proposalId !== pid) return p;
+              const cur = p.versions.find((v) => v.version === p.currentVersion) ?? p.versions[0];
+              return addVersion(p, cur.slots.filter((_, i) => i !== idx), `略過${cur.slots[idx].label}`);
+            }),
+          }))
+        }
       />
 
-      <AccountAndProvisionModal
-        open={accountModalOpen}
-        onClose={() => setAccountModalOpen(false)}
-        profiles={profiles}
-        currentUser={currentUser}
+      <AccountModal
+        key={`account-${accountOpen}`}
+        open={accountOpen}
+        onClose={() => setAccountOpen(false)}
+        profiles={data.profiles}
+        workspaces={data.workspaces}
+        currentUser={profile}
+        hasDemo={hasDemoContent(ws)}
+        onClearDemo={handleClearDemo}
         onSwitchUser={(id) => {
-          setCurrentUserId(id);
-          const next = profiles.find((p) => p.profileId === id);
-          if (next) showToast(`已切換帳號至 ${next.displayName}（載入獨立 Drive 與 Sheets）`);
+          setData((prev) => ({ ...prev, currentUserId: id }));
+          setAccountOpen(false);
+          showToast(`已切換到 ${data.profiles.find((p) => p.profileId === id)?.displayName} 的衣櫃`);
         }}
-        onAddUserProfile={(created) => {
-          setProfiles((prev) => [...prev, created]);
-          showToast(`已自動建檔並綁定 ${created.displayName} 的 Drive 資料夾與試算表`);
+        onAddProfile={(displayName) => {
+          const id = nextId('USR', data.profiles.map((p) => p.profileId));
+          setData((prev) => ({
+            ...prev,
+            currentUserId: id,
+            profiles: [
+              ...prev.profiles,
+              { profileId: id, displayName, avatarInitials: displayName.slice(0, 2).toUpperCase() },
+            ],
+            workspaces: { ...prev.workspaces, [id]: emptyWorkspace() },
+          }));
+          setAccountOpen(false);
+          showToast(`已建立 ${displayName} 的衣櫃`);
         }}
-        onExportBackup={handleExportBackup}
-        onImportBackup={handleImportBackup}
-        onResetData={handleResetData}
+        onExportBackup={() => void handleExport()}
+        onImportBackup={(file) => void handleImport(file)}
+        onResetData={handleReset}
       />
 
       <PreferenceConfirmModal
         draft={prefDraft}
         onClose={() => setPrefDraft(null)}
-        onConfirm={handleConfirmPreference}
+        onConfirm={(rule, occasion) => {
+          update((w) => ({
+            ...w,
+            preferences: [
+              {
+                preferenceId: nextId('PREF', w.preferences.map((p) => p.preferenceId)),
+                rule,
+                occasion,
+                source: '本人確認',
+                enabled: true,
+                updatedAt: localDate(),
+              },
+              ...w.preferences,
+            ],
+          }));
+          showToast('已記為個人偏好，符合場合時會套用');
+        }}
       />
     </div>
   );

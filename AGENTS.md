@@ -27,8 +27,16 @@
 
 - 前端為 React 19 + TypeScript + Vite 6 + Tailwind CSS v4 單頁多裝置響應式網站，定版視覺為 **Editorial Atelier（暖紙雜誌畫報風）**。
 - 靜態資源一律透過 `src/utils/assets.ts` 的 `assetUrl()` 解析（搭配 `vite.config.ts` 的 `base: './'`），不可寫死 `/images/...`，確保 GitHub Pages `/Outfit/` 子路徑與本機開發一致。
-- 本機離線持久化透過 `src/utils/storage.ts`（IndexedDB）保存，支援 JSON 備份匯出與還原。
+- 資料存在瀏覽器 IndexedDB `outfit_wardrobe_db`（`src/utils/storage.ts`）：`state` 放快照、`photos` 放照片 Blob，照片網址寫成 `idb:<key>`，顯示時一律經 `assetUrl()`。每位使用者一份 workspace（`src/state/`）。
+- 改快照格式時要升 `schemaVersion` 並在 `src/state/migrate.ts` 補遷移；舊資料庫 `outfit_atelier_db` 只讀不寫，不可刪除。
+- 搭配與續聊由 `src/engine/` 的規則引擎產生，拍照找衣用顏色與輪廓比對；兩者都不是 AI 模型。介面不可顯示沒有真的發生的狀態（例如已同步 Drive、AI 已看圖）。
 - 後續串接 Google Drive / Google Sheets 與視覺 AI 模型 API（見 `Doc/TODO.md`）時，所有憑證與金鑰不可進入前端程式碼或 git repository。
+
+## Skills
+
+- `.claude/skills/` 的 16 個 skill 原樣複製自 `qwe953751/Investment` 的 `Skill/`（commit `bd43202e185a241c42f60b121e80cccf1667dc2a`）。
+- 內容以 Investment 為準，不在這裡改；要更新時整批重新複製，並更新上面的 commit。
+- Skill 與本檔衝突時，以本檔為準。
 
 ## 執行環境
 
