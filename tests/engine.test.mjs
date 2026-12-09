@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateProposals, detectOccasion } from '../src/engine/stylist.ts';
+import { generateProposals, detectOccasion, readScene } from '../src/engine/stylist.ts';
 import { adjustProposal, findMentionedItem } from '../src/engine/followup.ts';
 import { describePixels, descriptorDistance } from '../src/engine/vision.ts';
 import { hexFromColorName, nearestColor } from '../src/engine/color.ts';
@@ -21,6 +21,26 @@ const slotsOf = (p) => p.versions.at(-1).slots;
 const idsOf = (p) => slotsOf(p).map((s) => s.itemId).filter(Boolean);
 const closet = (r) => r.proposals.filter((p) => p.group === 'my_wardrobe');
 const ideal = (r) => r.proposals.filter((p) => p.group === 'ai_best');
+
+test('實穿參考與偏好依場合取用，防水偏好不改寫實際天氣', () => {
+  const context = ctx({
+    occasion: '戶外久走',
+    preferences: [
+      { rule: '優先防水鞋', occasion: '戶外久走', enabled: true },
+      { rule: '選好走的鞋', occasion: '日常', enabled: true },
+    ],
+    wearLogs: [
+      { wearId: 'WEAR-2010', itemIds: ['ITM-0001'], occasion: '戶外久走', comfort: '非常舒適' },
+      { wearId: 'WEAR-2020', itemIds: ['ITM-0002'], occasion: '商務會議', comfort: '非常舒適' },
+    ],
+  });
+  const scene = readScene(context);
+  assert.equal(scene.rain, false);
+  assert.equal(scene.preferWaterproof, true);
+  assert.deepEqual(scene.applied, ['優先防水鞋']);
+  assert.deepEqual([...scene.comfortable], [['ITM-0001', 'WEAR-2010']]);
+  assert.match(closet(run(WARDROBE, must('ITM-0001'), context))[0].versions[0].reason, /WEAR-2010/);
+});
 
 test('固定外套 A＋褲子 B：兩組每套都保留，衣櫃組只用已入庫且可穿的單品', () => {
   const r = run(WARDROBE, must('ITM-0001', 'ITM-0006'));

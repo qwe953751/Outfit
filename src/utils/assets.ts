@@ -1,4 +1,5 @@
 import { describePixels, SAMPLE_SIZE, type PhotoDescriptor } from '../engine/vision.ts';
+import type { PhotoRecord, PhotoSource } from '../types';
 
 /** `idb:<key>`（照片庫編號）→ 這次開站產生的 blob: 網址。 */
 const photoUrls = new Map<string, string>();
@@ -24,12 +25,24 @@ export function assetUrl(path?: string): string {
   return `${base.endsWith('/') ? base : `${base}/`}${clean}`;
 }
 
+export function mainPhoto(entry?: { mainPhotoId: string; photos: PhotoRecord[] } | null): PhotoRecord | undefined {
+  return entry?.photos.find((p) => p.photoId === entry.mainPhotoId) ?? entry?.photos[0];
+}
+
 export interface ProcessedPhoto {
   blob: Blob;
   previewUrl: string;
   originalFilename: string;
   mimeType: string;
   descriptor: PhotoDescriptor;
+}
+
+export async function reopenPhoto(photo: PhotoSource): Promise<ProcessedPhoto> {
+  const previewUrl = assetUrl(photo.url);
+  if (!previewUrl) throw new Error('草稿中有照片讀不到');
+  const response = await fetch(previewUrl);
+  if (!response.ok) throw new Error('草稿中有照片讀不到');
+  return { ...photo, previewUrl, blob: await response.blob(), descriptor: await photoDescriptor(photo.url) };
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -41,15 +54,25 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-function describeImage(img: HTMLImageElement): PhotoDescriptor {
+export type PhotoRegion = { x: number; y: number; width: number; height: number };
+
+function describeImage(img: HTMLImageElement, region?: PhotoRegion): PhotoDescriptor {
   const canvas = document.createElement('canvas');
   canvas.width = SAMPLE_SIZE;
   canvas.height = SAMPLE_SIZE;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('瀏覽器無法處理圖片');
-  ctx.drawImage(img, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
+  const x = (region?.x ?? 0) * img.naturalWidth;
+  const y = (region?.y ?? 0) * img.naturalHeight;
+  const width = (region?.width ?? 1) * img.naturalWidth;
+  const height = (region?.height ?? 1) * img.naturalHeight;
+  ctx.drawImage(img, x, y, width, height, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
   const { data } = ctx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
-  return describePixels(data, SAMPLE_SIZE, SAMPLE_SIZE, img.naturalWidth / img.naturalHeight);
+  return describePixels(data, SAMPLE_SIZE, SAMPLE_SIZE, width / height);
+}
+
+export async function describePhotoRegion(photo: ProcessedPhoto, region: PhotoRegion): Promise<ProcessedPhoto> {
+  return { ...photo, descriptor: describeImage(await loadImage(photo.previewUrl), region) };
 }
 
 /**

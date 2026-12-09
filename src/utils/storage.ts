@@ -19,10 +19,13 @@ let dbPromise: Promise<IDBDatabase> | null = null;
 function openDb(): Promise<IDBDatabase> {
   if (!dbPromise) {
     dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, 1);
-      req.onupgradeneeded = () => {
-        req.result.createObjectStore(STATE_STORE);
-        req.result.createObjectStore(PHOTO_STORE);
+      // 升級連線版本，讓仍開著的舊版分頁停止寫入新格式。
+      const req = indexedDB.open(DB_NAME, 2);
+      req.onupgradeneeded = (event) => {
+        if (event.oldVersion === 0) {
+          req.result.createObjectStore(STATE_STORE);
+          req.result.createObjectStore(PHOTO_STORE);
+        }
       };
       req.onsuccess = () => {
         const db = req.result;
@@ -51,17 +54,6 @@ async function read<T>(store: string, key: IDBValidKey): Promise<T | undefined> 
     const req = db.transaction(store, 'readonly').objectStore(store).get(key);
     req.onsuccess = () => resolve(req.result as T | undefined);
     req.onerror = () => reject(req.error);
-  });
-}
-
-async function write(store: string, key: IDBValidKey, value: unknown): Promise<void> {
-  const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(store, 'readwrite');
-    tx.objectStore(store).put(value, key);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error || new Error('寫入被中止'));
   });
 }
 
@@ -97,17 +89,6 @@ function readLegacySnapshot(): Promise<unknown> {
 
 /* ---------- 照片 ---------- */
 
-/** 寫入後讀回核對大小，確定真的存進去才回傳編號。 */
-export async function savePhoto(blob: Blob): Promise<string> {
-  const key = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  await write(PHOTO_STORE, key, blob);
-  const stored = await read<Blob>(PHOTO_STORE, key);
-  if (!stored || stored.size !== blob.size) throw new Error('照片寫入後核對不符');
-  const url = `idb:${key}`;
-  registerPhotoUrl(url, URL.createObjectURL(stored));
-  return url;
-}
-
 /** 對資料中每一個照片網址套用轉換（單品、靈感、實穿共用一條路徑，避免漏掉其中一種）。 */
 async function mapPhotoUrls(
   data: AppData,
@@ -131,25 +112,22 @@ async function mapPhotoUrls(
     for (const log of ws.wearLogs) {
       wearLogs.push(log.photoUrl ? { ...log, photoUrl: await fn(log.photoUrl) } : log);
     }
-    workspaces[id] = { ...ws, items, inspirations, wearLogs };
+    let intakeDraft = ws.intakeDraft;
+    if (intakeDraft) {
+      const entries = [];
+      for (const entry of intakeDraft.entries) {
+        const photos = [];
+        for (const photo of entry.photos) photos.push({ ...photo, url: await fn(photo.url) });
+        entries.push({ ...entry, photos });
+      }
+      intakeDraft = { ...intakeDraft, entries };
+    }
+    workspaces[id] = { ...ws, items, inspirations, wearLogs, intakeDraft };
   }
   return { ...data, workspaces };
 }
 
-/** 把內嵌的 data: 照片（舊版快照、備份檔）搬進照片庫。 */
-export function storeInlinePhotos(data: AppData): Promise<AppData> {
-  const done = new Map<string, string>();
-  return mapPhotoUrls(data, async (url) => {
-    if (!url?.startsWith('data:')) return url;
-    const cached = done.get(url);
-    if (cached) return cached;
-    const saved = await savePhoto(await (await fetch(url)).blob());
-    done.set(url, saved);
-    return saved;
-  });
-}
-
-async function registerStoredPhotos(data: AppData): Promise<void> {
+export async function registerStoredPhotos(data: AppData): Promise<void> {
   await mapPhotoUrls(data, async (url) => {
     if (url?.startsWith('idb:') && !resolvedPhotoUrl(url)) {
       const blob = await read<Blob>(PHOTO_STORE, url.slice(4));
@@ -174,13 +152,79 @@ export async function loadAppData(): Promise<AppData | null> {
   if (!legacy) return null;
   const migrated = normalizeSnapshot(legacy);
   if (!migrated) throw new Error('舊版資料格式無法辨識');
-  const stored = await storeInlinePhotos(migrated);
-  await saveAppData(stored);
-  return stored;
+  return restoreSnapshot(migrated, true);
 }
 
-export async function saveAppData(data: AppData): Promise<void> {
-  await write(STATE_STORE, STATE_KEY, data);
+export type PendingPhoto = { url: string; blob: Blob };
+
+export function pendingPhoto(blob: Blob): PendingPhoto {
+  const key = crypto.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2);
+  return { url: 'idb:' + key, blob };
+}
+
+/** 交易內以最新快照為基礎更新；照片和資料一起成功或回滾。 */
+export async function commitAppData(
+  apply: (current: AppData | null) => AppData,
+  photos: PendingPhoto[] = []
+): Promise<AppData> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(photos.length ? [STATE_STORE, PHOTO_STORE] : STATE_STORE, 'readwrite');
+    const state = tx.objectStore(STATE_STORE);
+    const request = state.get(STATE_KEY);
+    let failure: unknown;
+    let next: AppData;
+    let wrote = false;
+    request.onsuccess = () => {
+      try {
+        const raw = request.result;
+        const current = raw === undefined ? null : normalizeSnapshot(raw);
+        if (raw !== undefined && !current) throw new Error('本機資料格式無法辨識');
+        next = apply(current);
+        if (next === current) return;
+        for (const { url, blob } of photos) tx.objectStore(PHOTO_STORE).add(blob, url.slice(4));
+        next = { ...next, savedAt: new Date().toISOString() };
+        state.put(next, STATE_KEY);
+        wrote = true;
+      } catch (error) {
+        failure = error;
+        tx.abort();
+      }
+    };
+    tx.oncomplete = () => {
+      if (wrote) {
+        for (const { url, blob } of photos) registerPhotoUrl(url, URL.createObjectURL(blob));
+      }
+      resolve(next);
+    };
+    tx.onabort = () => reject(failure ?? tx.error ?? new Error('寫入被中止'));
+  });
+}
+
+/** 解析完所有照片才替換快照，舊版首次遷移也不覆蓋另一個分頁剛寫入的資料。 */
+export async function restoreSnapshot(data: AppData, onlyIfEmpty = false): Promise<AppData> {
+  const photos = new Map<string, PendingPhoto>();
+  const restored = await mapPhotoUrls(data, async (url) => {
+    if (url?.startsWith('idb:')) {
+      if (!await read<Blob>(PHOTO_STORE, url.slice(4))) throw new Error('備份中的照片讀不到');
+      return url;
+    }
+    if (!url?.startsWith('data:')) return url;
+    let photo = photos.get(url);
+    if (!photo) {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error('備份中的照片讀不到');
+      photo = pendingPhoto(await response.blob());
+      photos.set(url, photo);
+    }
+    return photo.url;
+  });
+  const result = await commitAppData(
+    (current) => onlyIfEmpty && current ? current : restored,
+    [...photos.values()]
+  );
+  await registerStoredPhotos(result);
+  return result;
 }
 
 /** 請瀏覽器不要在空間不足時自動清掉；不支援或被拒絕都不影響使用。 */
@@ -219,6 +263,5 @@ export async function buildBackup(data: AppData): Promise<Blob> {
 }
 
 export async function readBackup(file: File): Promise<AppData | null> {
-  const data = normalizeSnapshot(JSON.parse(await file.text()));
-  return data ? storeInlinePhotos(data) : null;
+  return normalizeSnapshot(JSON.parse(await file.text()));
 }

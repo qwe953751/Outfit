@@ -6,6 +6,7 @@ import type {
   PreferenceRule,
   SelectedConstraint,
   WardrobeItem,
+  WearLog,
   WeatherData,
 } from '../types';
 import { COLOR_TABLE, harmony, hexToRgb, labDistance, rgbToLab, toneOf, type Tone } from './color.ts';
@@ -23,6 +24,7 @@ export interface StyleContext {
   weather: Pick<WeatherData, 'apparentTemp' | 'precipProb' | 'weatherCode'>;
   preferences: PreferenceRule[];
   inspiration?: InspirationItem | null;
+  wearLogs?: WearLog[];
   /** YYYY-MM-DD */
   today: string;
 }
@@ -191,6 +193,8 @@ interface Scene {
   disliked: Tone[];
   applied: string[];
   unreadable: string[];
+  comfortable: Map<string, string>;
+  preferWaterproof: boolean;
 }
 
 const WARMTH_CURVE: [number, number][] = [
@@ -247,16 +251,22 @@ export function readScene(ctx: StyleContext): Scene {
       /下雨|雨天|會雨/.test(p),
     targetWarmth: targetWarmth(ctx.weather.apparentTemp),
     muted: /低飽和|大地色|低調/.test(p),
-    liked: [],
-    disliked: [],
+    liked: p.split(/[，。；,;]+/).filter((clause) => !NEGATIVE.test(clause)).flatMap(colorsIn),
+    disliked: p.split(/[，。；,;]+/).filter((clause) => NEGATIVE.test(clause)).flatMap(colorsIn),
     applied: [],
     unreadable: [],
+    comfortable: new Map(),
+    preferWaterproof: false,
   };
+  for (const log of (ctx.wearLogs ?? []).slice(0, 20)) {
+    if (log.occasion !== ctx.occasion || log.comfort !== '非常舒適') continue;
+    for (const id of log.itemIds) if (!scene.comfortable.has(id)) scene.comfortable.set(id, log.wearId);
+  }
 
   const where = `${ctx.occasion} ${p} ${scene.walk ? '久走 散步' : ''} ${scene.rain ? '雨天 下雨' : ''}`;
   for (const pref of ctx.preferences) {
     if (!pref.enabled) continue;
-    const everywhere = !pref.occasion.trim() || /所有|日常|全部|任何/.test(pref.occasion);
+    const everywhere = !pref.occasion.trim() || /^(所有|全部|任何)(場合)?$/.test(pref.occasion.trim());
     const scopes = pref.occasion.split(/[／/、,，\s]+/).filter((s) => s.length >= 2);
     if (!everywhere && !scopes.some((s) => where.includes(s) || s.includes(ctx.occasion))) continue;
 
@@ -275,7 +285,10 @@ export function readScene(ctx: StyleContext): Scene {
         scene.muted = true;
         understood = true;
       }
-      if (/防潑水|防水|下雨|雨天/.test(rule)) understood = true;
+      if (/防潑水|防水/.test(rule)) {
+        scene.preferWaterproof = true;
+        understood = true;
+      }
       if (colors.length > 0) {
         scene.liked.push(...colors);
         understood = true;
@@ -313,14 +326,15 @@ function pieceScore(p: Piece, scene: Scene, today: string): number {
   if (near(p.tone, scene.disliked)) s -= 0.7;
   if (p.category === '鞋') {
     if (scene.walk) s += (p.walk - 0.6) * 0.9;
-    if (scene.rain) s += p.rainproof ? 0.35 : p.rainWeak ? -0.4 : 0;
+    if (scene.rain || scene.preferWaterproof) s += p.rainproof ? 0.35 : p.rainWeak ? -0.4 : 0;
   }
-  if (p.category === '外套' && scene.rain) s += p.rainproof ? 0.3 : p.rainWeak ? -0.25 : 0;
+  if (p.category === '外套' && (scene.rain || scene.preferWaterproof)) s += p.rainproof ? 0.3 : p.rainWeak ? -0.25 : 0;
   if (p.lastWorn) {
     const days = daysBetween(p.lastWorn, today);
     if (days >= 0 && days < 3 && p.category !== '鞋' && p.category !== '包') s -= 0.12;
   }
   if (p.suggestion) s -= 0.1;
+  if (p.itemId && scene.comfortable.has(p.itemId)) s += 0.12;
   return s;
 }
 
@@ -607,6 +621,12 @@ export function explain(slots: Look['slots'], scene: Scene, ctx: StyleContext): 
   }
   const outer = at('外套');
   if (scene.rain && outer && !outer.rainproof) parts.push('外套不防水，記得帶傘');
+
+  const logs = [...new Set(pieces.flatMap((p) => {
+    const wearId = p.itemId ? scene.comfortable.get(p.itemId) : undefined;
+    return wearId ? [wearId] : [];
+  }))];
+  if (logs.length) parts.push('參考同場合的舒適實穿 ' + logs.join('、'));
 
   return `${parts.join('；')}。`;
 }

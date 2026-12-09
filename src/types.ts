@@ -32,6 +32,44 @@ export interface PhotoRecord {
   role: '主圖' | '細節' | '背面' | '實穿' | '參考主圖';
 }
 
+export type PhotoSource = Pick<PhotoRecord, 'url' | 'originalFilename' | 'mimeType'>;
+
+export interface IntakeFields {
+  name: string;
+  category: CategoryType | null;
+  color: string | null;
+  fit: string;
+  brand: string;
+  size: string;
+  material: string;
+  location: string;
+  tagText: string;
+  wearStatus?: WearStatus;
+  existingItemId?: string;
+}
+
+export interface IntakeDraft {
+  id: string;
+  mode: 'single' | 'batch';
+  entries: { fields: IntakeFields; photos: PhotoSource[] }[];
+  link?: IntakeLink;
+}
+
+export interface IntakeLink {
+  source: 'outfit' | 'proposal';
+  id: string;
+  index: number;
+  slot: OutfitSlot;
+  version?: number;
+  runAt?: string;
+}
+
+export interface OutfitFeedback {
+  sentiment: 'like' | 'dislike';
+  reasons: string[];
+  note?: string;
+}
+
 export interface WardrobeItem {
   itemId: string;
   name: string;
@@ -50,6 +88,7 @@ export interface WardrobeItem {
   tags: string[];
   wearCount: number;
   lastWorn?: string;
+  feedback?: OutfitFeedback;
 }
 
 export interface SelectedConstraint {
@@ -64,6 +103,7 @@ export interface InspirationItem {
   sourceUrl: string;
   tags: string[];
   notes: string;
+  occasion?: string;
   mainPhotoId: string;
   photos: PhotoRecord[];
   createdAt: string;
@@ -87,6 +127,7 @@ export interface ProposalVersion {
   slots: OutfitSlot[];
   timestamp: string;
   changeNote?: string;
+  feedback?: OutfitFeedback;
 }
 
 export interface OutfitProposal {
@@ -98,11 +139,6 @@ export interface OutfitProposal {
   appliedPreferences: string[];
   currentVersion: number;
   versions: ProposalVersion[];
-  feedback?: {
-    sentiment: 'like' | 'dislike';
-    reasons: string[];
-    note?: string;
-  };
 }
 
 export interface ChatMessage {
@@ -132,11 +168,13 @@ export interface SavedOutfit {
   slots: OutfitSlot[];
   notes: string;
   wearCount: number;
+  feedback?: OutfitFeedback;
 }
 
 export interface WearLog {
   wearId: string;
   outfitId?: string;
+  outfitTitle?: string;
   date: string;
   occasion: string;
   comfort: '非常舒適' | '舒適' | '普通' | '偏累';
@@ -145,6 +183,7 @@ export interface WearLog {
   itemIds: string[];
   /** 當次單品名稱快照：之後改名、封存或刪除單品，舊紀錄仍看得懂。 */
   itemNames?: Record<string, string>;
+  unlistedItems?: string[];
   inspirationId?: string;
 }
 
@@ -157,6 +196,8 @@ export interface UserProfile {
 /** 產生目前這批提案時用的條件；條件變了就知道提案過期。 */
 export interface RunInfo {
   occasion: string;
+  inspirationId?: string | null;
+  reopenedOutfitId?: string;
   prompt: string;
   conditionKey: string;
   createdAt: string;
@@ -178,6 +219,8 @@ export interface Workspace {
   selectedProposalId?: string;
   attachedInspirationId?: string;
   run?: RunInfo;
+  manualTemperature?: number;
+  intakeDraft?: IntakeDraft;
 }
 
 export interface SavedCity {
@@ -188,7 +231,7 @@ export interface SavedCity {
 }
 
 export interface AppData {
-  schemaVersion: 2;
+  schemaVersion: 3;
   savedAt: string;
   currentUserId: string;
   profiles: UserProfile[];

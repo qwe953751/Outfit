@@ -24,6 +24,7 @@ import {
 import {
   ChatMessage,
   InspirationItem,
+  OutfitFeedback,
   OutfitProposal,
   OutfitSlot,
   PreferenceRule,
@@ -36,7 +37,7 @@ import {
 import { DeviceTier } from './AppShell';
 import { WeatherWidget } from './WeatherWidget';
 import { CityPreset } from '../utils/weather';
-import { assetUrl } from '../utils/assets';
+import { assetUrl, mainPhoto } from '../utils/assets';
 import { OCCASION_NAMES } from '../engine/stylist';
 
 interface WorkbenchViewProps {
@@ -53,6 +54,8 @@ interface WorkbenchViewProps {
   /** 條件已變、但提案調整過，等使用者決定要不要重配 */
   stale: boolean;
   occasion: string;
+  manualTemperature?: number;
+  onChangeTemperature: (value?: number) => void;
   onChangeOccasion: (occasion: string) => void;
   onRegenerate: () => void;
   selectedProposalId?: string;
@@ -73,9 +76,9 @@ interface WorkbenchViewProps {
   onSendPrompt: (prompt: string) => void;
   onOpenItem: (item: WardrobeItem) => void;
   onOpenUnownedModal: (proposalId: string, slotIndex: number, slot: OutfitSlot) => void;
-  onSaveProposal: (proposal: OutfitProposal) => void;
-  onRateProposal: (proposalId: string, sentiment: 'like' | 'dislike', reasons: string[]) => void;
-  onOpenPrefConfirm: (suggestedRule: string, suggestedOccasion: string) => void;
+  onSaveProposal: (proposal: OutfitProposal) => Promise<boolean>;
+  onRateProposal: (proposalId: string, version: number, feedback: OutfitFeedback) => void;
+  onOpenPrefConfirm: (suggestedRule: string, suggestedOccasion: string, source?: string) => void;
   onGoWardrobe: () => void;
   onGoInspirations: () => void;
 }
@@ -98,6 +101,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   run,
   stale,
   occasion,
+  manualTemperature,
+  onChangeTemperature,
   onChangeOccasion,
   onRegenerate,
   selectedProposalId,
@@ -131,6 +136,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [groupFilter, setGroupFilter] = useState<'all' | 'ai_best' | 'my_wardrobe'>('all');
   const [splitColumns, setSplitColumns] = useState(true);
   const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
+  const [savingId, setSavingId] = useState<string | null>(null);
   const [expandedFeedbackId, setExpandedFeedbackId] = useState<string | null>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
 
@@ -175,10 +181,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     ...(selectedProposal && bag ? [`加上${bag.name}`] : []),
   ];
 
-  const handleSaveClick = (p: OutfitProposal) => {
-    onSaveProposal(p);
-    setSavedNoticeId(p.proposalId);
-    setTimeout(() => setSavedNoticeId((cur) => (cur === p.proposalId ? null : cur)), 2400);
+  const handleSaveClick = async (p: OutfitProposal) => {
+    if (savingId) return;
+    setSavingId(p.proposalId);
+    try {
+      if (await onSaveProposal(p)) {
+        setSavedNoticeId(p.proposalId);
+        setTimeout(() => setSavedNoticeId((cur) => (cur === p.proposalId ? null : cur)), 2400);
+      }
+    } finally {
+      setSavingId(null);
+    }
   };
 
   const renderProposalCard = (proposal: OutfitProposal) => {
@@ -189,6 +202,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     const isAi = proposal.group === 'ai_best';
     const hasPendingUnowned = activeVer.slots.some((s) => s.status === 'unowned_pending');
     const isJustSaved = savedNoticeId === proposal.proposalId;
+    const feedback = activeVer.feedback;
+    const feedbackId = proposal.proposalId + ':' + activeVer.version;
+    const rate = (value: OutfitFeedback) => onRateProposal(proposal.proposalId, activeVer.version, value);
 
     return (
       <div
@@ -292,9 +308,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 }`}
               >
                 <div className="relative aspect-[3/4] w-full overflow-hidden ui-plinth">
-                  {item?.photos[0]?.url ? (
+                  {mainPhoto(item) ? (
                     <img
-                      src={assetUrl(item.photos[0].url)}
+                      src={assetUrl(mainPhoto(item)?.url)}
                       alt={slot.label}
                       className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                     />
@@ -353,7 +369,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             onClick={(e) => e.stopPropagation()}
           >
             <span className="font-medium text-[var(--warn)]">
-              含衣櫃外建議單品：點虛線單品可換成衣櫃裡的、標記已擁有，或略過。
+              有單品待確認，可選衣櫃替代品、標記已擁有或先存草稿。
             </span>
             <button
               onClick={() => {
@@ -398,31 +414,31 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
             <button
               onClick={() => {
-                onRateProposal(proposal.proposalId, 'like', []);
-                setExpandedFeedbackId(
-                  expandedFeedbackId === proposal.proposalId ? null : proposal.proposalId
-                );
+                rate({ ...feedback, sentiment: 'like', reasons: feedback?.reasons ?? [] });
+                setExpandedFeedbackId(feedbackId);
               }}
               className={`ui-pill flex items-center gap-1 px-2 py-1 text-[11px] transition ${
-                proposal.feedback?.sentiment === 'like'
+                feedback?.sentiment === 'like'
                   ? 'ui-ok-soft font-semibold'
                   : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]'
               }`}
               title="喜歡這版"
+              aria-pressed={feedback?.sentiment === 'like'}
             >
               <ThumbsUp className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={() => {
-                onRateProposal(proposal.proposalId, 'dislike', []);
-                setExpandedFeedbackId(proposal.proposalId);
+                rate({ ...feedback, sentiment: 'dislike', reasons: feedback?.reasons ?? [] });
+                setExpandedFeedbackId(feedbackId);
               }}
               className={`ui-pill flex items-center gap-1 px-2 py-1 text-[11px] transition ${
-                proposal.feedback?.sentiment === 'dislike'
+                feedback?.sentiment === 'dislike'
                   ? 'ui-warn-soft font-semibold'
                   : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]'
               }`}
               title="不適合"
+              aria-pressed={feedback?.sentiment === 'dislike'}
             >
               <ThumbsDown className="h-3.5 w-3.5" />
             </button>
@@ -430,12 +446,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             <button
               onClick={() =>
                 onOpenPrefConfirm(
-                  `喜歡${activeVer.slots
+                  feedback?.note || `喜歡${activeVer.slots
                     .map((s) => (s.itemId ? itemMap.get(s.itemId)?.color : ''))
                     .filter((c, i, all) => c && all.indexOf(c) === i)
                     .slice(0, 3)
                     .join('、')}這組配色`,
-                  occasion
+                  run?.occasion ?? occasion,
+                  proposal.code + ' v' + activeVer.version
                 )
               }
               className="ui-pill px-2 py-1 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--accent)]"
@@ -445,7 +462,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           </div>
 
           <button
-            onClick={() => handleSaveClick(proposal)}
+            onClick={() => void handleSaveClick(proposal)}
+            disabled={Boolean(savingId)}
             className={`ui-pill flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold transition ${
               isJustSaved ? 'ui-ok-soft' : 'ui-accent-btn'
             }`}
@@ -453,19 +471,22 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             {isJustSaved ? (
               <>
                 <Check className="h-3.5 w-3.5" />
-                <span>已存入我的搭配</span>
+                <span>{hasPendingUnowned ? '已存為搭配草稿' : '已存入我的搭配'}</span>
               </>
             ) : (
               <>
                 <Bookmark className="h-3.5 w-3.5" />
-                <span>儲存這套</span>
+                <span>{savingId === proposal.proposalId ? '儲存中…' : hasPendingUnowned ? '存為搭配草稿' : '儲存這套'}</span>
               </>
             )}
           </button>
         </div>
 
         {/* Inline Feedback Reason Selector */}
-        {expandedFeedbackId === proposal.proposalId && (
+        {feedback && <p className="mt-2 text-[11px] text-[var(--text-muted)]">
+          {[feedback.sentiment === 'like' ? '喜歡這版' : '不適合', ...feedback.reasons, feedback.note].filter(Boolean).join(' · ')}
+        </p>}
+        {expandedFeedbackId === feedbackId && (
           <div
             className="mt-2.5 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-[11px]"
             onClick={(e) => e.stopPropagation()}
@@ -480,18 +501,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             </div>
             <div className="flex flex-wrap gap-1.5">
               {FEEDBACK_REASONS.map((r) => {
-                const chosen = proposal.feedback?.reasons.includes(r);
+                const chosen = feedback?.reasons.includes(r);
                 return (
                   <button
                     key={r}
                     onClick={() => {
-                      const prev = proposal.feedback?.reasons || [];
+                      const prev = feedback?.reasons || [];
                       const next = chosen ? prev.filter((x) => x !== r) : [...prev, r];
-                      onRateProposal(
-                        proposal.proposalId,
-                        proposal.feedback?.sentiment || 'like',
-                        next
-                      );
+                      rate({ ...feedback, sentiment: feedback?.sentiment ?? 'like', reasons: next });
                     }}
                     className={`ui-pill px-2 py-0.5 text-[11px] transition ${
                       chosen
@@ -504,6 +521,18 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 );
               })}
             </div>
+            <form key={feedbackId} className="mt-2 flex flex-wrap gap-2" onSubmit={(e) => {
+              e.preventDefault();
+              const contents = new FormData(e.currentTarget);
+              const note = String(contents.get('feedback') ?? '').trim();
+              rate({ sentiment: feedback?.sentiment ?? 'like', reasons: feedback?.reasons ?? [], note });
+              setExpandedFeedbackId(null);
+            }}>
+              <input name="feedback" aria-label="本版評價備註" maxLength={300} defaultValue={feedback?.note}
+                className="ui-pill min-w-0 flex-1 border border-[var(--border-subtle)] px-2 py-1"
+                placeholder="本版評價備註" />
+              <button type="submit" className="ui-accent-btn px-2 py-1 text-[11px]">儲存備註</button>
+            </form>
           </div>
         )}
       </div>
@@ -567,6 +596,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 </button>
               );
             })}
+              {!OCCASION_NAMES.includes(occasion) && (
+                <span className="ui-accent-soft px-2.5 py-1 text-xs">{occasion}</span>
+              )}
           </div>
 
           {/* Live Geolocation / City Weather */}
@@ -578,7 +610,18 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               onRequestGeolocation={onRequestGeolocation}
               onSelectCity={onSelectCity}
             />
-
+            <form key={manualTemperature ?? 'auto'} className="flex flex-wrap items-center gap-1" onSubmit={(e) => {
+              e.preventDefault();
+              const value = new FormData(e.currentTarget).get('temperature');
+              onChangeTemperature(value === '' ? undefined : Number(value));
+            }}>
+              <input type="number" name="temperature" aria-label="手動搭配溫度" placeholder="°C"
+                defaultValue={manualTemperature} min={-90} max={65} step={1}
+                className="ui-pill w-16 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs" />
+              <button className="ui-pill border border-[var(--border-subtle)] px-2 py-1 text-[11px]">套用氣溫</button>
+              {manualTemperature !== undefined && <button type="button" onClick={() => onChangeTemperature()}
+                className="text-[11px] text-[var(--accent)] underline">恢復天氣氣溫</button>}
+            </form>
           </div>
         </div>
 
@@ -593,7 +636,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 className="ui-pill flex items-center gap-1.5 border border-[var(--accent)]/30 bg-[var(--accent-soft)]/50 py-0.5 pl-1 pr-2 text-xs"
               >
                 <img
-                  src={assetUrl(item.photos[0]?.url)}
+                  src={assetUrl(mainPhoto(item)?.url)}
                   alt={item.name}
                   className="h-5 w-5 rounded-xs object-cover ui-plinth"
                 />
@@ -633,7 +676,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           {attachedInspiration ? (
             <div className="ui-pill flex items-center gap-1.5 border border-[var(--ok)]/35 bg-[var(--ok-soft)] py-0.5 pl-1 pr-2 text-xs">
               <img
-                src={assetUrl(attachedInspiration.photos[0]?.url)}
+                src={assetUrl(mainPhoto(attachedInspiration)?.url)}
                 alt={attachedInspiration.title}
                 className="h-5 w-5 rounded-xs object-cover"
               />
@@ -841,9 +884,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
           </div>
 
-          {stale && (
+          {(stale || run?.reopenedOutfitId) && (
             <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-3 py-2 text-xs">
-              <span>場合、天氣或單品條件變了；下面還是你調整過的版本。</span>
+              <span>{run?.reopenedOutfitId ? '已重開儲存時的搭配，可續調或依目前條件重新產生。' : '場合、天氣或單品條件已變更，可保留目前版本或重新搭配。'}</span>
               <button
                 onClick={onRegenerate}
                 className="ui-accent-btn flex items-center gap-1.5 px-3 py-1 text-[11px] font-semibold"
@@ -862,7 +905,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           )}
 
           {/* Two Groups Side-by-Side (Expanded OOTD Area) */}
-          <div
+          {run?.reopenedOutfitId ? (
+            <div className="space-y-3">{proposals.map(renderProposalCard)}</div>
+          ) : <div
             className={`grid gap-4 ${
               groupFilter === 'all' && isDesktop && splitColumns
                 ? 'grid-cols-1 xl:grid-cols-2 items-start'
@@ -911,7 +956,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 <div className="space-y-3">{closetProposals.map(renderProposalCard)}</div>
               </div>
             )}
-          </div>
+          </div>}
         </section>
       </div>
     </div>

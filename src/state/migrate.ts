@@ -1,4 +1,4 @@
-import type { AppData, ChatMessage, UserProfile, WearLog, Workspace } from '../types';
+import type { AppData, ChatMessage, OutfitFeedback, OutfitProposal, UserProfile, WearLog, Workspace } from '../types';
 import { DEFAULT_PROFILE, emptyWorkspace } from './workspace.ts';
 
 /** 舊版示範用的聊天與測試衣櫃，不是使用者寫的，遷移時不帶過來。 */
@@ -31,7 +31,7 @@ function cleanMessages(raw: unknown): ChatMessage[] {
 }
 
 /**
- * schemaVersion 1（frankItems／amberItems 兩組固定欄位）→ 2（每位使用者一份 workspace）。
+ * schemaVersion 1（frankItems／amberItems 兩組固定欄位）→ 每位使用者一份 workspace。
  * 單品、靈感、搭配、實穿、偏好全部保留；寫死的提案與虛構潮流來源不帶過來，改由引擎重新產生。
  */
 function fromV1(raw: Loose): AppData {
@@ -77,7 +77,7 @@ function fromV1(raw: Loose): AppData {
   const kept = profiles.filter((p) => workspaces[p.profileId]);
   const current = String(raw.currentUserId || '');
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     savedAt: String(raw.savedAt || ''),
     currentUserId: workspaces[current] ? current : DEFAULT_PROFILE.profileId,
     profiles: kept,
@@ -85,7 +85,7 @@ function fromV1(raw: Loose): AppData {
   };
 }
 
-function fromV2(raw: Loose): AppData | null {
+function fromWorkspaces(raw: Loose): AppData | null {
   if (!isObject(raw.workspaces)) return null;
   const profiles = list<Loose>(raw.profiles)
     .filter((p) => isObject(p) && p.profileId)
@@ -106,7 +106,13 @@ function fromV2(raw: Loose): AppData | null {
       items: list(ws.items),
       inspirations: list(ws.inspirations),
       constraints: list(ws.constraints),
-      proposals: list(ws.proposals),
+      proposals: list<OutfitProposal & { feedback?: OutfitFeedback }>(ws.proposals)
+        .map(({ feedback, ...proposal }) => feedback ? {
+          ...proposal,
+          versions: proposal.versions.map((v) =>
+            v.version === proposal.currentVersion ? { ...v, feedback: v.feedback ?? feedback } : v
+          ),
+        } : proposal),
       messages: list(ws.messages),
       preferences: list(ws.preferences),
       savedOutfits: list(ws.savedOutfits),
@@ -115,7 +121,7 @@ function fromV2(raw: Loose): AppData | null {
   }
   const current = String(raw.currentUserId || '');
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     savedAt: String(raw.savedAt || ''),
     currentUserId: workspaces[current] ? current : profiles[0].profileId,
     profiles,
@@ -127,7 +133,7 @@ function fromV2(raw: Loose): AppData | null {
 /** 讀取任何版本的快照或備份檔；格式不符回 null，呼叫端不可拿它覆蓋現有資料。 */
 export function normalizeSnapshot(raw: unknown): AppData | null {
   if (!isObject(raw)) return null;
-  if (raw.schemaVersion === 2) return fromV2(raw);
+  if (raw.schemaVersion === 2 || raw.schemaVersion === 3) return fromWorkspaces(raw);
   if (raw.schemaVersion === 1 && Array.isArray(raw.frankItems)) return fromV1(raw);
   return null;
 }

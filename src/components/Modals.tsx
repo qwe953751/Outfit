@@ -15,13 +15,14 @@ import {
 } from 'lucide-react';
 import type {
   CategoryType,
+  OutfitFeedback,
   OutfitSlot,
   UserProfile,
   WardrobeItem,
   WearStatus,
   Workspace,
 } from '../types';
-import { assetUrl, processPhoto, type ProcessedPhoto } from '../utils/assets';
+import { assetUrl, mainPhoto, processPhoto, type ProcessedPhoto } from '../utils/assets';
 import { hexFromColorName } from '../engine/color';
 import { SLOT_CATEGORY } from '../engine/followup';
 
@@ -35,20 +36,23 @@ const FIELD =
 export const ItemDetailModal: React.FC<{
   item: WardrobeItem | null;
   onClose: () => void;
-  onPatch: (itemId: string, patch: Partial<WardrobeItem>) => void;
+  onPatch: (itemId: string, patch: Partial<WardrobeItem>) => Promise<void>;
   onAddPhotos: (itemId: string, photos: ProcessedPhoto[]) => Promise<void>;
   onDelete: (item: WardrobeItem) => void;
   onSelectMustWear: (itemId: string) => void;
-}> = ({ item, onClose, onPatch, onAddPhotos, onDelete, onSelectMustWear }) => {
-  const [photoIdx, setPhotoIdx] = useState(0);
+  onOpenPrefConfirm: (rule: string, occasion: string, source: string) => void;
+}> = ({ item, onClose, onPatch, onAddPhotos, onDelete, onSelectMustWear, onOpenPrefConfirm }) => {
+  const [photoId, setPhotoId] = useState<string>();
   const [draft, setDraft] = useState<(Partial<WardrobeItem> & { tagText: string }) | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const photoInput = useRef<HTMLInputElement>(null);
   if (!item) return null;
-  const activePhoto = item.photos[photoIdx] || item.photos[0];
+  const activePhoto = item.photos.find((p) => p.photoId === photoId) ?? mainPhoto(item);
 
   const addPhotos = async (files: FileList | null) => {
-    if (!files?.length) return;
+    if (!files?.length || busy) return;
+    setBusy(true);
     setError(null);
     try {
       const photos: ProcessedPhoto[] = [];
@@ -56,20 +60,35 @@ export const ItemDetailModal: React.FC<{
       await onAddPhotos(item.itemId, photos);
     } catch (e) {
       setError(e instanceof Error ? e.message : '照片沒有存進去');
+    } finally {
+      setBusy(false);
     }
   };
 
-  const saveDraft = () => {
+  const commitPatch = async (patch: Partial<WardrobeItem>) => {
+    setError(null);
+    setBusy(true);
+    try {
+      await onPatch(item.itemId, patch);
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '儲存失敗，請再試一次');
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveDraft = async () => {
     if (!draft?.name?.trim()) return;
     const { tagText, ...fields } = draft;
     const colorChanged = fields.color !== item.color;
-    onPatch(item.itemId, {
+    if (await commitPatch({
       ...fields,
       name: draft.name.trim(),
       colorHex: (colorChanged && hexFromColorName(fields.color || '')) || item.colorHex,
       tags: tagText.split(/[,，、\s]+/).filter(Boolean),
-    });
-    setDraft(null);
+    })) setDraft(null);
   };
 
   const textFields: { key: 'color' | 'fit' | 'size' | 'material' | 'brand' | 'location'; label: string }[] = [
@@ -121,12 +140,13 @@ export const ItemDetailModal: React.FC<{
             </div>
 
             <div className="flex flex-wrap gap-2">
-              {item.photos.map((ph, i) => (
+              {item.photos.map((ph) => (
                 <button
                   key={ph.photoId}
-                  onClick={() => setPhotoIdx(i)}
+                  onClick={() => setPhotoId(ph.photoId)}
+                  aria-pressed={ph === activePhoto}
                   className={`h-14 w-11 overflow-hidden rounded border ui-plinth ${
-                    i === photoIdx ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]' : 'border-[var(--border-subtle)] opacity-70'
+                    ph === activePhoto ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]' : 'border-[var(--border-subtle)] opacity-70'
                   }`}
                 >
                   <img src={assetUrl(ph.url)} alt={ph.role} className="h-full w-full object-cover" />
@@ -146,25 +166,17 @@ export const ItemDetailModal: React.FC<{
               />
               <button
                 onClick={() => photoInput.current?.click()}
+                disabled={busy}
                 aria-label="補照片"
                 className="flex h-14 w-11 items-center justify-center rounded border border-dashed border-[var(--border-strong)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
               >
                 <ImagePlus className="h-4 w-4" />
               </button>
             </div>
-            {photoIdx > 0 && activePhoto && (
+            {activePhoto && activePhoto.photoId !== item.mainPhotoId && (
               <button
-                onClick={() => {
-                  const rest = item.photos.filter((p) => p !== activePhoto);
-                  onPatch(item.itemId, {
-                    mainPhotoId: activePhoto.photoId,
-                    photos: [
-                      { ...activePhoto, role: '主圖' },
-                      ...rest.map((p) => (p.role === '主圖' ? { ...p, role: '細節' as const } : p)),
-                    ],
-                  });
-                  setPhotoIdx(0);
-                }}
+                disabled={busy}
+                onClick={() => void commitPatch({ mainPhotoId: activePhoto.photoId })}
                 className="text-[11px] font-medium text-[var(--accent)] hover:underline"
               >
                 把這張設為主圖
@@ -253,7 +265,8 @@ export const ItemDetailModal: React.FC<{
                     {(['可穿', '清洗中', '收納中', '已封存'] as WearStatus[]).map((st) => (
                       <button
                         key={st}
-                        onClick={() => onPatch(item.itemId, { wearStatus: st })}
+                        onClick={() => void commitPatch({ wearStatus: st })}
+                        disabled={busy}
                         className={`ui-pill px-3 py-1 text-xs font-medium transition ${
                           item.wearStatus === st
                             ? 'ui-accent-btn'
@@ -265,6 +278,25 @@ export const ItemDetailModal: React.FC<{
                     ))}
                   </div>
                 </div>
+                <details className="rounded-lg border border-[var(--border-subtle)] p-2.5">
+                  <summary className="cursor-pointer font-medium">單品評價{item.feedback ? ' · ' + (item.feedback.sentiment === 'like' ? '喜歡' : '不適合') : ''}</summary>
+                  <form className="mt-2 space-y-2" onSubmit={(e) => {
+                    e.preventDefault();
+                    const values = new FormData(e.currentTarget);
+                    const sentiment = values.get('sentiment') as OutfitFeedback['sentiment'];
+                    void commitPatch({ feedback: { sentiment, reasons: [], note: String(values.get('note') ?? '').trim() } });
+                  }}>
+                    <select name="sentiment" aria-label="單品評價" className={FIELD} defaultValue={item.feedback?.sentiment || 'like'}>
+                      <option value="like">喜歡</option><option value="dislike">不適合</option>
+                    </select>
+                    <input name="note" aria-label="單品評價備註" className={FIELD} defaultValue={item.feedback?.note} maxLength={300} placeholder="評價備註" />
+                    <div className="flex flex-wrap gap-2">
+                      <button disabled={busy} type="submit" className="ui-accent-btn px-3 py-1.5 text-xs">儲存單品評價</button>
+                      {item.feedback && <button type="button" className="text-[var(--accent)] underline"
+                        onClick={() => onOpenPrefConfirm(item.feedback?.note ?? '', '', item.itemId)}>記為個人偏好</button>}
+                    </div>
+                  </form>
+                </details>
               </div>
             )}
 
@@ -279,7 +311,7 @@ export const ItemDetailModal: React.FC<{
                   </button>
                   <button
                     onClick={saveDraft}
-                    disabled={!draft.name?.trim()}
+                    disabled={busy || !draft.name?.trim()}
                     className="ui-accent-btn px-4 py-2 text-xs font-semibold disabled:opacity-50"
                   >
                     儲存
@@ -340,17 +372,19 @@ const pickEditable = ({ name, category, color, fit, size, material, brand, locat
 export const UnownedItemModal: React.FC<{
   target: { proposalId: string; slotIndex: number; slot: OutfitSlot } | null;
   closetItems: WardrobeItem[];
+  excludedIds: string[];
   onClose: () => void;
   onSubstituteCloset: (proposalId: string, slotIndex: number, item: WardrobeItem) => void;
   onConfirmUnlisted: (proposalId: string, slotIndex: number, desc: string) => void;
   onSkip: (proposalId: string, slotIndex: number) => void;
-}> = ({ target, closetItems, onClose, onSubstituteCloset, onConfirmUnlisted, onSkip }) => {
+  onFormalIntake: () => void;
+}> = ({ target, closetItems, excludedIds, onClose, onSubstituteCloset, onConfirmUnlisted, onSkip, onFormalIntake }) => {
   const [desc, setDesc] = useState(target?.slot.label || '');
   if (!target) return null;
 
   const { slot } = target.slot;
   const similar = closetItems.filter(
-    (i) => i.wearStatus === '可穿' && i.category === SLOT_CATEGORY[slot]
+    (i) => i.wearStatus === '可穿' && i.category === SLOT_CATEGORY[slot] && !excludedIds.includes(i.itemId)
   );
   const optional = slot === '外套' || slot === '疊穿' || slot === '包袋' || slot === '配件';
 
@@ -393,7 +427,7 @@ export const UnownedItemModal: React.FC<{
                 className="flex items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 text-left transition hover:border-[var(--accent)]"
               >
                 <img
-                  src={assetUrl(it.photos[0]?.url)}
+                  src={assetUrl(mainPhoto(it)?.url)}
                   alt={it.name}
                   className="h-12 w-10 rounded object-cover ui-plinth"
                 />
@@ -429,6 +463,11 @@ export const UnownedItemModal: React.FC<{
           </div>
         </div>
 
+        {target.slot.status === 'owned_unlisted' && (
+          <button onClick={onFormalIntake} className="ui-pill border border-[var(--accent)] px-3 py-1.5 text-xs text-[var(--accent)]">
+            正式入庫並連回這套
+          </button>
+        )}
         {optional && (
           <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-3">
             <span className="text-xs text-[var(--text-secondary)]">沒有，這套不加也可以</span>
@@ -661,8 +700,9 @@ export const PreferenceConfirmModal: React.FC<{
         </p>
         <div className="space-y-3">
           <div>
-            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">偏好規則</label>
+            <label htmlFor="preference-rule" className="mb-1 block text-[11px] text-[var(--text-muted)]">偏好規則</label>
             <textarea
+              id="preference-rule"
               rows={2}
               value={rule}
               onChange={(e) => setRule(e.target.value)}
@@ -670,8 +710,9 @@ export const PreferenceConfirmModal: React.FC<{
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">適用場合（填「所有」表示每次都套用）</label>
+            <label htmlFor="preference-occasion" className="mb-1 block text-[11px] text-[var(--text-muted)]">適用場合（填「所有」表示每次都套用）</label>
             <input
+              id="preference-occasion"
               type="text"
               value={occasion}
               onChange={(e) => setOccasion(e.target.value)}

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   Calendar,
@@ -13,14 +13,16 @@ import {
 } from 'lucide-react';
 import {
   InspirationItem,
+  IntakeLink,
   PreferenceRule,
   SavedOutfit,
   WardrobeItem,
   WearLog,
 } from '../types';
 import { DeviceTier } from './AppShell';
-import { assetUrl, processPhoto, type ProcessedPhoto } from '../utils/assets';
-import { localDate } from '../state/workspace';
+import { assetUrl, mainPhoto, processPhoto, type ProcessedPhoto } from '../utils/assets';
+import { hasPendingSlots, localDate } from '../state/workspace';
+import { OutfitEditor } from './OutfitEditor';
 
 interface ArchiveDiaryViewProps {
   device: DeviceTier;
@@ -35,8 +37,13 @@ interface ArchiveDiaryViewProps {
     photo: ProcessedPhoto | null
   ) => Promise<void>;
   onReopenOutfit: (outfit: SavedOutfit) => void;
+  onSaveOutfit: (outfit: SavedOutfit) => Promise<void>;
+  onDuplicateOutfit: (id: string) => Promise<void>;
+  onLinkIntake: (link: IntakeLink) => void;
+  onOpenInspiration: (id: string) => void;
   onOpenItem: (item: WardrobeItem) => void;
-  onOpenPrefConfirm: (rule: string, occasion: string) => void;
+  onOpenPrefConfirm: (rule: string, occasion: string, source?: string) => void;
+  onEditPreference: (preference: PreferenceRule) => void;
 }
 
 export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
@@ -49,8 +56,13 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
   onTogglePreference,
   onAddWearLog,
   onReopenOutfit,
+  onSaveOutfit,
+  onDuplicateOutfit,
+  onLinkIntake,
+  onOpenInspiration,
   onOpenItem,
   onOpenPrefConfirm,
+  onEditPreference,
 }) => {
   const [subTab, setSubTab] = useState<'outfits' | 'diary' | 'preferences'>('outfits');
   const [showAddWear, setShowAddWear] = useState(false);
@@ -60,10 +72,19 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
   const [wearNotes, setWearNotes] = useState('');
   const [wearOutfitId, setWearOutfitId] = useState('');
   const [wearItemIds, setWearItemIds] = useState<string[]>([]);
+  const [unlistedWorn, setUnlistedWorn] = useState<string[]>([]);
+  const [editingId, setEditingId] = useState<string>();
+  const [focusOutfitId, setFocusOutfitId] = useState<string>();
+  const [duplicating, setDuplicating] = useState(false);
+  const [outfitError, setOutfitError] = useState('');
   const [photo, setPhoto] = useState<ProcessedPhoto | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const wearPhotoInputRef = useRef<HTMLInputElement>(null);
+  const outfitRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (subTab === 'outfits') outfitRef.current?.scrollIntoView({ block: 'center' });
+  }, [focusOutfitId, subTab]);
 
   const handlePhoto = async (input: HTMLInputElement) => {
     const file = input.files?.[0];
@@ -82,8 +103,11 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
     setWearOutfitId(outfitId);
     const outfit = savedOutfits.find((o) => o.outfitId === outfitId);
     if (outfit) {
-      setWearItemIds(outfit.slots.flatMap((s) => (s.itemId && itemMap.has(s.itemId) ? [s.itemId] : [])));
-      setWearOccasion((cur) => cur || outfit.occasion);
+      setWearItemIds([...new Set(outfit.slots.flatMap((s) => s.itemId && itemMap.has(s.itemId) ? [s.itemId] : []))]);
+      setUnlistedWorn(outfit.slots.filter((s) => s.status === 'owned_unlisted').map((s) => s.label));
+      setWearOccasion(outfit.occasion);
+    } else {
+      setUnlistedWorn([]);
     }
   };
 
@@ -96,22 +120,26 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
     return m;
   }, [items]);
 
+  const linkedOutfit = savedOutfits.find((o) => o.outfitId === wearOutfitId);
+  const unlistedSlots = linkedOutfit?.slots.filter((s) => s.status === 'owned_unlisted') ?? [];
+  const canRecord = wearItemIds.length + unlistedWorn.length > 0;
   const handleSubmitWear = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (wearItemIds.length === 0) return;
+    if (saving || !canRecord) return;
     setSaving(true);
     setError(null);
-    const linked = savedOutfits.find((o) => o.outfitId === wearOutfitId);
     try {
       await onAddWearLog(
         {
-          outfitId: linked?.outfitId,
+          outfitId: linkedOutfit?.outfitId,
+          outfitTitle: linkedOutfit?.title,
           date: wearDate,
           occasion: wearOccasion.trim() || '日常',
           comfort: wearComfort,
           notes: wearNotes.trim(),
           itemIds: wearItemIds,
-          inspirationId: linked?.inspirationId,
+          unlistedItems: unlistedWorn,
+          inspirationId: linkedOutfit?.inspirationId,
         },
         photo
       );
@@ -120,6 +148,9 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
       setWearNotes('');
       setWearOutfitId('');
       setWearItemIds([]);
+      setUnlistedWorn([]);
+      setWearDate(localDate());
+      setWearComfort('舒適');
       setPhoto(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : '沒有存進去，請再試一次');
@@ -189,12 +220,14 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
       )}
       {subTab === 'outfits' && (
         <div className={`grid gap-4 ${isDesktop ? 'grid-cols-2' : 'grid-cols-1'}`}>
+          {outfitError && <p role="alert" className="text-xs text-[var(--warn)]">{outfitError}</p>}
           {savedOutfits.map((outfit) => {
             const linkedIns = outfit.inspirationId
               ? inspirations.find((i) => i.inspirationId === outfit.inspirationId)
               : undefined;
             return (
-              <article key={outfit.outfitId} className="ui-surface p-4 sm:p-5 space-y-3.5">
+              <article key={outfit.outfitId} ref={focusOutfitId === outfit.outfitId ? outfitRef : undefined}
+                className="ui-surface p-4 sm:p-5 space-y-3.5">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2">
@@ -208,6 +241,7 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                     <h3 className="ui-display mt-1 text-xl font-semibold">
                       {outfit.title}
                     </h3>
+                    {hasPendingSlots(outfit.slots) && <span className="text-xs text-[var(--warn)]">草稿 · 有待補單品</span>}
                   </div>
                   <span className="ui-pill ui-mono bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)]">
                     已穿 {outfit.wearCount} 次
@@ -221,19 +255,25 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                     return (
                       <button
                         key={idx}
-                        onClick={() => item && onOpenItem(item)}
+                        onClick={() => {
+                          if (item) onOpenItem(item);
+                          else if (slot.status === 'owned_unlisted') {
+                            onLinkIntake({ source: 'outfit', id: outfit.outfitId, index: idx, slot });
+                          } else if (slot.status === 'unowned_pending') setEditingId(outfit.outfitId);
+                        }}
+                        disabled={!item && slot.status !== 'owned_unlisted' && slot.status !== 'unowned_pending'}
                         className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1 text-left transition hover:border-[var(--border-strong)]"
                       >
                         <div className="aspect-[3/4] w-full overflow-hidden rounded ui-plinth">
-                          {item?.photos[0]?.url ? (
+                          {mainPhoto(item) ? (
                             <img
-                              src={assetUrl(item.photos[0].url)}
+                              src={assetUrl(mainPhoto(item)?.url)}
                               alt={slot.label}
                               className="h-full w-full object-cover"
                             />
                           ) : (
                             <div className="flex h-full items-center justify-center p-1 text-center text-[9px] text-[var(--ok)]">
-                              {slot.itemId ? '單品已移除' : slot.status === 'unowned_pending' ? '待添購' : '未入庫'}
+                              {slot.itemId ? '單品已移除' : slot.status === 'unowned_pending' ? '選擇替代單品' : '正式入庫'}
                             </div>
                           )}
                         </div>
@@ -244,15 +284,27 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                 </div>
 
                 <p className="text-xs text-[var(--text-secondary)]">{outfit.notes}</p>
+                {outfit.feedback && <p className="text-xs text-[var(--text-secondary)]">
+                  {[outfit.feedback.sentiment === 'like' ? '喜歡' : '不適合', ...outfit.feedback.reasons, outfit.feedback.note].filter(Boolean).join(' · ')}
+                </p>}
 
                 {linkedIns && (
-                  <div className="flex items-center gap-2 rounded-lg bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[11px] text-[var(--text-muted)]">
+                  <button onClick={() => onOpenInspiration(linkedIns.inspirationId)}
+                    className="flex items-center gap-2 rounded-lg bg-[var(--bg-canvas)] px-2.5 py-1.5 text-left text-[11px] text-[var(--accent)]">
                     <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
                     <span>連結靈感：{linkedIns.inspirationId} · {linkedIns.title}</span>
-                  </div>
+                  </button>
                 )}
 
                 <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
+                  <button onClick={() => setEditingId(outfit.outfitId)} className="ui-pill border border-[var(--border-subtle)] px-3 py-1.5 text-xs">編輯搭配</button>
+                  <button disabled={duplicating} className="ui-pill border border-[var(--border-subtle)] px-3 py-1.5 text-xs"
+                    onClick={() => {
+                      setDuplicating(true);
+                      setOutfitError('');
+                      void onDuplicateOutfit(outfit.outfitId).catch((e) => setOutfitError(e instanceof Error ? e.message : '搭配複製失敗'))
+                        .finally(() => setDuplicating(false));
+                    }}>複製搭配</button>
                   <button
                     onClick={() => {
                       chooseOutfit(outfit.outfitId);
@@ -271,6 +323,8 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                     <span>重開到工作台續調</span>
                   </button>
                 </div>
+                {editingId === outfit.outfitId && <OutfitEditor key={outfit.outfitId} outfit={outfit} items={items}
+                  inspirations={inspirations} onSave={onSaveOutfit} onClose={() => setEditingId(undefined)} />}
               </article>
             );
           })}
@@ -296,9 +350,10 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
-                  <label className="mb-1 block text-[11px] text-[var(--text-muted)]">實穿日期</label>
+                  <label htmlFor="wear-date" className="mb-1 block text-[11px] text-[var(--text-muted)]">實穿日期</label>
                   <input
                     type="date"
+                    id="wear-date"
                     required
                     max={localDate()}
                     value={wearDate}
@@ -307,9 +362,10 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-[var(--text-muted)]">場合</label>
+                  <label htmlFor="wear-occasion" className="mb-1 block text-[11px] text-[var(--text-muted)]">場合</label>
                   <input
                     type="text"
+                    id="wear-occasion"
                     value={wearOccasion}
                     onChange={(e) => setWearOccasion(e.target.value)}
                     className="ui-pill w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs"
@@ -353,9 +409,7 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                   實際穿了哪些（必填，已選 {wearItemIds.length} 件）
                 </div>
                 <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
-                  {items
-                    .filter((i) => i.wearStatus !== '已封存' || wearItemIds.includes(i.itemId))
-                    .map((i) => {
+                  {items.map((i) => {
                       const on = wearItemIds.includes(i.itemId);
                       return (
                         <button
@@ -374,7 +428,7 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                           }`}
                         >
                           <img
-                            src={assetUrl(i.photos[0]?.url)}
+                            src={assetUrl(mainPhoto(i)?.url)}
                             alt=""
                             className="h-5 w-5 rounded object-cover ui-plinth"
                           />
@@ -383,6 +437,13 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                       );
                     })}
                 </div>
+                {unlistedSlots.length > 0 && <div className="mt-2 flex flex-wrap gap-2 text-xs">
+                  {unlistedSlots.map((slot, i) => <label key={i} className="flex items-center gap-1">
+                    <input type="checkbox" checked={unlistedWorn.includes(slot.label)} onChange={(e) =>
+                      setUnlistedWorn(e.target.checked ? [...unlistedWorn, slot.label] : unlistedWorn.filter((label) => label !== slot.label))} />
+                    {slot.label}（未入庫）
+                  </label>)}
+                </div>}
               </div>
 
               <div>
@@ -433,7 +494,7 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                   </button>
                   <button
                     type="submit"
-                    disabled={saving || wearItemIds.length === 0}
+                    disabled={saving || !canRecord}
                     className="ui-accent-btn flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold disabled:opacity-50"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -460,7 +521,7 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                         {log.itemIds.slice(0, 4).map((id) => (
                           <img
                             key={id}
-                            src={assetUrl(itemMap.get(id)?.photos[0]?.url) || undefined}
+                            src={assetUrl(mainPhoto(itemMap.get(id))?.url) || undefined}
                             alt=""
                             className="h-full w-full object-cover"
                           />
@@ -510,7 +571,7 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                                 className="ui-pill flex items-center gap-1 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-0.5 pl-1 pr-2 text-[10px] hover:border-[var(--accent)]"
                               >
                                 <img
-                                  src={assetUrl(it.photos[0]?.url)}
+                                  src={assetUrl(mainPhoto(it)?.url)}
                                   alt={it.name}
                                   className="h-4 w-4 rounded object-cover"
                                 />
@@ -520,16 +581,27 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                               </button>
                             );
                           })}
+                          {log.unlistedItems?.map((name, index) => <span key={index}
+                            className="ui-pill bg-[var(--bg-subtle)] px-2 py-0.5 text-[10px]">{name}（未入庫）</span>)}
                         </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-end border-t border-[var(--border-subtle)] pt-2.5 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-2.5 text-[11px]">
+                      {savedOutfits.some((o) => o.outfitId === log.outfitId) && (
+                        <button className="text-[var(--accent)] hover:underline" onClick={() => {
+                          setFocusOutfitId(log.outfitId);
+                          setSubTab('outfits');
+                        }}>查看搭配{log.outfitTitle ? ' · ' + log.outfitTitle : ''}</button>
+                      )}
+                      {inspirations.some((ins) => ins.inspirationId === log.inspirationId) &&
+                        <button className="text-[var(--accent)] hover:underline" onClick={() => onOpenInspiration(log.inspirationId!)}>查看靈感</button>}
                       <button
                         onClick={() =>
                           onOpenPrefConfirm(
                             log.notes.slice(0, 60),
-                            log.occasion
+                            log.occasion,
+                            log.wearId
                           )
                         }
                         className="font-medium text-[var(--accent)] hover:underline"
@@ -591,6 +663,8 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                   <div className="text-xs font-medium text-[var(--text-primary)]">{pref.rule}</div>
                 </div>
 
+                <button onClick={() => onEditPreference(pref)}
+                  className="ui-pill border border-[var(--border-subtle)] px-3 py-1.5 text-xs">編輯偏好</button>
                 <button
                   onClick={() => onTogglePreference(pref.preferenceId)}
                   className={`ui-pill flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold transition ${

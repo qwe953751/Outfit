@@ -19,7 +19,8 @@ import {
   WearStatus,
 } from '../types';
 import { DeviceTier } from './AppShell';
-import { assetUrl } from '../utils/assets';
+import { assetUrl, mainPhoto } from '../utils/assets';
+import { itemMatchesQuery } from '../state/workspace';
 
 interface WardrobeViewProps {
   device: DeviceTier;
@@ -56,6 +57,8 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
   const [selectedCategories, setSelectedCategories] = useState<CategoryType[]>([]);
   const [statusFilter, setStatusFilter] = useState<'全部' | WearStatus>('全部');
   const [query, setQuery] = useState('');
+  const [color, setColor] = useState('');
+  const [fit, setFit] = useState('');
   const [activeSelectionMode, setActiveSelectionMode] = useState<SelectionRole>('must');
 
   const isMobile = device === 'mobile';
@@ -75,14 +78,9 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
       if (statusFilter !== '全部' && item.wearStatus !== statusFilter) {
         return false;
       }
-      if (query.trim()) {
-        const q = query.trim().toLowerCase();
-        const hay = `${item.name} ${item.itemId} ${item.brand} ${item.color} ${item.tags.join(' ')}`.toLowerCase();
-        return hay.includes(q);
-      }
-      return true;
+      return (!color || item.color === color) && (!fit || item.fit === fit) && itemMatchesQuery(item, query);
     });
-  }, [items, selectedCategories, statusFilter, query]);
+  }, [items, selectedCategories, statusFilter, query, color, fit]);
 
   const constraintMap = useMemo(() => {
     const map = new Map<string, SelectionRole>();
@@ -191,6 +189,16 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
         </div>
 
         {/* Category Multi-Select Bar */}
+        <div className="flex flex-wrap gap-2">
+          {([{ key: 'color', label: '顏色', value: color, set: setColor }, { key: 'fit', label: '版型', value: fit, set: setFit }] as const)
+            .map(({ key, label, value, set }) => (
+              <select key={key} aria-label={label + '篩選'} value={value} onChange={(e) => set(e.target.value)}
+                className="ui-pill max-w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs">
+                <option value="">所有{label}</option>
+                {[...new Set(items.map((i) => i[key]).filter(Boolean))].sort().map((v) => <option key={v}>{v}</option>)}
+              </select>
+            ))}
+        </div>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="mr-1 text-[11px] font-medium text-[var(--text-muted)]">
@@ -274,7 +282,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
                   className="ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1 pl-1.5 pr-2 text-xs"
                 >
                   <img
-                    src={assetUrl(item.photos[0]?.url)}
+                    src={assetUrl(mainPhoto(item)?.url)}
                     alt={item.name}
                     className="h-5 w-5 rounded object-cover ui-plinth"
                   />
@@ -332,7 +340,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
               {/* Image Plinth */}
               <div className="relative aspect-[3/4] w-full overflow-hidden ui-plinth">
                 <img
-                  src={assetUrl(item.photos[0]?.url)}
+                  src={assetUrl(mainPhoto(item)?.url)}
                   alt={item.name}
                   loading="lazy"
                   className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.03]"

@@ -12,11 +12,13 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { CategoryType, WardrobeItem } from '../types';
+import type { CategoryType, IntakeDraft, IntakeFields, IntakeLink, WardrobeItem, WearStatus } from '../types';
 import { DeviceTier } from './AppShell';
-import { assetUrl, photoDescriptor, processPhoto, type ProcessedPhoto } from '../utils/assets';
+import { describePhotoRegion, mainPhoto, assetUrl, photoDescriptor, processPhoto, reopenPhoto, type PhotoRegion, type ProcessedPhoto } from '../utils/assets';
 import { descriptorDistance, MATCH_THRESHOLD, matchLabel } from '../engine/vision';
 import { hexFromColorName, nearestColor } from '../engine/color';
+import { SLOT_CATEGORY } from '../engine/followup';
+import { itemMatchesQuery } from '../state/workspace';
 
 export interface NewItemDraft {
   name: string;
@@ -29,6 +31,8 @@ export interface NewItemDraft {
   material: string;
   location: string;
   tags: string[];
+  wearStatus: WearStatus;
+  existingItemId?: string;
   photos: ProcessedPhoto[];
 }
 
@@ -36,8 +40,13 @@ interface IntakeAndMatchViewProps {
   device: DeviceTier;
   initialTab: 'upload' | 'match';
   items: WardrobeItem[];
-  onAddItems: (drafts: NewItemDraft[]) => Promise<void>;
-  onAddPhotos: (itemId: string, photos: ProcessedPhoto[]) => Promise<void>;
+  draft?: IntakeDraft;
+  startLink?: IntakeLink;
+  onAddItems: (drafts: NewItemDraft[], draftId?: string, link?: IntakeLink) => Promise<void>;
+  onAddPhotos: (itemId: string, photos: ProcessedPhoto[], draftId?: string, link?: IntakeLink) => Promise<void>;
+  onSaveDraft: (mode: IntakeDraft['mode'], entries: { fields: IntakeFields; photos: ProcessedPhoto[] }[], link?: IntakeLink) => Promise<string>;
+  onDiscardDraft: (id: string) => Promise<void>;
+  onFindManually: () => void;
   onSelectForToday: (itemId: string) => void;
   onOpenItem: (item: WardrobeItem) => void;
 }
@@ -46,20 +55,7 @@ const CATEGORIES: CategoryType[] = ['外套', '上衣', '褲裙', '洋裝', '鞋
 const FIELD =
   'ui-pill w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none';
 
-interface Form {
-  name: string;
-  category: CategoryType | null;
-  /** null＝沿用照片判斷的顏色 */
-  color: string | null;
-  fit: string;
-  brand: string;
-  size: string;
-  material: string;
-  location: string;
-  tagText: string;
-}
-
-const EMPTY_FORM: Form = {
+const EMPTY_FORM: IntakeFields = {
   name: '',
   category: null,
   color: null,
@@ -69,6 +65,7 @@ const EMPTY_FORM: Form = {
   material: '',
   location: '',
   tagText: '',
+  wearStatus: '可穿',
 };
 
 interface BatchGroup {
@@ -76,6 +73,7 @@ interface BatchGroup {
   photos: ProcessedPhoto[];
   name: string;
   category: CategoryType | null;
+  existingItemId?: string;
 }
 
 const errorText = (e: unknown) =>
@@ -98,7 +96,7 @@ async function readFiles(files: FileList | null) {
   return { photos, errors };
 }
 
-function toDraft(form: Form, photos: ProcessedPhoto[]): NewItemDraft {
+function toDraft(form: IntakeFields, photos: ProcessedPhoto[]): NewItemDraft {
   const photoHex = photos[0].descriptor.dominantHex;
   const color = (form.color ?? nearestColor(photoHex).name).trim();
   return {
@@ -112,6 +110,8 @@ function toDraft(form: Form, photos: ProcessedPhoto[]): NewItemDraft {
     material: form.material.trim(),
     location: form.location.trim(),
     tags: form.tagText.split(/[,，、\s]+/).filter(Boolean),
+    wearStatus: form.wearStatus ?? '可穿',
+    existingItemId: form.existingItemId,
     photos,
   };
 }
@@ -156,23 +156,111 @@ function useClosetMatches(photo: ProcessedPhoto | undefined, items: WardrobeItem
   return { busy: Boolean(photo) && !ready, matches: ready ? state.matches : [], unread: ready ? state.unread : 0 };
 }
 
+function BatchMatch({ photo, items, value, onChange, disabled }: {
+  photo: ProcessedPhoto; items: WardrobeItem[]; value?: string;
+  onChange: (itemId?: string) => void; disabled: boolean;
+}) {
+  const { matches, busy } = useClosetMatches(photo, items);
+  const selected = items.find((item) => item.itemId === value);
+  const options = matches.map((entry) => entry.item);
+  if (selected && !options.some((item) => item.itemId === selected.itemId)) options.unshift(selected);
+  if (!busy && !options.length && !value) return null;
+  return (
+    <label className="grid gap-1 text-[11px] text-[var(--text-secondary)]">
+      {busy ? '比對同件中…' : '是否要補照到既有單品？'}
+      <select value={value ?? ''} disabled={disabled || busy} className={FIELD}
+        onChange={(e) => onChange(e.target.value || undefined)}>
+        <option value="">新建單品</option>
+        {value && !selected && <option value={value}>原單品已移除</option>}
+        {options.map((item) => <option key={item.itemId} value={item.itemId}>{item.name} · {item.itemId}</option>)}
+      </select>
+    </label>
+  );
+}
+
+const FULL_REGION = { x: 0, y: 0, width: 1, height: 1 };
+function PhotoCrop({ photo, onApply, disabled }: {
+  photo: ProcessedPhoto; onApply: (region: PhotoRegion) => void; disabled: boolean;
+}) {
+  const [region, setRegion] = useState(FULL_REGION);
+  const point = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const limit = (n: number) => Math.max(0, Math.min(1, n));
+    return { x: limit((e.clientX - rect.left) / rect.width), y: limit((e.clientY - rect.top) / rect.height) };
+  };
+  const start = useRef<{ x: number; y: number } | null>(null);
+  return (
+    <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] p-2 text-xs">
+      <p>拖曳框選單品，或用下方滑桿調整邊界。</p>
+      <div className="relative mx-auto w-fit max-w-full touch-none overflow-hidden"
+        onPointerDown={(e) => {
+          if (disabled || e.button !== 0) return;
+          start.current = point(e);
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          if (!start.current) return;
+          const a = start.current;
+          const b = point(e);
+          setRegion({ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) });
+        }}
+        onPointerUp={() => { start.current = null; }}
+        onPointerCancel={() => { start.current = null; }}>
+        <img src={photo.previewUrl} alt="框選用照片" draggable={false} className="block max-h-64 max-w-full" />
+        <div className="pointer-events-none absolute border-2 border-white shadow-[0_0_0_500px_rgba(0,0,0,.4)]"
+          style={{ left: region.x * 100 + '%', top: region.y * 100 + '%', width: region.width * 100 + '%', height: region.height * 100 + '%' }} />
+      </div>
+      <div className="grid grid-cols-2 gap-x-2 gap-y-1">
+        {(['x', 'y', 'width', 'height'] as const).map((key, i) => (
+          <label key={key} className="grid gap-0.5">
+            {['左側', '上側', '寬度', '高度'][i]}
+            <input type="range" min={0} max={1} step={0.01} value={region[key]} disabled={disabled}
+              onChange={(e) => {
+                const value = e.currentTarget.valueAsNumber;
+                setRegion((r) => {
+                  const next = { ...r, [key]: value };
+                  return { ...next, width: Math.min(next.width, 1 - next.x), height: Math.min(next.height, 1 - next.y) };
+                });
+              }} />
+          </label>
+        ))}
+      </div>
+      <button className="ui-accent-btn px-3 py-1.5 text-xs disabled:opacity-50"
+        disabled={disabled || region.width < 0.05 || region.height < 0.05} onClick={() => onApply(region)}>比對框選範圍</button>
+    </div>
+  );
+}
+
 export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
   device,
   initialTab,
   items,
+  draft,
+  startLink,
   onAddItems,
   onAddPhotos,
+  onSaveDraft,
+  onDiscardDraft,
+  onFindManually,
   onSelectForToday,
   onOpenItem,
 }) => {
   const [activeTab, setActiveTab] = useState<'upload' | 'match'>(initialTab);
   const [uploadMode, setUploadMode] = useState<'single' | 'batch'>('single');
   const [photos, setPhotos] = useState<ProcessedPhoto[]>([]);
-  const [form, setForm] = useState<Form>(EMPTY_FORM);
+  const [form, setForm] = useState<IntakeFields>(() => startLink ? {
+    ...EMPTY_FORM, name: startLink.slot.label, category: SLOT_CATEGORY[startLink.slot.slot],
+  } : EMPTY_FORM);
   const [groups, setGroups] = useState<BatchGroup[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [queryPhoto, setQueryPhoto] = useState<ProcessedPhoto | undefined>();
+  const [queryDescriptor, setQueryDescriptor] = useState<ProcessedPhoto>();
+  const [cropOpen, setCropOpen] = useState(false);
+  const [manualQuery, setManualQuery] = useState('');
+  const [duplicateQuery, setDuplicateQuery] = useState('');
+  const [draftId, setDraftId] = useState<string>();
+  const [link, setLink] = useState(startLink);
   const [confirmedId, setConfirmedId] = useState<string | null>(null);
   const nextGroup = useRef(1);
   const singleInput = useRef<HTMLInputElement>(null);
@@ -188,7 +276,13 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
     [items, form.category]
   );
   const duplicates = useClosetMatches(uploadMode === 'single' ? photos[0] : undefined, comparable);
-  const lookup = useClosetMatches(queryPhoto, items);
+  const lookup = useClosetMatches(queryDescriptor ?? queryPhoto, items);
+  const lookupResults: { item: WardrobeItem; distance?: number }[] = manualQuery.trim()
+    ? items.filter((i) => itemMatchesQuery(i, manualQuery)).slice(0, 20).map((item) => ({ item }))
+    : lookup.matches;
+  const duplicateResults: { item: WardrobeItem; distance?: number }[] = duplicateQuery.trim()
+    ? comparable.filter((i) => itemMatchesQuery(i, duplicateQuery)).slice(0, 10).map((item) => ({ item }))
+    : duplicates.matches;
 
   const pick = async (
     input: HTMLInputElement,
@@ -220,17 +314,46 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
     }
   };
 
-  const singleReady = photos.length > 0 && Boolean(form.name.trim()) && form.category !== null;
-  const batchReady = groups.length > 0 && groups.every((g) => g.name.trim() && g.category);
+  const singleReady = photos.length > 0 && Boolean(form.name.trim()) && form.category !== null && !duplicates.busy;
+  const batchReady = groups.length > 0 && groups.every((g) => g.existingItemId || (g.name.trim() && g.category));
+
+  const saveDraft = () => run('儲存草稿中', async () => {
+    const entries = uploadMode === 'single' ? [{ fields: form, photos }] : groups.map((group) => ({
+      fields: { ...EMPTY_FORM, name: group.name, category: group.category, existingItemId: group.existingItemId },
+      photos: group.photos,
+    }));
+    setDraftId(await onSaveDraft(uploadMode, entries, link));
+  }, '草稿已暫存，可離開後再繼續。');
+
+  const resumeDraft = (saved: IntakeDraft) => run('讀取草稿中', async () => {
+    const entries = await Promise.all(saved.entries.map(async (entry) => ({
+      ...entry, photos: await Promise.all(entry.photos.map(reopenPhoto)),
+    })));
+    if (saved.mode === 'single') {
+      setPhotos(entries[0].photos);
+      setForm(entries[0].fields);
+    } else {
+      setGroups(entries.map((entry) => ({
+        id: nextGroup.current++, photos: entry.photos, name: entry.fields.name,
+        category: entry.fields.category, existingItemId: entry.fields.existingItemId,
+      })));
+    }
+    setLink(saved.link);
+    setDraftId(saved.id);
+    setUploadMode(saved.mode);
+    setActiveTab('upload');
+  }, '已載入暫存草稿。');
 
   const saveSingle = async () => {
     const ok = await run(
       '入庫中',
-      () => onAddItems([toDraft(form, photos)]),
-      `「${form.name.trim()}」已入庫，照片已寫入並核對。`
+      () => onAddItems([toDraft(form, photos)], draft?.mode === 'single' ? draftId : undefined, link),
+      `「${form.name.trim()}」已入庫，照片已一併儲存。`
     );
     if (ok) {
       setPhotos([]);
+      setDraftId(undefined);
+      setLink(undefined);
       setForm({ ...EMPTY_FORM, category: form.category, location: form.location });
     }
   };
@@ -240,11 +363,15 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
       `入庫 ${groups.length} 件中`,
       () =>
         onAddItems(
-          groups.map((g) => toDraft({ ...EMPTY_FORM, name: g.name, category: g.category }, g.photos))
+          groups.map((g) => toDraft({ ...EMPTY_FORM, ...g }, g.photos)),
+          draft?.mode === 'batch' ? draftId : undefined
         ),
       `${groups.length} 件已入庫。尺寸、材質、標籤可以之後在單品卡補。`
     );
-    if (ok) setGroups([]);
+    if (ok) {
+      setGroups([]);
+      setDraftId(undefined);
+    }
   };
 
   const patchGroup = (id: number, patch: Partial<BatchGroup>) =>
@@ -315,8 +442,22 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
         </div>
       </div>
 
+      {draft && draft.id !== draftId && (
+        <div className="ui-surface flex flex-wrap items-center gap-3 px-4 py-3 text-xs">
+          <span className="font-medium">有一份暫存入庫草稿</span>
+          <button disabled={Boolean(busy)} onClick={() => void resumeDraft(draft)}
+            className="ui-accent-btn px-3 py-1.5 font-semibold">繼續草稿</button>
+          <button disabled={Boolean(busy)} onClick={() => {
+            if (window.confirm('捨棄這份暫存草稿？')) {
+              void run('移除中', () => onDiscardDraft(draft.id), '已捨棄草稿。');
+            }
+          }} className="text-[var(--text-muted)] hover:underline">捨棄草稿</button>
+        </div>
+      )}
+
       <input
         ref={singleInput}
+        aria-label="單件入庫照片"
         type="file"
         accept="image/*"
         multiple
@@ -325,6 +466,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
       />
       <input
         ref={batchInput}
+        aria-label="批次入庫照片"
         type="file"
         accept="image/*"
         multiple
@@ -340,12 +482,16 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
       />
       <input
         ref={matchInput}
+        aria-label="找衣照片"
         type="file"
         accept="image/*"
         className="hidden"
         onChange={(e) =>
           void pick(e.target, (p) => {
             setQueryPhoto(p[0]);
+            setQueryDescriptor(undefined);
+            setManualQuery('');
+            setCropOpen(false);
             setConfirmedId(null);
           })
         }
@@ -375,6 +521,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                   <button
                     key={m.id}
                     onClick={() => setUploadMode(m.id)}
+                    disabled={Boolean(busy) || Boolean(link && m.id === 'batch')}
                     className={`ui-pill px-2.5 py-1 font-medium ${
                       uploadMode === m.id
                         ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
@@ -430,6 +577,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                   <button
                     type="button"
                     onClick={() => singleInput.current?.click()}
+                    disabled={Boolean(busy)}
                     className="flex aspect-[3/4] flex-col items-center justify-center rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-2 text-center text-xs text-[var(--text-muted)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
                   >
                     <Upload className="mb-1.5 h-5 w-5" />
@@ -449,7 +597,13 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                           ? '衣櫃裡有相似的，是同一件嗎？'
                           : '衣櫃裡沒有相似的單品'}
                     </div>
-                    {duplicates.matches.slice(0, 3).map(({ item, distance }) => (
+                    <input type="search" aria-label="手動查找相同單品" value={duplicateQuery}
+                      onChange={(e) => setDuplicateQuery(e.target.value)}
+                      placeholder="依名稱或編號手動查找" className={FIELD} />
+                    {duplicates.unread > 0 && <p className="text-[11px] text-[var(--warn)]">有 {duplicates.unread} 張照片讀不到。</p>}
+                    {duplicateQuery.trim() && duplicateResults.length === 0 &&
+                      <p className="text-[11px] text-[var(--text-muted)]">找不到符合的單品。</p>}
+                    {duplicateResults.map(({ item, distance }) => (
                       <div
                         key={item.itemId}
                         className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2"
@@ -459,13 +613,13 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                           className="flex min-w-0 items-center gap-2.5 text-left"
                         >
                           <img
-                            src={assetUrl(item.photos[0]?.url)}
+                            src={assetUrl(mainPhoto(item)?.url)}
                             alt={item.name}
                             className="h-11 w-9 shrink-0 rounded object-cover ui-plinth"
                           />
                           <div className="min-w-0">
                             <div className="text-[10px] text-[var(--text-muted)]">
-                              {item.itemId} · {matchLabel(distance)}
+                              {item.itemId}{distance !== undefined && ' · ' + matchLabel(distance)}
                             </div>
                             <div className="truncate text-xs font-medium">{item.name}</div>
                           </div>
@@ -475,10 +629,14 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                           onClick={async () => {
                             const ok = await run(
                               '補照片中',
-                              () => onAddPhotos(item.itemId, photos),
+                              () => onAddPhotos(item.itemId, photos, draft?.mode === 'single' ? draftId : undefined, link),
                               `照片已補到「${item.name}」，沒有新增單品。`
                             );
-                            if (ok) setPhotos([]);
+                            if (ok) {
+                              setPhotos([]);
+                              setDraftId(undefined);
+                              setLink(undefined);
+                            }
                           }}
                           className="ui-pill shrink-0 border border-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)] disabled:opacity-50"
                         >
@@ -494,6 +652,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                 <button
                   type="button"
                   onClick={() => batchInput.current?.click()}
+                  disabled={Boolean(busy)}
                   className="w-full rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-4 text-center text-xs text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
                 >
                   <Upload className="mx-auto mb-1.5 h-5 w-5 text-[var(--accent)]" />
@@ -506,14 +665,13 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                       className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5"
                     >
                       <div className="flex gap-2.5">
-                        <div className="flex shrink-0 gap-1">
-                          {g.photos.slice(0, 3).map((ph) => (
-                            <img
-                              key={ph.previewUrl}
-                              src={ph.previewUrl}
-                              alt={ph.originalFilename}
-                              className="h-16 w-12 rounded object-cover ui-plinth"
-                            />
+                        <div className="flex max-w-[40%] shrink-0 flex-wrap gap-1">
+                          {g.photos.map((ph, n) => (
+                            <button key={ph.previewUrl} disabled={Boolean(busy)} aria-label={'將第 ' + (n + 1) + ' 張設為該組主圖'}
+                              aria-pressed={n === 0} onClick={() => patchGroup(g.id, { photos: [ph, ...g.photos.filter((p) => p !== ph)] })}
+                              className={'h-12 w-9 overflow-hidden rounded border-2 ' + (n === 0 ? 'border-[var(--accent)]' : 'border-transparent')}>
+                              <img src={ph.previewUrl} alt={ph.originalFilename} className="h-full w-full object-cover ui-plinth" />
+                            </button>
                           ))}
                         </div>
                         <div className="min-w-0 flex-1 space-y-1.5">
@@ -540,6 +698,8 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                           </div>
                         </div>
                       </div>
+                      <BatchMatch photo={g.photos[0]} items={items} value={g.existingItemId}
+                        onChange={(existingItemId) => patchGroup(g.id, { existingItemId })} disabled={Boolean(busy)} />
                       <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-muted)]">
                         <span className="ui-mono">{g.photos.length} 張</span>
                         {i > 0 && (
@@ -594,6 +754,8 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                     {!batchReady && (
                       <span className="text-[11px] text-[var(--text-muted)]">每件都要有名稱和類別</span>
                     )}
+                    <button disabled={Boolean(busy)} onClick={() => void saveDraft()}
+                      className="ui-pill border border-[var(--border-subtle)] px-4 py-2 text-xs disabled:opacity-50">暫存草稿</button>
                     <button
                       onClick={() => void saveBatch()}
                       disabled={!batchReady || Boolean(busy)}
@@ -611,6 +773,12 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
           {uploadMode === 'single' && (
             <div className={`ui-surface p-4 sm:p-5 space-y-4 ${isDesktop ? 'col-span-7' : ''}`}>
               <h2 className="text-sm font-semibold">2. 單品資料</h2>
+              {link && (
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--accent)]">
+                  入庫後連回搭配的{link.slot.slot}
+                  <button type="button" className="underline" onClick={() => setLink(undefined)}>取消連結</button>
+                </div>
+              )}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="sm:col-span-2">
                   <span className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
@@ -677,6 +845,13 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                     />
                   </label>
                 ))}
+                <label>
+                  <span className="mb-1 block text-[11px] text-[var(--text-muted)]">可穿狀態</span>
+                  <select value={form.wearStatus ?? '可穿'} onChange={(e) => setForm({ ...form, wearStatus: e.target.value as WearStatus })}
+                    className={FIELD}>
+                    <option>可穿</option><option>清洗中</option><option>收納中</option>
+                  </select>
+                </label>
                 <label className="sm:col-span-2">
                   <span className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
                     標籤（推薦時會參考，例：防水、久走舒適、可疊穿）
@@ -694,6 +869,10 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                 {!singleReady && (
                   <span className="text-[11px] text-[var(--text-muted)]">需要照片、名稱和類別</span>
                 )}
+                <button disabled={Boolean(busy) || (!photos.length && !form.name.trim())}
+                  onClick={() => void saveDraft()} className="ui-pill border border-[var(--border-subtle)] px-4 py-2 text-xs disabled:opacity-50">
+                  暫存草稿
+                </button>
                 <button
                   onClick={() => void saveSingle()}
                   disabled={!singleReady || Boolean(busy)}
@@ -721,6 +900,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
             <button
               type="button"
               onClick={() => matchInput.current?.click()}
+              disabled={Boolean(busy)}
               className="w-full overflow-hidden rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-4 text-center text-xs text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
             >
               {queryPhoto ? (
@@ -739,17 +919,40 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                 </>
               )}
             </button>
+            {queryPhoto && (
+              <div className="space-y-2">
+                <button disabled={Boolean(busy)} onClick={() => setCropOpen((v) => !v)}
+                  className="ui-pill border border-[var(--border-subtle)] px-3 py-1.5 text-xs">
+                  {cropOpen ? '收合框選' : '框選照片中的單品'}
+                </button>
+                {queryDescriptor && <button disabled={Boolean(busy)} onClick={() => {
+                  setQueryDescriptor(undefined);
+                  setConfirmedId(null);
+                }} className="ml-2 text-xs text-[var(--accent)] underline">改用整張比對</button>}
+                {cropOpen && <PhotoCrop photo={queryPhoto} disabled={Boolean(busy)} onApply={(region) =>
+                  void run('更新框選中', async () => {
+                    setQueryDescriptor(await describePhotoRegion(queryPhoto, region));
+                    setManualQuery('');
+                    setConfirmedId(null);
+                  }, '已依框選範圍比對。')} />}
+              </div>
+            )}
             {statusBar}
           </div>
 
           <div className={`ui-surface p-4 sm:p-5 space-y-4 ${isDesktop ? 'col-span-7' : ''}`}>
             <h2 className="text-sm font-semibold">
-              {lookup.busy
+              {manualQuery.trim() ? `手動查找 · ${lookupResults.length} 件` : lookup.busy
                 ? '比對中…'
                 : queryPhoto
                   ? `找到 ${lookup.matches.length} 件可能的單品`
                   : '比對結果'}
             </h2>
+            <div className="flex flex-wrap gap-2">
+              <input type="search" aria-label="手動搜尋衣櫃" value={manualQuery}
+                onChange={(e) => setManualQuery(e.target.value)} placeholder="依名稱、顏色或編號查找" className={FIELD + ' flex-1'} />
+              <button onClick={onFindManually} className="text-xs text-[var(--accent)] underline">瀏覽我的衣櫃</button>
+            </div>
             {lookup.unread > 0 && (
               <p className="text-[11px] text-[var(--warn)]">有 {lookup.unread} 張衣櫃照片讀不到，沒有列入比對。</p>
             )}
@@ -758,7 +961,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
               <p className="text-xs text-[var(--text-muted)]">選一張照片後，最像的最多 5 件會列在這裡。</p>
             )}
 
-            {lookup.matches.map(({ item, distance }) => {
+            {lookupResults.map(({ item, distance }) => {
               const confirmed = confirmedId === item.itemId;
               return (
                 <div
@@ -774,12 +977,12 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                     onClick={() => onOpenItem(item)}
                   >
                     <img
-                      src={assetUrl(item.photos[0]?.url)}
+                      src={assetUrl(mainPhoto(item)?.url)}
                       alt={item.name}
                       className="h-16 w-12 rounded object-cover ui-plinth"
                     />
                     <div>
-                      <div className="text-[10px] text-[var(--accent)]">{matchLabel(distance)}</div>
+                      {distance !== undefined && <div className="text-[10px] text-[var(--accent)]">{matchLabel(distance)}</div>}
                       <div className="text-sm font-semibold">{item.name}</div>
                       <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
                         {[item.itemId, item.location, item.wearStatus].filter(Boolean).join(' · ')}
@@ -798,7 +1001,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                         {confirmed ? '已加入今日搭配' : '是這件，今天穿'}
                       </button>
                     )}
-                    <button
+                    {queryPhoto && <button
                       disabled={Boolean(busy)}
                       onClick={() =>
                         void run(
@@ -810,7 +1013,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                       className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] disabled:opacity-50"
                     >
                       補這張照
-                    </button>
+                    </button>}
                   </div>
                 </div>
               );
@@ -826,6 +1029,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                   onClick={() => {
                     setPhotos([queryPhoto]);
                     setForm(EMPTY_FORM);
+                    setLink(undefined);
                     setUploadMode('single');
                     setNotice(null);
                     setActiveTab('upload');

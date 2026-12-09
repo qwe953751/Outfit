@@ -1,4 +1,4 @@
-import type { AppData, UserProfile, WardrobeItem, Workspace } from '../types';
+import type { AppData, InspirationItem, OutfitSlot, SavedOutfit, UserProfile, WardrobeItem, Workspace } from '../types';
 import {
   DEMO_CONSTRAINTS,
   DEMO_INSPIRATIONS,
@@ -43,7 +43,7 @@ export function demoWorkspace(): Workspace {
 
 export function initialAppData(): AppData {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     savedAt: '',
     currentUserId: DEFAULT_PROFILE.profileId,
     profiles: [DEFAULT_PROFILE],
@@ -75,45 +75,81 @@ export function allPhotoIds(ws: Workspace): string[] {
   return [...ws.items, ...ws.inspirations].flatMap((e) => e.photos.map((p) => p.photoId));
 }
 
+export const hasPendingSlots = (slots: OutfitSlot[]) => slots.some((slot) => slot.status === 'unowned_pending');
+
+export function outfitsWithInspirationCounts(ws: Workspace, savedOutfits: SavedOutfit[]): Workspace {
+  const counts = new Map<string, number>();
+  for (const { inspirationId } of savedOutfits) {
+    if (inspirationId) counts.set(inspirationId, (counts.get(inspirationId) ?? 0) + 1);
+  }
+  return {
+    ...ws,
+    savedOutfits,
+    inspirations: ws.inspirations.map((ins: InspirationItem) => ({
+      ...ins, linkedOutfitCount: counts.get(ins.inspirationId) ?? 0,
+    })),
+  };
+}
+
+export function itemMatchesQuery(item: WardrobeItem, query: string): boolean {
+  const haystack = [item.name, item.itemId, item.category, item.color, item.fit, item.brand, item.location, ...item.tags]
+    .join(' ').toLowerCase();
+  return query.trim().toLowerCase().split(/\s+/).every((word) => haystack.includes(word));
+}
+
 const DEMO_ITEMS = new Map(DEMO_WARDROBE.map((i) => [i.itemId, i]));
-const DEMO_INSPIRATION_IDS = new Set(DEMO_INSPIRATIONS.map((i) => i.inspirationId));
 const DEMO_PREFERENCE_RULES = new Map(DEMO_PREFERENCES.map((p) => [p.preferenceId, p.rule]));
-const DEMO_OUTFITS = new Map(DEMO_SAVED_OUTFITS.map((o) => [o.outfitId, o.title]));
+const DEMO_OUTFITS = new Map(DEMO_SAVED_OUTFITS.map((o) => [o.outfitId, o]));
 const DEMO_WEARS = new Map(DEMO_WEAR_LOGS.map((w) => [w.wearId, w.notes]));
 
 const isBundled = (url?: string) => /^(\.\/)?images\//.test(url || '');
 
-/** 示範單品：編號相同、名稱沒改過、也沒有補上使用者自己的照片。 */
+/** 編輯過的示範卡會視為使用者資料。 */
 export function isDemoItem(item: WardrobeItem): boolean {
   const seed = DEMO_ITEMS.get(item.itemId);
-  return Boolean(seed) && seed!.name === item.name && item.photos.every((p) => isBundled(p.url));
+  const fields = ['name', 'category', 'color', 'colorHex', 'fit', 'brand', 'size', 'material', 'location', 'wearStatus', 'mainPhotoId'] as const;
+  return Boolean(seed && fields.every((key) => seed[key] === item[key]) &&
+    seed.tags.join() === item.tags.join() && !item.feedback && item.photos.every((p) => isBundled(p.url)));
 }
 
 export function hasDemoContent(ws: Workspace): boolean {
-  return ws.items.some(isDemoItem);
+  return ws.items.some(isDemoItem) || ws.inspirations.some(isDemoInspiration);
+}
+
+function isDemoInspiration(i: InspirationItem): boolean {
+  return DEMO_INSPIRATIONS.some((seed) =>
+    seed.inspirationId === i.inspirationId &&
+    seed.title === i.title && seed.notes === i.notes &&
+    seed.sourceName === i.sourceName && seed.sourceUrl === i.sourceUrl &&
+    !i.occasion && seed.tags.join() === i.tags.join() &&
+    seed.mainPhotoId === i.mainPhotoId && i.photos.every((p) => isBundled(p.url))
+  );
 }
 
 /** 只移除示範內容；使用者新增或改過的資料，以及它們引用到的單品，全部保留。 */
 export function removeDemoContent(ws: Workspace): Workspace {
-  const savedOutfits = ws.savedOutfits.filter((o) => DEMO_OUTFITS.get(o.outfitId) !== o.title);
   const wearLogs = ws.wearLogs.filter((w) => DEMO_WEARS.get(w.wearId) !== w.notes);
+  const usedOutfits = new Set(wearLogs.map((log) => log.outfitId));
+  const savedOutfits = ws.savedOutfits.filter((outfit) => {
+    const seed = DEMO_OUTFITS.get(outfit.outfitId);
+    return !seed || usedOutfits.has(outfit.outfitId) || outfit.title !== seed.title ||
+      outfit.occasion !== seed.occasion || outfit.notes !== seed.notes ||
+      outfit.inspirationId !== seed.inspirationId || Boolean(outfit.feedback) ||
+      JSON.stringify(outfit.slots) !== JSON.stringify(seed.slots);
+  });
   const referenced = referencedItemIds({ savedOutfits, wearLogs });
   const items = ws.items.filter((i) => !isDemoItem(i) || referenced.has(i.itemId));
   const kept = new Set(items.map((i) => i.itemId));
   const usedInspirations = new Set(
     [...savedOutfits, ...wearLogs].map((x) => x.inspirationId).filter(Boolean)
   );
-  const inspirations = ws.inspirations.filter(
-    (i) =>
-      !DEMO_INSPIRATION_IDS.has(i.inspirationId) ||
-      !i.photos.every((p) => isBundled(p.url)) ||
-      usedInspirations.has(i.inspirationId)
+  const inspirations = ws.inspirations.filter((i) =>
+    !isDemoInspiration(i) || usedInspirations.has(i.inspirationId)
   );
-  return {
+  return outfitsWithInspirationCounts({
     ...ws,
     items,
     inspirations,
-    savedOutfits,
     wearLogs,
     preferences: ws.preferences.filter((p) => DEMO_PREFERENCE_RULES.get(p.preferenceId) !== p.rule),
     constraints: ws.constraints.filter((c) => kept.has(c.itemId)),
@@ -123,7 +159,7 @@ export function removeDemoContent(ws: Workspace): Workspace {
     attachedInspirationId: inspirations.some((i) => i.inspirationId === ws.attachedInspirationId)
       ? ws.attachedInspirationId
       : undefined,
-  };
+  }, savedOutfits);
 }
 
 export function referencedItemIds(ws: Pick<Workspace, 'savedOutfits' | 'wearLogs'>): Set<string> {

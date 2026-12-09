@@ -97,3 +97,30 @@ test('編號取最大值 +1，刪掉中間的不撞號；日期用本地時區',
   assert.equal(nextId('TOP', []), 'TOP-0001');
   assert.equal(localDate(new Date(2026, 11, 8, 0, 5)), '2026-12-08');
 });
+
+test('v2 評價移到當時顯示的搭配版本；再次匯入 v3 不會覆蓋各版本的評價', () => {
+  const old = initialAppData();
+  old.schemaVersion = 2;
+  const workspace = old.workspaces[old.currentUserId];
+  const feedback = { sentiment: 'like', reasons: ['配色協調'], note: '穿搭留存' };
+  workspace.proposals = [{ proposalId: 'P1', currentVersion: 2, versions: [{ version: 1 }, { version: 2 }], feedback }];
+  const migrated = normalizeSnapshot(old);
+  assert.equal(migrated.schemaVersion, 3);
+  const proposal = migrated.workspaces[old.currentUserId].proposals[0];
+  assert.equal(proposal.versions[0].feedback, undefined);
+  assert.deepEqual(proposal.versions[1].feedback, feedback);
+  assert.equal(proposal.feedback, undefined);
+  assert.deepEqual(normalizeSnapshot(migrated).workspaces[old.currentUserId].proposals, [proposal]);
+});
+
+test('清空示範保留修改過或實穿用過的原卡與靈感關聯', () => {
+  const ws = structuredClone(demoWorkspace());
+  ws.items[0].fit = '使用者調整的版型';
+  ws.inspirations[0].notes = '自己的收藏心得';
+  const original = ws.savedOutfits[0];
+  ws.wearLogs.push({ wearId: 'WEAR-1000', outfitId: original.outfitId, itemIds: [], notes: '自己的實穿' });
+  const cleaned = removeDemoContent(ws);
+  assert.equal(cleaned.items.find((item) => item.itemId === ws.items[0].itemId).fit, '使用者調整的版型');
+  assert.equal(cleaned.inspirations.find((ins) => ins.inspirationId === ws.inspirations[0].inspirationId).notes, '自己的收藏心得');
+  assert.ok(cleaned.savedOutfits.some((outfit) => outfit.outfitId === original.outfitId));
+});
