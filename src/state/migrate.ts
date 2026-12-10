@@ -1,5 +1,6 @@
 import type { AppData, ChatMessage, OutfitFeedback, OutfitProposal, UserProfile, WearLog, Workspace } from '../types';
 import { DEFAULT_PROFILE, emptyWorkspace } from './workspace.ts';
+import { isSiteNote } from './notes.ts';
 
 /** 舊版示範用的聊天與測試衣櫃，不是使用者寫的，遷移時不帶過來。 */
 const V1_SEED_MESSAGES = new Set(['MSG-01', 'MSG-02', 'AMB-MSG-1']);
@@ -77,11 +78,12 @@ function fromV1(raw: Loose): AppData {
   const kept = profiles.filter((p) => workspaces[p.profileId]);
   const current = String(raw.currentUserId || '');
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     savedAt: String(raw.savedAt || ''),
     currentUserId: workspaces[current] ? current : DEFAULT_PROFILE.profileId,
     profiles: kept,
     workspaces,
+    notes: [],
   };
 }
 
@@ -121,11 +123,12 @@ function fromWorkspaces(raw: Loose): AppData | null {
   }
   const current = String(raw.currentUserId || '');
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     savedAt: String(raw.savedAt || ''),
     currentUserId: workspaces[current] ? current : profiles[0].profileId,
     profiles,
     workspaces,
+    notes: list<unknown>(raw.notes).filter(isSiteNote),
     city: isObject(raw.city) ? (raw.city as unknown as AppData['city']) : undefined,
   };
 }
@@ -133,7 +136,7 @@ function fromWorkspaces(raw: Loose): AppData | null {
 /** 讀取任何版本的快照或備份檔；格式不符回 null，呼叫端不可拿它覆蓋現有資料。 */
 export function normalizeSnapshot(raw: unknown): AppData | null {
   if (!isObject(raw)) return null;
-  if (raw.schemaVersion === 2 || raw.schemaVersion === 3) return fromWorkspaces(raw);
+  if (raw.schemaVersion === 2 || raw.schemaVersion === 3 || raw.schemaVersion === 4) return fromWorkspaces(raw);
   if (raw.schemaVersion === 1 && Array.isArray(raw.frankItems)) return fromV1(raw);
   return null;
 }

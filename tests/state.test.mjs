@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeSnapshot } from '../src/state/migrate.ts';
+import { saveSiteNote } from '../src/state/notes.ts';
 import {
   demoWorkspace,
   hasDemoContent,
@@ -74,6 +75,24 @@ test('備份來回不變；認不得的格式回 null，不會拿來覆蓋資料
   }
 });
 
+test('舊衣櫃升級後保留原資料；共用筆記隨備份還原，拒絕覆蓋較新的異常紀錄', () => {
+  const original = initialAppData();
+  const { notes: unusedNotes, ...previous } = original;
+  const restored = normalizeSnapshot({ ...previous, schemaVersion: 3 });
+  assert.equal(restored.schemaVersion, 4);
+  assert.deepEqual(restored.workspaces, original.workspaces);
+  assert.deepEqual(restored.notes, []);
+  const content = {
+    section: 'incidents', title: '發佈流程中斷', body: '工作未完成',
+    status: '待處理', source: 'GitHub Pages', occurredAt: '2026-12-09T09:00:00Z',
+  };
+  const first = saveSiteNote(restored.notes, content, 'Frank');
+  const updated = saveSiteNote(first, { ...content, status: '已完成' }, 'Amber', first[0]);
+  assert.deepEqual(normalizeSnapshot(JSON.parse(JSON.stringify({ ...restored, notes: updated }))).notes, updated);
+  assert.equal(updated[0].author, 'Frank');
+  assert.throws(() => saveSiteNote(updated, content, 'Amber', first[0]), /重新開啟/);
+});
+
 test('清空示範資料：只留使用者自己的內容，以及自己的紀錄引用到的單品', () => {
   const ws = demoWorkspace();
   const [renamed, worn] = ws.items;
@@ -98,14 +117,14 @@ test('編號取最大值 +1，刪掉中間的不撞號；日期用本地時區',
   assert.equal(localDate(new Date(2026, 11, 8, 0, 5)), '2026-12-08');
 });
 
-test('v2 評價移到當時顯示的搭配版本；再次匯入 v3 不會覆蓋各版本的評價', () => {
+test('v2 評價移到當時顯示的搭配版本；再次匯入不會覆蓋各版本的評價', () => {
   const old = initialAppData();
   old.schemaVersion = 2;
   const workspace = old.workspaces[old.currentUserId];
   const feedback = { sentiment: 'like', reasons: ['配色協調'], note: '穿搭留存' };
   workspace.proposals = [{ proposalId: 'P1', currentVersion: 2, versions: [{ version: 1 }, { version: 2 }], feedback }];
   const migrated = normalizeSnapshot(old);
-  assert.equal(migrated.schemaVersion, 3);
+  assert.equal(migrated.schemaVersion, 4);
   const proposal = migrated.workspaces[old.currentUserId].proposals[0];
   assert.equal(proposal.versions[0].feedback, undefined);
   assert.deepEqual(proposal.versions[1].feedback, feedback);

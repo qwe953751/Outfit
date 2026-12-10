@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -520,20 +520,28 @@ export const AccountModal: React.FC<{
 }) => {
   const [newName, setNewName] = useState('');
   const backupInputRef = useRef<HTMLInputElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    if (!open || !element) return;
+    element.showModal();
+    return () => element.close();
+  }, [open]);
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 backdrop-blur-xs sm:p-5"
-      onClick={onClose}
-    >
-      <div
-        className="ui-surface max-h-[90vh] w-full max-w-xl overflow-y-auto p-4 sm:p-6 space-y-4"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <dialog ref={dialog} aria-labelledby="account-heading"
+      className="ui-surface m-auto max-h-[90vh] w-[calc(100%-1.5rem)] max-w-xl overflow-y-auto p-4 text-[var(--text-primary)] backdrop:bg-black/65 backdrop:backdrop-blur-xs sm:p-6"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onClick={(event) => {
+        if (event.target !== dialog.current) return;
+        const box = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) onClose();
+      }}>
+      <div className="space-y-4">
         <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
-          <h2 className="text-base font-semibold">衣櫃與資料</h2>
-          <button onClick={onClose} aria-label="關閉" className="ui-pill p-1 text-[var(--text-muted)]">
+          <h2 id="account-heading" className="ui-display text-2xl font-semibold">切換使用者</h2>
+          <button autoFocus onClick={onClose} aria-label="關閉" className="ui-pill p-1 text-[var(--text-muted)]">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -581,7 +589,8 @@ export const AccountModal: React.FC<{
             <input
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              placeholder="新衣櫃的名稱"
+              aria-label="新使用者名稱"
+              placeholder="新使用者名稱"
               maxLength={20}
               className={`${FIELD} flex-1`}
             />
@@ -591,12 +600,13 @@ export const AccountModal: React.FC<{
               className="ui-accent-btn flex shrink-0 items-center gap-1 px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span>新增衣櫃</span>
+              <span>新增使用者</span>
             </button>
           </form>
         </div>
 
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs space-y-2">
+        <details className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs space-y-2">
+          <summary className="cursor-pointer font-semibold">本機資料與備份</summary>
           <div className="font-semibold">資料只存在這台裝置的這個瀏覽器</div>
           <ul className="list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-[var(--text-secondary)]">
             <li>手機和電腦不會自動同步；換裝置請匯出備份再匯入。</li>
@@ -651,9 +661,9 @@ export const AccountModal: React.FC<{
               <span>全部重設</span>
             </button>
           </div>
-        </div>
+        </details>
       </div>
-    </div>
+    </dialog>
   );
 };
 

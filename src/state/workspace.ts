@@ -43,11 +43,12 @@ export function demoWorkspace(): Workspace {
 
 export function initialAppData(): AppData {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     savedAt: '',
     currentUserId: DEFAULT_PROFILE.profileId,
     profiles: [DEFAULT_PROFILE],
     workspaces: { [DEFAULT_PROFILE.profileId]: demoWorkspace() },
+    notes: [],
   };
 }
 

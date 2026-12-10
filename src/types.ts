@@ -1,4 +1,4 @@
-export type NavPage = 'workbench' | 'wardrobe' | 'intake' | 'inspirations' | 'diary';
+export type NavPage = 'workbench' | 'wardrobe' | 'intake' | 'inspirations' | 'diary' | 'notes';
 
 export type CategoryType = '上衣' | '外套' | '褲裙' | '洋裝' | '鞋' | '包' | '配件';
 
@@ -230,12 +230,25 @@ export interface SavedCity {
   lon: number;
 }
 
+export type SiteNoteStatus = '待處理' | '處理中' | '待確認' | '已完成';
+export type SiteNoteContent = { title: string; body: string; status: SiteNoteStatus } & (
+  | { section: 'maintenance'; category: '功能' | 'Bug' | '待驗證' }
+  | { section: 'incidents'; source: string; occurredAt: string }
+);
+
+export type SiteNote = SiteNoteContent & {
+  id: string;
+  author: string;
+  updatedAt: string;
+};
+
 export interface AppData {
-  schemaVersion: 3;
+  schemaVersion: 4;
   savedAt: string;
   currentUserId: string;
   profiles: UserProfile[];
   workspaces: Record<string, Workspace>;
+  notes: SiteNote[];
   /** 使用者手動指定的城市；沒有就自動定位。 */
   city?: SavedCity;
 }

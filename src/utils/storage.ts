@@ -20,7 +20,7 @@ function openDb(): Promise<IDBDatabase> {
   if (!dbPromise) {
     dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
       // 升級連線版本，讓仍開著的舊版分頁停止寫入新格式。
-      const req = indexedDB.open(DB_NAME, 2);
+      const req = indexedDB.open(DB_NAME, 3);
       req.onupgradeneeded = (event) => {
         if (event.oldVersion === 0) {
           req.result.createObjectStore(STATE_STORE);

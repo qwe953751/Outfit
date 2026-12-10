@@ -3,6 +3,7 @@ import {
   BookOpen,
   Camera,
   ChevronDown,
+  ClipboardList,
   LayoutGrid,
   Shirt,
   Sparkles,
@@ -36,6 +37,7 @@ const NAV_ITEMS: {
   { id: 'intake', index: '03', label: '入庫與找衣', shortLabel: '找衣/入庫', Icon: Camera },
   { id: 'inspirations', index: '04', label: '靈感收藏', shortLabel: '靈感', Icon: LayoutGrid },
   { id: 'diary', index: '05', label: '搭配與實穿', shortLabel: '日記', Icon: BookOpen },
+  { id: 'notes', index: '06', label: '筆記', shortLabel: '筆記', Icon: ClipboardList },
 ];
 
 export const AppShell: React.FC<AppShellProps> = ({
@@ -77,15 +79,16 @@ export const AppShell: React.FC<AppShellProps> = ({
           </button>
 
           {/* Desktop / Tablet Editorial Nav Strip */}
-          {!isMobile && (
-            <nav className="flex items-center gap-5 lg:gap-7">
+          {isDesktop && (
+            <nav aria-label="主導覽" className="flex items-center gap-3 xl:gap-6">
               {NAV_ITEMS.map((item) => {
                 const active = activePage === item.id;
                 return (
                   <button
                     key={item.id}
                     onClick={() => onNavigate(item.id)}
-                    className={`group relative flex items-baseline gap-1.5 py-1 text-sm transition ${
+                    aria-current={active ? 'page' : undefined}
+                    className={`group relative flex items-baseline gap-1.5 whitespace-nowrap py-1 text-sm transition ${
                       active
                         ? 'text-[var(--text-primary)] font-semibold'
                         : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -116,7 +119,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                 className={`flex items-center gap-1.5 text-[11px] ${
                   saveStatus === 'failed'
                     ? 'font-semibold text-[var(--warn)]'
-                    : 'border-r border-[var(--border-subtle)] pr-3 text-[var(--text-muted)]'
+                    : 'hidden border-r border-[var(--border-subtle)] pr-3 text-[var(--text-muted)] xl:flex'
                 }`}
                 title="資料存在這台裝置的瀏覽器，尚未同步到 Google Drive"
               >
@@ -135,12 +138,17 @@ export const AppShell: React.FC<AppShellProps> = ({
             )}
             <button
               onClick={onOpenAccountModal}
+              aria-label={'切換使用者，目前為 ' + currentUser.displayName}
+              aria-haspopup="dialog"
               className="flex items-center gap-2 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs transition hover:border-[var(--border-strong)]"
             >
               <span className="ui-display flex h-5 w-5 items-center justify-center bg-[var(--text-primary)] text-[11px] font-semibold text-[var(--bg-canvas)]">
                 {currentUser.avatarInitials}
               </span>
-              <span className="font-medium">{currentUser.displayName}</span>
+              <span className="min-w-0 text-left">
+                <span className="block text-[10px] text-[var(--text-secondary)]">切換使用者</span>
+                <span className="block max-w-[118px] truncate font-semibold">{currentUser.displayName}</span>
+              </span>
               <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
             </button>
           </div>
@@ -150,22 +158,23 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Main Content — Wide editorial frame with minimal side gutters */}
       <main
         className={`mx-auto w-full max-w-[1920px] flex-1 ${
-          isMobile ? 'px-3 pt-3 pb-24' : 'px-4 pt-3.5 pb-6'
+          isMobile ? 'px-3 pt-3 pb-24' : isDesktop ? 'px-4 pt-3.5 pb-6' : 'px-4 pt-3.5 pb-24'
         }`}
       >
         {children}
       </main>
 
       {/* Mobile Bottom Editorial Bar */}
-      {isMobile && (
-        <nav className="fixed bottom-0 inset-x-0 z-30 atelier-glass border-t border-[var(--border-subtle)] px-1.5 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
-          <div className="grid grid-cols-5 gap-1">
+      {!isDesktop && (
+        <nav aria-label="主導覽" className="fixed bottom-0 inset-x-0 z-30 atelier-glass border-t border-[var(--border-subtle)] px-1.5 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
+          <div className="grid grid-cols-6 gap-1">
             {NAV_ITEMS.map(({ id, shortLabel, Icon }) => {
               const active = activePage === id;
               return (
                 <button
                   key={id}
                   onClick={() => onNavigate(id)}
+                  aria-current={active ? 'page' : undefined}
                   className={`relative flex flex-col items-center gap-1 py-1.5 text-[10px] transition ${
                     active ? 'text-[var(--accent)] font-semibold' : 'text-[var(--text-muted)]'
                   }`}

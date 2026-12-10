@@ -22,6 +22,8 @@ import { WorkbenchView } from './components/WorkbenchView';
 import { IntakeAndMatchView, NewItemDraft } from './components/IntakeAndMatchView';
 import { InspirationView, type InspirationDraft, type InspirationPhoto } from './components/InspirationView';
 import { ArchiveDiaryView } from './components/ArchiveDiaryView';
+import { NotesView } from './components/NotesView';
+import { saveSiteNote } from './state/notes';
 import {
   AccountModal,
   ItemDetailModal,
@@ -53,6 +55,8 @@ import {
 } from './state/workspace';
 import { detectOccasion, generateProposals, StyleContext } from './engine/stylist';
 import { adjustProposal, SLOT_CATEGORY } from './engine/followup';
+
+const notesTab = new URLSearchParams(window.location.search).get('notesTab');
 
 const preparePhoto = ({ blob, mimeType, originalFilename }: ProcessedPhoto) => ({
   ...pendingPhoto(blob), mimeType, originalFilename,
@@ -179,7 +183,7 @@ function linkIntake(ws: Workspace, target: IntakeLink | undefined, item: Wardrob
 export function App() {
   const { data, setData, status, saveStatus, commitWorkspace, restore, commit } = useAppData();
   const [windowWidth, setWindowWidth] = useState(window.innerWidth);
-  const [activePage, setActivePage] = useState<NavPage>('workbench');
+  const [activePage, setActivePage] = useState<NavPage>(notesTab === 'my' || notesTab === 'exceptions' ? 'notes' : 'workbench');
   const [intakeTab, setIntakeTab] = useState<'upload' | 'match'>('upload');
   const [intakeLink, setIntakeLink] = useState<IntakeLink>();
   const [focusedInspirationId, setFocusedInspirationId] = useState<string>();
@@ -720,7 +724,7 @@ export function App() {
   };
 
   const handleImport = async (file: File) => {
-    if (!window.confirm('匯入會取代這個瀏覽器目前的全部衣櫃資料。建議先匯出備份，確定要繼續嗎？')) return;
+    if (!window.confirm('匯入會取代這個瀏覽器目前的衣櫃與筆記。建議先匯出備份，確定要繼續嗎？')) return;
     try {
       const restored = await readBackup(file);
       if (!restored) {
@@ -735,7 +739,7 @@ export function App() {
   };
 
   const handleReset = async () => {
-    if (!window.confirm('重設會清掉這個瀏覽器裡全部衣櫃，回到示範資料，而且無法復原。確定嗎？')) return;
+    if (!window.confirm('重設會清除這個瀏覽器的衣櫃與筆記，回到示範資料，而且無法復原。確定嗎？')) return;
     try {
       await commit((current) => ({ ...initialAppData(), city: current.city }));
       showToast('已回到示範資料');
@@ -891,6 +895,22 @@ export function App() {
               setActivePage('workbench');
               showToast(`已帶入靈感「${ins.title}」`);
             }}
+          />
+        )}
+
+        {activePage === 'notes' && (
+          <NotesView
+            notes={data.notes}
+            initialSection={notesTab === 'exceptions' ? 'incidents' : 'maintenance'}
+            onSave={(content, previous) => commit((current) => ({
+              ...current, notes: saveSiteNote(current.notes, content, profile.displayName, previous),
+            }))}
+            onRemove={(note) => commit((current) => {
+              if (current.notes.find((entry) => entry.id === note.id)?.updatedAt !== note.updatedAt) {
+                throw new Error('紀錄已變更，請重新開啟後再刪除。');
+              }
+              return { ...current, notes: current.notes.filter((entry) => entry.id !== note.id) };
+            })}
           />
         )}
 
