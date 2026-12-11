@@ -23,7 +23,7 @@
 | 5 | 使用者 | Supabase → Account → Access Tokens → Generate new token：名稱 `Outfit-GitHub`；Resource access 選 Project → 組織 Persion → 專案 PersionProjects；Permissions 頂端維持「Preset · No access」，只展開開啟四項：Project → Project settings「Read only」、Database → Database「Read and write」、Application services → Edge Functions「Read and write」、Application services → Edge function secrets「Read only」 | 2026-12-11 完成 |
 | 6 | 使用者 | 把 token 存成 GitHub repo `qwe953751/Outfit` 的 Actions secret `SUPABASE_ACCESS_TOKEN` | 2026-12-11 完成 |
 | 7 | 維護者 | 執行 workflow `Deploy Outfit Backend`，需使用者當次同意 | 2026-12-11 完成 |
-| 8 | 使用者 | 網站右上角「切換使用者」→「Google 雲端同步」輸入密碼；手機也做一次 | 電腦 2026-12-11 完成，手機待做 |
+| 8 | 使用者 | 網站右上角「切換使用者」→「Google 雲端同步」輸入密碼；手機也做一次 | 電腦 2026-12-11 已驗證正式站登入並雙向同步，手機待驗收 |
 
 金鑰、密碼與 token 都不要貼進對話或 repo；試算表編號只放 Supabase secret。早期設的 secret `OUTFIT_LOGIN_EMAIL` 已不使用，留著無害，可在 Secrets 頁刪除。
 
