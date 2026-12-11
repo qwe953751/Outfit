@@ -40,9 +40,10 @@ jobs:
           node-version: '24'
           cache: npm
 
-      - name: 測試（失敗就不部署）
+      - name: 建置並測試（失敗就不部署）
         run: |
           npm ci
+          npm run build
           npm test
 
       - name: 確認 Edge Function secrets 都在
