@@ -19,13 +19,13 @@
 | 1 | 使用者 | `Outfit-Frank` 分享給 service account，權限「編輯者」 | 2026-12-08 完成 |
 | 2 | 維護者 | Edge Function secret `OUTFIT_SPREADSHEET_ID` | 2026-12-10 完成 |
 | 3 | 使用者 | PersionProjects → Authentication → Users → Add user → Create new user：`frank@outfit.local`，自訂密碼，勾 Auto Confirm | 2026-12-10 完成 |
-| 4 | 使用者 | Google Cloud → IAM 與管理 → 服務帳戶 → `outfit-sync` →「金鑰」→ 新增金鑰 → JSON；把 `client_email`、`private_key` 貼進 PersionProjects → Edge Functions → Secrets 的 `GOOGLE_SHEETS_CLIENT_EMAIL`、`GOOGLE_SHEETS_PRIVATE_KEY`，再刪掉 JSON 檔 | |
-| 5 | 使用者 | Supabase → Account → Access Tokens → Generate new token：名稱 `Outfit-GitHub`；Resource access 選 Project → 組織 Persion → 專案 PersionProjects；Permissions 頂端維持「Preset · No access」，只展開開啟四項：Project → Project settings「Read only」、Database → Database「Read and write」、Application services → Edge Functions「Read and write」、Application services → Edge function secrets「Read only」 | |
-| 6 | 使用者 | 把 token 存成 GitHub repo `qwe953751/Outfit` 的 Actions secret `SUPABASE_ACCESS_TOKEN` | |
-| 7 | 維護者 | 執行 workflow `Deploy Outfit Backend`，需使用者當次同意 | |
-| 8 | 使用者 | 網站右上角名字 →「Google 雲端同步」輸入密碼；手機也做一次 | |
+| 4 | 使用者 | Google Cloud → IAM 與管理 → 服務帳戶 → `outfit-sync` →「金鑰」→ 新增金鑰 → JSON；把 `client_email`、`private_key` 貼進 PersionProjects → Edge Functions → Secrets 的 `GOOGLE_SHEETS_CLIENT_EMAIL`、`GOOGLE_SHEETS_PRIVATE_KEY`，再刪掉 JSON 檔 | 2026-12-11 完成 |
+| 5 | 使用者 | Supabase → Account → Access Tokens → Generate new token：名稱 `Outfit-GitHub`；Resource access 選 Project → 組織 Persion → 專案 PersionProjects；Permissions 頂端維持「Preset · No access」，只展開開啟四項：Project → Project settings「Read only」、Database → Database「Read and write」、Application services → Edge Functions「Read and write」、Application services → Edge function secrets「Read only」 | 2026-12-11 完成 |
+| 6 | 使用者 | 把 token 存成 GitHub repo `qwe953751/Outfit` 的 Actions secret `SUPABASE_ACCESS_TOKEN` | 2026-12-11 完成 |
+| 7 | 維護者 | 執行 workflow `Deploy Outfit Backend`，需使用者當次同意 | 2026-12-11 完成 |
+| 8 | 使用者 | 網站右上角「切換使用者」→「Google 雲端同步」輸入密碼；手機也做一次 | 電腦 2026-12-11 完成，手機待做 |
 
-金鑰、密碼與 token 都不要貼進對話或 repo；試算表編號只放 Supabase secret。
+金鑰、密碼與 token 都不要貼進對話或 repo；試算表編號只放 Supabase secret。早期設的 secret `OUTFIT_LOGIN_EMAIL` 已不使用，留著無害，可在 Secrets 頁刪除。
 
 ## 部署
 
