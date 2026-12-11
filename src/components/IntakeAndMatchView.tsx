@@ -40,6 +40,7 @@ interface IntakeAndMatchViewProps {
   device: DeviceTier;
   initialTab: 'upload' | 'match';
   items: WardrobeItem[];
+  cloudLinked: boolean;
   draft?: IntakeDraft;
   startLink?: IntakeLink;
   onAddItems: (drafts: NewItemDraft[], draftId?: string, link?: IntakeLink) => Promise<void>;
@@ -237,6 +238,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
   items,
   draft,
   startLink,
+  cloudLinked,
   onAddItems,
   onAddPhotos,
   onSaveDraft,
@@ -412,7 +414,9 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
             單品入庫與拍照找衣
           </h1>
           <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            照片只在這台裝置處理與保存，不會上傳。
+            {cloudLinked
+              ? '入庫後，縮小的照片會存到私人雲端空間；原始照片請留在手機或相簿。'
+              : '照片只在這台裝置處理與保存，不會上傳。'}
           </p>
         </div>
 

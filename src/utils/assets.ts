@@ -4,6 +4,8 @@ import type { PhotoRecord, PhotoSource } from '../types';
 /** `idb:<key>`（照片庫編號）→ 這次開站產生的 blob: 網址。 */
 const photoUrls = new Map<string, string>();
 
+const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+
 export function registerPhotoUrl(url: string, objectUrl: string): void {
   photoUrls.set(url, objectUrl);
 }
@@ -18,7 +20,8 @@ export function resolvedPhotoUrl(url: string): string | undefined {
  */
 export function assetUrl(path?: string): string {
   if (!path) return '';
-  if (path.startsWith('idb:')) return photoUrls.get(path) || '';
+  // 還沒從雲端下載好的照片先用透明圖，避免出現破圖。
+  if (path.startsWith('idb:')) return photoUrls.get(path) || BLANK;
   if (/^(data:|blob:|https?:\/\/)/.test(path)) return path;
   const clean = path.replace(/^\/+/, '');
   const base = import.meta.env.BASE_URL || './';

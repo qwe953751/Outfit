@@ -29,8 +29,10 @@
 - 靜態資源一律透過 `src/utils/assets.ts` 的 `assetUrl()` 解析（搭配 `vite.config.ts` 的 `base: './'`），不可寫死 `/images/...`，確保 GitHub Pages `/Outfit/` 子路徑與本機開發一致。
 - 資料存在瀏覽器 IndexedDB `outfit_wardrobe_db`（`src/utils/storage.ts`）：`state` 放快照、`photos` 放照片 Blob，照片網址寫成 `idb:<key>`，顯示時一律經 `assetUrl()`。每位使用者一份 workspace（`src/state/`）。
 - 改快照格式時要升 `schemaVersion` 並在 `src/state/migrate.ts` 補遷移；舊資料庫 `outfit_atelier_db` 只讀不寫，不可刪除。
+- 雲端同步：後端是 `supabase/functions/outfit-sync/`，部署在 Supabase 專案 PersionProjects（`nnypwnvxpktylkptdnzu`，不是 Investment 的專案），做法與 Investment 一致：網站用 publishable key 直接登入 Supabase Auth，帶 Authorization 呼叫函式，函式要求 `app_metadata.outfit_access = owner`，再用 Outfit 專屬的 Google service account（`outfit-sheet-sync` 專案，不和 Investment 共用）讀寫試算表；照片在私人 bucket `outfit-photos`。前端在 `src/cloud/`，以上次同步的 `base` 做逐列三方合併。欄位要前後端一起改（`tests/cloud.test.mjs` 會比對）。部署一律走 GitHub Actions `deploy-supabase.yml`（repo secret `SUPABASE_ACCESS_TOKEN` 只管 PersionProjects，不和 Investment 共用）；部署與改 secrets 要使用者當次同意，後端沒部署成功就不發布依賴它的前端。設定見 `Doc/Google雲端設定.md`。
+- 使用者的資料夾、試算表編號、金鑰與密碼都不可寫進 repo（repo 是公開的）。本機測試用 `node tests/support/fake-cloud.mjs`。
 - 搭配與續聊由 `src/engine/` 的規則引擎產生，拍照找衣用顏色與輪廓比對；兩者都不是 AI 模型。介面不可顯示沒有真的發生的狀態（例如已同步 Drive、AI 已看圖）。
-- 後續串接 Google Drive / Google Sheets 與視覺 AI 模型 API（見 `Doc/TODO.md`）時，所有憑證與金鑰不可進入前端程式碼或 git repository。
+- 後續串接 Google Drive / Google Sheets 與視覺 AI 模型 API（見 `Doc/TODO.md`）時，所有憑證與金鑰不可進入前端程式碼或 git repository。唯一例外是 Supabase publishable key，它設計上就是公開的（同 Investment）。
 
 ## Skills
 

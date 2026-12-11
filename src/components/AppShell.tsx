@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { NavPage, UserProfile } from '../types';
 import type { SaveStatus } from '../state/useAppData';
+import type { CloudState } from '../cloud/useCloudSync';
 
 export type DeviceTier = 'mobile' | 'tablet' | 'desktop';
 
@@ -20,6 +21,7 @@ interface AppShellProps {
   currentUser: UserProfile;
   photoCount: number;
   saveStatus: SaveStatus;
+  cloud: CloudState;
   selectedCount: number;
   onOpenAccountModal: () => void;
   children: React.ReactNode;
@@ -40,6 +42,8 @@ const NAV_ITEMS: {
   { id: 'notes', index: '06', label: '筆記', shortLabel: '筆記', Icon: ClipboardList },
 ];
 
+const CLOUD_LABEL = { off: '已存於本機', idle: '已同步雲端', syncing: '同步中', pending: '待同步', login: '', error: '', loss: '' };
+
 export const AppShell: React.FC<AppShellProps> = ({
   device,
   activePage,
@@ -47,12 +51,25 @@ export const AppShell: React.FC<AppShellProps> = ({
   currentUser,
   photoCount,
   saveStatus,
+  cloud,
   selectedCount,
   onOpenAccountModal,
   children,
 }) => {
   const isMobile = device === 'mobile';
   const isDesktop = device === 'desktop';
+
+  // 需要使用者注意的狀態，手機版也要看得到。
+  const warn =
+    saveStatus === 'failed'
+      ? '儲存失敗'
+      : cloud.kind === 'login'
+        ? '請重新登入雲端'
+        : cloud.kind === 'error'
+          ? '未同步'
+          : cloud.kind === 'loss'
+            ? '同步暫停'
+            : '';
 
   return (
     <div className="min-h-screen ui-canvas flex flex-col">
@@ -114,24 +131,24 @@ export const AppShell: React.FC<AppShellProps> = ({
 
           {/* Right: 本機儲存狀態 + User Switcher */}
           <div className="flex items-center gap-3">
-            {(isDesktop || saveStatus === 'failed') && (
+            {(isDesktop || warn) && (
               <div
                 className={`flex items-center gap-1.5 text-[11px] ${
-                  saveStatus === 'failed'
+                  warn
                     ? 'font-semibold text-[var(--warn)]'
                     : 'hidden border-r border-[var(--border-subtle)] pr-3 text-[var(--text-muted)] xl:flex'
                 }`}
-                title="資料存在這台裝置的瀏覽器，尚未同步到 Google Drive"
+                title={cloud.kind === 'off' ? '資料只存在這台裝置的瀏覽器' : '和你的 Google 試算表同步'}
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    saveStatus === 'failed' ? 'bg-[var(--warn)]' : 'bg-[var(--ok)]'
+                    warn ? 'bg-[var(--warn)]' : 'bg-[var(--ok)]'
                   }`}
                 />
                 <span>
-                  {saveStatus === 'failed' ? '儲存失敗' : saveStatus === 'saving' ? '儲存中' : '已存於本機'}
+                  {warn || (saveStatus === 'saving' ? '儲存中' : CLOUD_LABEL[cloud.kind])}
                 </span>
-                {saveStatus !== 'failed' && (
+                {!warn && (
                   <span className="ui-mono text-[var(--text-secondary)]">{photoCount} 張照片</span>
                 )}
               </div>

@@ -1,0 +1,5 @@
+# 部署在 Supabase 專案 PersionProjects（nnypwnvxpktylkptdnzu）。
+# 函式自行驗證登入；網站用 text/plain 送出，不帶 Authorization 標頭。
+[functions.outfit-sync]
+entrypoint = './functions/outfit-sync/index.js'
+verify_jwt = false

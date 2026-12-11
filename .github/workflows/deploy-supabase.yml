@@ -1,0 +1,78 @@
+name: Deploy Outfit Backend
+
+# 部署 Edge Function outfit-sync 到 Supabase 專案 PersionProjects，並給登入帳號 Outfit 權限。
+# 需要 repo secret SUPABASE_ACCESS_TOKEN：只能管理 PersionProjects 的 Supabase access token，
+# 不和 Investment 共用。Google 金鑰與試算表編號只放在 Supabase 的 Edge Function secrets。
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: 這次部署的原因
+        required: false
+        default: 手動部署 outfit-sync
+
+permissions:
+  contents: read
+
+concurrency:
+  group: outfit-deploy-supabase
+  cancel-in-progress: false
+
+env:
+  PROJECT_REF: nnypwnvxpktylkptdnzu
+  LOGIN_EMAIL: frank@outfit.local
+
+jobs:
+  deploy:
+    name: 測試、部署並核對 outfit-sync
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 確認 token 已設定
+        run: |
+          [ -n "$SUPABASE_ACCESS_TOKEN" ] || { echo "::error::repo secret SUPABASE_ACCESS_TOKEN 沒有設定"; exit 1; }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: 測試（失敗就不部署）
+        run: |
+          npm ci
+          npm test
+
+      - name: 確認 Edge Function secrets 都在
+        run: |
+          names=$(curl -sSf -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            "https://api.supabase.com/v1/projects/$PROJECT_REF/secrets" | jq -r '.[].name')
+          for n in GOOGLE_SHEETS_CLIENT_EMAIL GOOGLE_SHEETS_PRIVATE_KEY OUTFIT_SPREADSHEET_ID; do
+            grep -qx "$n" <<<"$names" || { echo "::error::PersionProjects 缺少 secret $n"; exit 1; }
+          done
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.116.0
+
+      - name: 部署 outfit-sync
+        run: supabase functions deploy outfit-sync --project-ref "$PROJECT_REF" --use-api
+
+      - name: 給登入帳號 Outfit 權限
+        run: |
+          jq -n --arg email "$LOGIN_EMAIL" '{query: ("update auth.users set raw_app_meta_data = coalesce(raw_app_meta_data, '"'"'{}'"'"'::jsonb) || '"'"'{\"outfit_access\":\"owner\"}'"'"' where email = '"'"'" + $email + "'"'"' returning email")}' > grant.json
+          result=$(curl -sSf -X POST -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" -H "Content-Type: application/json" \
+            --data-binary @grant.json "https://api.supabase.com/v1/projects/$PROJECT_REF/database/query")
+          [ "$(jq length <<<"$result")" = 1 ] || { echo "::error::找不到 $LOGIN_EMAIL，請先在 Authentication → Users 建立"; exit 1; }
+
+      - name: 核對部署結果
+        run: |
+          info=$(curl -sSf -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            "https://api.supabase.com/v1/projects/$PROJECT_REF/functions/outfit-sync")
+          jq '{slug, version, status, verify_jwt}' <<<"$info"
+          [ "$(jq -r .status <<<"$info")" = ACTIVE ] && [ "$(jq -r .verify_jwt <<<"$info")" = false ]
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "https://$PROJECT_REF.supabase.co/functions/v1/outfit-sync" -d '{}')
+          echo "沒登入呼叫：HTTP $code（應為 401）"
+          [ "$code" = 401 ]

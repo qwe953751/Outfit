@@ -242,6 +242,18 @@ export type SiteNote = SiteNoteContent & {
   updatedAt: string;
 };
 
+export interface CloudLink {
+  /** 這次登入的編號，換新憑證時不變。空字串＝登入已失效，要重新輸入密碼。 */
+  loginId: string;
+  access: string;
+  refresh: string;
+  name: string;
+  sheetUrl: string;
+  /** 上次同步完的內容，用來分辨是哪一邊改的。 */
+  base: import('./cloud/rows').RowSet;
+  lastSyncAt?: string;
+}
+
 export interface AppData {
   schemaVersion: 4;
   savedAt: string;
@@ -251,4 +263,6 @@ export interface AppData {
   notes: SiteNote[];
   /** 使用者手動指定的城市；沒有就自動定位。 */
   city?: SavedCity;
+  /** 各衣櫃的雲端連結。和衣櫃同一份存檔，基準不會跟資料脫節；備份檔不含這段。 */
+  cloud?: Record<string, CloudLink>;
 }

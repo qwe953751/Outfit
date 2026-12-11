@@ -129,6 +129,7 @@ function fromWorkspaces(raw: Loose): AppData | null {
     profiles,
     workspaces,
     notes: list<unknown>(raw.notes).filter(isSiteNote),
+    cloud: isObject(raw.cloud) ? (raw.cloud as unknown as AppData['cloud']) : undefined,
     city: isObject(raw.city) ? (raw.city as unknown as AppData['city']) : undefined,
   };
 }

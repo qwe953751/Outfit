@@ -89,6 +89,29 @@ function readLegacySnapshot(): Promise<unknown> {
 
 /* ---------- 照片 ---------- */
 
+/** 雲端照片以內容雜湊當編號：同一張照片在任何裝置都是同一個編號，重傳不會重複。 */
+export async function contentKey(blob: Blob): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export const readPhoto = (key: string) => read<Blob>(PHOTO_STORE, key);
+
+/** 存入從雲端下載的照片：先核對內容和編號相符，寫入後讀回核對大小。 */
+export async function storeCloudPhoto(blob: Blob, key: string): Promise<void> {
+  if ((await contentKey(blob)) !== key) throw new Error('下載的照片內容不符');
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(PHOTO_STORE, 'readwrite');
+    tx.objectStore(PHOTO_STORE).put(blob, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  const stored = await read<Blob>(PHOTO_STORE, key);
+  if (!stored || stored.size !== blob.size) throw new Error('照片寫入後核對不符');
+  registerPhotoUrl(`idb:${key}`, URL.createObjectURL(stored));
+}
+
 /** 對資料中每一個照片網址套用轉換（單品、靈感、實穿共用一條路徑，避免漏掉其中一種）。 */
 async function mapPhotoUrls(
   data: AppData,
@@ -182,7 +205,7 @@ export async function commitAppData(
         if (raw !== undefined && !current) throw new Error('本機資料格式無法辨識');
         next = apply(current);
         if (next === current) return;
-        for (const { url, blob } of photos) tx.objectStore(PHOTO_STORE).add(blob, url.slice(4));
+        for (const { url, blob } of photos) tx.objectStore(PHOTO_STORE).put(blob, url.slice(4));
         next = { ...next, savedAt: new Date().toISOString() };
         state.put(next, STATE_KEY);
         wrote = true;
@@ -240,7 +263,7 @@ export async function requestPersistentStorage(): Promise<void> {
 
 /* ---------- 備份 ---------- */
 
-function blobToDataUrl(blob: Blob): Promise<string> {
+export function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
@@ -257,11 +280,14 @@ export async function buildBackup(data: AppData): Promise<Blob> {
     if (!blob) throw new Error('有照片讀不到，備份未產生');
     return blobToDataUrl(blob);
   });
-  return new Blob([JSON.stringify({ ...full, savedAt: new Date().toISOString() })], {
+  // 登入憑證不能跟著備份檔外流。
+  return new Blob([JSON.stringify({ ...full, cloud: undefined, savedAt: new Date().toISOString() })], {
     type: 'application/json',
   });
 }
 
 export async function readBackup(file: File): Promise<AppData | null> {
-  return normalizeSnapshot(JSON.parse(await file.text()));
+  const data = normalizeSnapshot(JSON.parse(await file.text()));
+  // 雲端登入憑證不跟著備份檔走。
+  return data ? { ...data, cloud: undefined } : null;
 }

@@ -12,6 +12,13 @@ export function useAppData() {
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
   const channel = useRef<BroadcastChannel | null>(null);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
+  // 最近一次存好或讀到的快照；雲端同步在非同步流程中用它拿當下最新的資料。
+  const latest = useRef(data);
+  const show = useCallback((next: AppData) => {
+    latest.current = next;
+    setSnapshot(next);
+  }, []);
+  const getData = useCallback(() => latest.current, []);
 
   const enqueue = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
     const result = queue.current.then(task);
@@ -24,14 +31,14 @@ export function useAppData() {
     try {
       const saved = await write();
       await registerStoredPhotos(saved);
-      setSnapshot(saved);
+      show(saved);
       setSaveStatus('saved');
       channel.current?.postMessage('saved');
     } catch (error) {
       setSaveStatus('failed');
       throw error;
     }
-  }), [enqueue]);
+  }), [enqueue, show]);
 
   const commit = useCallback((change: Change, photos?: PendingPhoto[]) =>
     persist(() => commitAppData((current) => change(current ?? initialAppData()), photos)), [persist]);
@@ -46,7 +53,7 @@ export function useAppData() {
     let active = true;
     const reload = async () => {
       const saved = await loadAppData();
-      if (active && saved) setSnapshot(saved);
+      if (active && saved) show(saved);
     };
     void enqueue(reload)
       .then(() => active && setStatus('ready'))
@@ -59,7 +66,7 @@ export function useAppData() {
       bc?.close();
       channel.current = null;
     };
-  }, [enqueue]);
+  }, [enqueue, show]);
 
   const commitWorkspace = useCallback(
     (profileId: string, update: (ws: Workspace) => Workspace, photos?: PendingPhoto[]) =>
@@ -74,5 +81,5 @@ export function useAppData() {
     [commit]
   );
 
-  return { data, setData, status, saveStatus, commitWorkspace, restore, commit };
+  return { data, getData, setData, status, saveStatus, commitWorkspace, restore, commit };
 }

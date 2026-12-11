@@ -4,9 +4,9 @@
 
 | # | 待辦 | 狀態 |
 |---|---|---|
-| 1 | [Google Drive / Sheets 真實授權與後端自動建檔](#1-google-drive--sheets-真實授權與後端自動建檔) | ⚪ 未開始 |
+| 1 | [Google Drive / Sheets 真實授權與後端自動建檔](#1-google-drive--sheets-真實授權與後端自動建檔) | 🟡 程式完成，待部署與實測 |
 | 2 | [視覺 AI 模型全圖推薦與拍照找衣實測串接](#2-視覺-ai-模型全圖推薦與拍照找衣實測串接) | ⚪ 未開始 |
-| 3 | [獨立帳號密碼後端驗證與多使用者隔離](#3-獨立帳號密碼後端驗證與多使用者隔離) | ⚪ 未開始 |
+| 3 | [獨立帳號密碼後端驗證與多使用者隔離](#3-獨立帳號密碼後端驗證與多使用者隔離) | 🟡 隨 #1 完成，待實測 |
 | 4 | [HEIC 手機原圖後端轉檔與衍生快取驗證](#4-heic-手機原圖後端轉檔與衍生快取驗證) | ⚪ 未開始 |
 
 ---
@@ -16,10 +16,14 @@
 ### 已討論的結論
 - 依 `Doc/plan/Outfit_專案計劃與驗收_v1.5.md`（F06 / F09 / F10），原圖保存於私人 Google Drive（`單品原圖／`、`靈感原圖／`、`實穿原圖／`），正式文字資料寫入同層的原生 Google 試算表「Outfit 衣櫃資料」。
 - 目前 IndexedDB 以同一交易保存照片與紀錄。每位使用者都有獨立的衣櫃與入庫草稿。接上後端時可使用含壓縮照片的 JSON 備份匯入，原圖需另行提供。
+- 後端採和 Investment 相同的做法（使用者 2026-12-08 指定）：Supabase Edge Function 用 service account 金鑰讀寫試算表，部署在使用者指定的專案 PersionProjects。設定見 [Google雲端設定.md](Google雲端設定.md)。
+- 照片存 Supabase 私人 bucket，只存縮小版；service account 沒有 Drive 空間，不能把原圖放進個人雲端硬碟。
+- 同步單品、照片、靈感、搭配、實穿與偏好；對話、今日條件、提案、入庫草稿與筆記不同步。
 
 ### 尚未討論的
-- 後端主機選型（Cloud Run / Cloudflare Workers / Render 等）與部署帳號。
-- Frank 實際專用 Drive 資料夾編輯分享連結與 Google Cloud OAuth 專案設定。
+- 待部署後，用真的試算表與 iPhone 驗證上傳、同步速度與額度。
+- 原圖是否要存進 Drive（F09）：需要另外設定使用者本人的 Google OAuth 授權。
+- ChatSessions、Messages、Runs、Feedback 分頁還沒做；搭配單品目前存在 Outfits 的 `slots_json`，沒有獨立的 OutfitItems 分頁。
 
 ---
 
@@ -42,10 +46,11 @@
 ### 已討論的結論
 - 入口預選 Frank，每位使用者以獨立網站密碼登入，後端依 `profile_id` 隔離各自綁定的 Drive、Sheets、圖片快取與 AI 任務（F08 / F10）。
 - 目前由右上角「切換使用者」選擇各自的本機衣櫃。F08 的密碼登入與跨使用者存取權限需搭配後端及資料來源上線驗收。
+- 雲端登入：密碼由 Supabase Auth 驗證，網站直接登入（同 Investment）；函式只接受 `app_metadata.outfit_access = owner` 的帳號。目前一個帳號對應一份試算表。
 - 密碼雜湊與 Google OAuth 憑證須存放於後端，不可寫入前端靜態站或 repo。
 
 ### 尚未討論的
-- 密碼雜湊與 session 儲存位置（後端輕量資料庫或 KV），以及首次啟用帳號的一次性設定連結寄送方式。
+- 朋友使用時要加帳號與試算表的對應，等真的有朋友要用再做。
 
 ---
 

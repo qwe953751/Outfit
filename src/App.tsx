@@ -40,6 +40,7 @@ import {
 import type { ProcessedPhoto } from './utils/assets';
 import { buildBackup, pendingPhoto, readBackup, requestPersistentStorage } from './utils/storage';
 import { useAppData } from './state/useAppData';
+import { useCloudSync } from './cloud/useCloudSync';
 import {
   allPhotoIds,
   emptyWorkspace,
@@ -181,7 +182,7 @@ function linkIntake(ws: Workspace, target: IntakeLink | undefined, item: Wardrob
 }
 
 export function App() {
-  const { data, setData, status, saveStatus, commitWorkspace, restore, commit } = useAppData();
+  const { data, getData, setData, status, saveStatus, commitWorkspace, restore, commit } = useAppData();
   const [windowWidth, setWindowWidth] = useState(window.innerWidth);
   const [activePage, setActivePage] = useState<NavPage>(notesTab === 'my' || notesTab === 'exceptions' ? 'notes' : 'workbench');
   const [intakeTab, setIntakeTab] = useState<'upload' | 'match'>('upload');
@@ -224,6 +225,7 @@ export function App() {
     setFocusedInspirationId(undefined);
   }, [profileId]);
 
+  const cloud = useCloudSync(data, commit, getData, profileId, status === 'ready');
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3600);
@@ -724,13 +726,14 @@ export function App() {
   };
 
   const handleImport = async (file: File) => {
-    if (!window.confirm('匯入會取代這個瀏覽器目前的衣櫃與筆記。建議先匯出備份，確定要繼續嗎？')) return;
+    if (!window.confirm('匯入會取代這個瀏覽器目前的衣櫃與筆記，並解除雲端連結（雲端資料不變）。建議先匯出備份，確定要繼續嗎？')) return;
     try {
       const restored = await readBackup(file);
       if (!restored) {
         showToast('不是 Outfit 備份檔，沒有變更任何資料');
         return;
       }
+      cloud.signOutAll();
       await restore(restored);
       showToast('已還原備份');
     } catch {
@@ -739,8 +742,9 @@ export function App() {
   };
 
   const handleReset = async () => {
-    if (!window.confirm('重設會清除這個瀏覽器的衣櫃與筆記，回到示範資料，而且無法復原。確定嗎？')) return;
+    if (!window.confirm('重設會清除這個瀏覽器的衣櫃與筆記，回到示範資料，而且無法復原。雲端連結會解除，雲端資料不變。確定嗎？')) return;
     try {
+      cloud.signOutAll();
       await commit((current) => ({ ...initialAppData(), city: current.city }));
       showToast('已回到示範資料');
     } catch {
@@ -780,6 +784,7 @@ export function App() {
         currentUser={profile}
         photoCount={photoCount}
         saveStatus={saveStatus}
+        cloud={cloud.state}
         selectedCount={ws.constraints.length}
         onOpenAccountModal={() => setAccountOpen(true)}
       >
@@ -873,6 +878,7 @@ export function App() {
             onSaveDraft={handleSaveDraft}
             onDiscardDraft={(id) => save((w) => w.intakeDraft?.id === id ? { ...w, intakeDraft: undefined } : w)}
             onFindManually={() => navigate('wardrobe')}
+            cloudLinked={Boolean(cloud.link)}
             onAddItems={handleAddItems}
             onAddPhotos={handleAddPhotos}
             onSelectForToday={(id) => {
@@ -1038,6 +1044,15 @@ export function App() {
         profiles={data.profiles}
         workspaces={data.workspaces}
         currentUser={profile}
+        cloud={{
+          link: cloud.link,
+          state: cloud.state,
+          onConnect: cloud.connect,
+          onSync: (mode) => void cloud.sync(mode),
+          onDisconnect: () => {
+            if (window.confirm('解除後這台的改動不會再同步；這台和雲端的資料都會保留。確定嗎？')) void cloud.disconnect();
+          },
+        }}
         hasDemo={hasDemoContent(ws)}
         onClearDemo={handleClearDemo}
         onSwitchUser={(id) => {

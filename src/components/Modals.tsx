@@ -24,6 +24,7 @@ import type {
 } from '../types';
 import { assetUrl, mainPhoto, processPhoto, type ProcessedPhoto } from '../utils/assets';
 import { hexFromColorName } from '../engine/color';
+import { CloudPanel, type CloudPanelProps } from './CloudPanel';
 import { SLOT_CATEGORY } from '../engine/followup';
 
 const CATEGORIES: CategoryType[] = ['外套', '上衣', '褲裙', '洋裝', '鞋', '包', '配件'];
@@ -489,7 +490,7 @@ export const UnownedItemModal: React.FC<{
 
 /* =========================================================
    3. ACCOUNT MODAL (切換衣櫃、備份)
-   密碼登入與 Google 綁定需要後端；前端驗證密碼沒有保護效果，所以不做假的。
+   密碼由使用者自己的 Google 後端驗證，前端不保存也不比對密碼。
    ========================================================= */
 export const AccountModal: React.FC<{
   open: boolean;
@@ -497,6 +498,7 @@ export const AccountModal: React.FC<{
   profiles: UserProfile[];
   workspaces: Record<string, Workspace>;
   currentUser: UserProfile;
+  cloud: CloudPanelProps;
   hasDemo: boolean;
   onClearDemo: () => void;
   onSwitchUser: (profileId: string) => void;
@@ -510,6 +512,7 @@ export const AccountModal: React.FC<{
   profiles,
   workspaces,
   currentUser,
+  cloud,
   hasDemo,
   onClearDemo,
   onSwitchUser,
@@ -605,14 +608,28 @@ export const AccountModal: React.FC<{
           </form>
         </div>
 
+        <CloudPanel key={currentUser.profileId} {...cloud} />
+
         <details className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs space-y-2">
           <summary className="cursor-pointer font-semibold">本機資料與備份</summary>
-          <div className="font-semibold">資料只存在這台裝置的這個瀏覽器</div>
+          <div className="font-semibold">
+            {cloud.link ? '這台裝置上的資料' : '資料只存在這台裝置的這個瀏覽器'}
+          </div>
           <ul className="list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-            <li>手機和電腦不會自動同步；換裝置請匯出備份再匯入。</li>
-            <li>清除瀏覽資料會一起刪掉。iPhone 的 Safari 若連續多天沒開這個網站，也可能自動清除，請定期匯出。</li>
-            <li>網站只留縮小後的照片，原始照片請保留在手機或相簿。</li>
-            <li>還沒有密碼：能用這個瀏覽器的人都看得到這裡的衣櫃。</li>
+            {cloud.link ? (
+              <>
+                <li>對話、今日條件、提案、入庫草稿和筆記只留在這台；衣櫃、靈感、搭配、實穿和偏好會同步。</li>
+                <li>雲端只存縮小後的照片，原始照片請保留在手機或相簿。</li>
+                <li>登入後，能用這個瀏覽器的人都看得到衣櫃。借用的電腦用完請按「全部重設」。</li>
+              </>
+            ) : (
+              <>
+                <li>手機和電腦不會自動同步；換裝置請連結雲端，或匯出備份再匯入。</li>
+                <li>清除瀏覽資料會一起刪掉。iPhone 的 Safari 若連續多天沒開這個網站，也可能自動清除，請定期匯出。</li>
+                <li>網站只留縮小後的照片，原始照片請保留在手機或相簿。</li>
+                <li>沒有密碼：能用這個瀏覽器的人都看得到這裡的衣櫃。</li>
+              </>
+            )}
           </ul>
           <input
             ref={backupInputRef}
