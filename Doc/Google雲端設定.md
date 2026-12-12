@@ -25,7 +25,7 @@
 | 5 | 使用者 | Supabase → Account → Access Tokens → Generate new token：名稱 `Outfit-GitHub`；Resource access 選 Project → 組織 Persion → 專案 PersionProjects；Permissions 頂端維持「Preset · No access」，只展開開啟四項：Project → Project settings「Read only」、Database → Database「Read and write」、Application services → Edge Functions「Read and write」、Application services → Edge function secrets「Read only」 | 2026-12-11 完成 |
 | 6 | 使用者 | 把 token 存成 GitHub repo `qwe953751/Outfit` 的 Actions secret `SUPABASE_ACCESS_TOKEN` | 2026-12-11 完成 |
 | 7 | 維護者 | 執行 workflow `Deploy Outfit Backend`，需使用者當次同意 | 2026-12-11 完成 |
-| 8 | 使用者 | 右上角「切換使用者」→ 選 Frank（或「登入其他帳號」填 `frank`）→ 輸入密碼；手機也做一次，之後兩邊都自動登入 | 電腦 2026-12-11 已驗證正式站登入並雙向同步；新版帳號流程待發布，手機待驗收 |
+| 8 | 使用者 | 右上角「切換使用者」→ 選 Frank（或「登入其他帳號」填 `frank`）→ 輸入密碼；手機也做一次，之後兩邊都自動登入 | 電腦 2026-12-11 已驗證正式站登入並雙向同步；2026-12-12 新版帳號流程發布後每台要重新輸入一次密碼，手機待驗收 |
 
 金鑰、密碼與 token 都不要貼進對話或 repo；試算表編號只放 Supabase（Frank 的在 secret，其他帳號的在各自的 `app_metadata`）。
 
