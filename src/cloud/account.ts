@@ -1,7 +1,7 @@
-import type { AppData, CloudLink } from '../types';
-import { demoWorkspace, emptyWorkspace, GUEST_PROFILE, nextId, removeDemoContent } from '../state/workspace.ts';
+import type { AppData, CloudLink, UserProfile, Workspace } from '../types';
+import { demoWorkspace, emptyWorkspace, GUEST_PROFILE, isGuest, nextId, removeDemoContent } from '../state/workspace.ts';
 import { emptyRows } from './rows.ts';
-import type { LoginResult, Me } from './client';
+import type { DirectoryEntry, LoginResult, Me } from './client';
 
 /**
  * 使用者與帳號：
@@ -108,4 +108,63 @@ export function forget(prev: AppData, profileId: string): AppData {
     cloud,
     currentUserId: prev.currentUserId === profileId ? GUEST_PROFILE.profileId : prev.currentUserId,
   };
+}
+
+export interface SwitcherRow {
+  key: string;
+  name: string;
+  initials: string;
+  detail: string;
+  guest: boolean;
+  isCurrent: boolean;
+  email?: string;
+  role?: 'owner' | 'member';
+}
+
+/**
+ * 切換畫面的清單：訪客，再來是後端的每個帳號（這台登入過的沿用本機名稱），
+ * 最後是讀不到清單時這台記得的帳號。別人的衣櫃要輸入密碼才看得到，連件數都不顯示。
+ */
+export function switcherRows(
+  profiles: UserProfile[],
+  workspaces: Record<string, Workspace>,
+  currentId: string,
+  accounts: NonNullable<AppData['cloud']>,
+  directory: DirectoryEntry[] | null
+): SwitcherRow[] {
+  const local = (p: UserProfile): SwitcherRow => {
+    const link = accounts[p.profileId];
+    const isCurrent = p.profileId === currentId;
+    const ws = workspaces[p.profileId];
+    const guest = isGuest(p.profileId);
+    const account = link?.email.split('@')[0];
+    return {
+      key: guest ? 'guest' : link!.email.toLowerCase(),
+      name: p.displayName,
+      initials: p.avatarInitials,
+      guest,
+      isCurrent,
+      email: link?.email,
+      role: link?.role,
+      detail: guest
+        ? `不用密碼 · 只存在這台 · ${ws?.items.length ?? 0} 件單品`
+        : isCurrent
+          ? `帳號 ${account} · ${ws?.items.length ?? 0} 件單品 · ${link?.sheetUrl ? '已綁定試算表' : '只存在這台'}`
+          : `帳號 ${account}`,
+    };
+  };
+  const rows = profiles.filter((p) => isGuest(p.profileId) || accounts[p.profileId]).map(local);
+  const guestRows = rows.filter((r) => r.guest);
+  const known = new Map(rows.filter((r) => !r.guest).map((r) => [r.key, r]));
+  const listed = (directory ?? []).map((entry): SwitcherRow => {
+    const email = `${entry.account}@outfit.local`.toLowerCase();
+    const mine = known.get(email);
+    known.delete(email);
+    return mine
+      ? { ...mine, role: entry.role }
+      : { key: email, name: entry.name, initials: initials(entry.name), detail: `帳號 ${entry.account}`, guest: false, isCurrent: false, email, role: entry.role };
+  });
+  // 清單讀到了卻沒有的本機帳號（已被刪除）仍列出，登入時會看到原因；目前使用者永遠排最前面。
+  const all = [...guestRows, ...listed, ...known.values()];
+  return [...all.filter((r) => r.isCurrent), ...all.filter((r) => !r.isCurrent)];
 }

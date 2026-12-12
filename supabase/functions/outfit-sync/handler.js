@@ -26,6 +26,7 @@ const ACCOUNT_DOMAIN = 'outfit.local';
 const ROLES = ['owner', 'member'];
 /** 帳號（含 Frank）未滿這個數量時誰都能自己註冊；滿了只有 owner 能再新增。 */
 export const OPEN_SIGNUP_LIMIT = 10;
+const PUBLIC_ACTIONS = ['register', 'directory'];
 const MIN_PASSWORD = 6;
 const MAX_PHOTO = 3 * 1024 * 1024;
 const PAGE = 1000;
@@ -369,6 +370,14 @@ export function createHandler(env, request = fetch) {
       return { account: id, email };
     },
 
+    /** 切換使用者畫面要列出能登入的帳號：不用登入，所以只給顯示名稱、帳號與角色，不給試算表、編號或時間。 */
+    async directory() {
+      const users = await outfitUsers();
+      const rank = (u) => (roleOf(u) === 'owner' ? 0 : 1);
+      users.sort((a, b) => rank(a) - rank(b) || String(a.created_at ?? '').localeCompare(String(b.created_at ?? '')));
+      return { users: users.map((u) => ({ account: accountOf(u), name: nameOf(u), role: roleOf(u) })) };
+    },
+
     /** 登入後問一次：角色、顯示名稱、有沒有綁定試算表。不碰 Google，沒綁定也能用。 */
     async me(_, { user, sheet }) {
       return {
@@ -537,8 +546,8 @@ export function createHandler(env, request = fetch) {
       if (req.method !== 'POST') throw new Fail('bad_request', 'Outfit 後端運作中');
       const authorization = req.headers.get('authorization') ?? '';
       const body = await req.json().catch(() => ({}));
-      // 只有註冊不用登入；帶了憑證就一定要有效，owner 才不會被當成訪客。
-      const user = body.action === 'register' && !authorization ? null : await currentUser(authorization);
+      // 只有註冊和帳號清單不用登入；帶了憑證就一定要有效，owner 才不會被當成訪客。
+      const user = PUBLIC_ACTIONS.includes(body.action) && !authorization ? null : await currentUser(authorization);
       if (!Object.hasOwn(actions, body.action)) throw new Fail('bad_request', '不認得的要求');
       out = await actions[body.action](body, user ? { user, sheet: sheetOf(user), dir: photoDir(user) } : {});
     } catch (e) {

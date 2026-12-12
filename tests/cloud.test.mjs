@@ -6,8 +6,8 @@ import { TABLES } from '../supabase/functions/outfit-sync/handler.js';
 import { COLUMNS, emptyRows, fromRows, indexRows, sameRows, toRows } from '../src/cloud/rows.ts';
 import { diffRows, forgetMissing, replaceValues, resolveCollisions, suspiciousLoss, threeWay } from '../src/cloud/merge.ts';
 import { OPEN_SIGNUP_LIMIT } from '../supabase/functions/outfit-sync/handler.js';
-import { CloudError, login, lostLogin, register, session, SUPABASE } from '../src/cloud/client.ts';
-import { applyMe, forget, needsLogin, setSheet, signIn, signOut } from '../src/cloud/account.ts';
+import { CloudError, directory, login, lostLogin, register, session, SUPABASE } from '../src/cloud/client.ts';
+import { applyMe, forget, needsLogin, setSheet, signIn, signOut, switcherRows } from '../src/cloud/account.ts';
 import { demoWorkspace, emptyWorkspace, hasDemoContent, initialAppData } from '../src/state/workspace.ts';
 
 const hex = (c) => c.repeat(64);
@@ -219,6 +219,54 @@ test('註冊：訪客能建立帳號，滿 10 個後只有管理者能新增；�
   const frank = await login('frank', 'correct-horse');
   await session(frank).register({ account: 'late', password: 'secret1', name: '' });
   assert.ok(b.state.users['late@outfit.local']);
+});
+
+test('帳號清單：不用登入就能讀，只有顯示名稱、帳號與角色，管理者排第一；沒有 Outfit 權限的帳號不列', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  b.addUser('amy@outfit.local', 'amy-pass', { outfit_access: 'member', outfit_sheet: 'AMY_SECRET_BOOK' }, { outfit_name: 'Amy' });
+  await register({ account: 'ben', password: 'secret1', name: '' });
+  const users = await directory();
+  assert.deepEqual(users, [
+    { account: 'frank', name: 'Frank', role: 'owner' },
+    { account: 'amy', name: 'Amy', role: 'member' },
+    { account: 'ben', name: 'ben', role: 'member' },
+  ]);
+  assert.doesNotMatch(JSON.stringify(users), /AMY_SECRET_BOOK|other@project|@outfit\.local|"id"/);
+  // 登入中呼叫也一樣能讀；帶了無效憑證則照常擋下。
+  const amy = await login('amy', 'amy-pass');
+  assert.equal((await b.raw({ action: 'directory' }, amy.access)).users.length, 3);
+  assert.equal((await b.raw({ action: 'directory' }, 'bad-token')).status, 401);
+});
+
+test('切換畫面清單：列出訪客和每個帳號（沒在這台登入過的也有），目前使用者排第一，別人只顯示帳號', () => {
+  const result = (email, over = {}) => ({
+    access: `a-${email}`, refresh: `r-${email}`, email, account: email.split('@')[0], name: email.split('@')[0],
+    role: 'member', sheetUrl: '', serviceAccount: '', ...over,
+  });
+  const dir = [
+    { account: 'frank', name: 'Frank', role: 'owner' },
+    { account: 'amy', name: 'Amy', role: 'member' },
+  ];
+  // 全新手機：只有訪客，清單裡的帳號全部列出，點了只要輸入密碼。
+  let data = initialAppData();
+  let rows = switcherRows(data.profiles, data.workspaces, data.currentUserId, data.cloud ?? {}, dir);
+  assert.deepEqual(rows.map((r) => [r.name, r.isCurrent, r.email ?? '', r.detail]), [
+    ['訪客', true, '', '不用密碼 · 只存在這台 · 11 件單品'],
+    ['Frank', false, 'frank@outfit.local', '帳號 frank'],
+    ['Amy', false, 'amy@outfit.local', '帳號 amy'],
+  ]);
+  // 讀不到清單時只列這台記得的。
+  assert.deepEqual(switcherRows(data.profiles, data.workspaces, data.currentUserId, {}, null).map((r) => r.name), ['訪客']);
+  // Amy 在這台登入後：她排第一、沿用本機名稱、不重複出現；登出的 Frank 不顯示件數。
+  data = signIn(data, result('amy@outfit.local', { name: 'Amy' }));
+  rows = switcherRows(data.profiles, data.workspaces, data.currentUserId, data.cloud ?? {}, dir);
+  assert.deepEqual(rows.map((r) => [r.name, r.isCurrent]), [['Amy', true], ['訪客', false], ['Frank', false]]);
+  assert.match(rows[0].detail, /^帳號 amy · \d+ 件單品 · 只存在這台$/);
+  assert.equal(rows[2].role, 'owner');
+  // 這台記得、但清單已經沒有的帳號（被刪了）仍列出，登入時會看到原因。
+  rows = switcherRows(data.profiles, data.workspaces, data.currentUserId, data.cloud ?? {}, [dir[0]]);
+  assert.deepEqual(rows.map((r) => r.name), ['Amy', '訪客', 'Frank']);
 });
 
 test('註冊時填的試算表：打不開就不建立帳號；打得開就存進帳號設定並建好分頁', async (t) => {

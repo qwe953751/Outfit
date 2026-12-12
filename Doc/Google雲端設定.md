@@ -4,7 +4,7 @@
 
 | 環節 | 做法 |
 |---|---|
-| 帳號 | 每位使用者一個帳號（3～20 個英文字母或數字，Supabase Auth 裡是「帳號@outfit.local」），密碼就是這個帳號的密碼。沒登入時是訪客（不用密碼、示範資料、只存在那台）。帳號未滿 10 個（含 Frank）時誰都能在網站「新增使用者」，滿了只有 Frank 能新增；網站呼叫函式的 `register`，由函式用 Auth 管理 API 建立，不開放 Supabase 的公開註冊 |
+| 帳號 | 每位使用者一個帳號（3～20 個英文字母或數字，Supabase Auth 裡是「帳號@outfit.local」），密碼就是這個帳號的密碼。沒登入時是訪客（不用密碼、示範資料、只存在那台）。帳號未滿 10 個（含 Frank）時誰都能在網站「新增使用者」，滿了只有 Frank 能新增；網站呼叫函式的 `register`，由函式用 Auth 管理 API 建立，不開放 Supabase 的公開註冊。「切換使用者」會列出所有帳號（不用登入就看得到顯示名稱和帳號，看不到試算表或衣櫃），點自己的名字輸入密碼就登入 |
 | 登入 | 網站用 Supabase 的 publishable key 直接登入 Supabase Auth。每台記得上次登入的帳號，開站自動登入；切換到別的帳號要輸入那個帳號的密碼，原本的登出 |
 | 呼叫後端 | 帶 `Authorization: Bearer <登入憑證>` 呼叫 Edge Function `outfit-sync`；憑證到期用 refresh token 換新。refresh token 只能用一次，同一瀏覽器用 Web Locks 讓多個分頁一次只換一處 |
 | 權限 | 函式向 `/auth/v1/user` 查驗身分，`app_metadata.outfit_access` 必須是 `owner`（最高權限，只有 Frank）或 `member`（網站建立的帳號）。只有 owner 能看全部帳號、重設別人的密碼、刪除別人的帳號；owner 帳號不能刪 |
@@ -25,7 +25,7 @@
 | 5 | 使用者 | Supabase → Account → Access Tokens → Generate new token：名稱 `Outfit-GitHub`；Resource access 選 Project → 組織 Persion → 專案 PersionProjects；Permissions 頂端維持「Preset · No access」，只展開開啟四項：Project → Project settings「Read only」、Database → Database「Read and write」、Application services → Edge Functions「Read and write」、Application services → Edge function secrets「Read only」 | 2026-12-11 完成 |
 | 6 | 使用者 | 把 token 存成 GitHub repo `qwe953751/Outfit` 的 Actions secret `SUPABASE_ACCESS_TOKEN` | 2026-12-11 完成 |
 | 7 | 維護者 | 執行 workflow `Deploy Outfit Backend`，需使用者當次同意 | 2026-12-11 完成 |
-| 8 | 使用者 | 右上角「切換使用者」→ 選 Frank（或「登入其他帳號」填 `frank`）→ 輸入密碼；手機也做一次，之後兩邊都自動登入 | 電腦 2026-12-11 已驗證正式站登入並雙向同步；2026-12-12 新版帳號流程發布後每台要重新輸入一次密碼，手機待驗收 |
+| 8 | 使用者 | 右上角「切換使用者」→ 點 Frank → 輸入密碼；手機也做一次，之後兩邊都自動登入 | 電腦 2026-12-11 已驗證正式站登入並雙向同步；2026-12-12 新版帳號流程發布後每台要重新輸入一次密碼，手機待驗收 |
 
 金鑰、密碼與 token 都不要貼進對話或 repo；試算表編號只放 Supabase（Frank 的在 secret，其他帳號的在各自的 `app_metadata`）。
 

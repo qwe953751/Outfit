@@ -41,7 +41,7 @@ import { buildBackup, pendingPhoto, readBackup, requestPersistentStorage } from 
 import { useAppData } from './state/useAppData';
 import { useCloudSync } from './cloud/useCloudSync';
 import { forget, needsLogin, profileOf, signIn, signOut } from './cloud/account';
-import { accountEmail, accountOf, login, register, session, type NewAccount } from './cloud/client';
+import { accountEmail, accountOf, directory, login, register, session, type NewAccount } from './cloud/client';
 import { emptyRows } from './cloud/rows';
 import { AccountModal } from './components/AccountModal';
 import { LoginGate } from './components/LoginGate';
@@ -1129,6 +1129,7 @@ export function App() {
         } : undefined}
         hasDemo={hasDemoContent(ws)}
         onClearDemo={handleClearDemo}
+        loadDirectory={directory}
         onGuest={() => void toGuest().catch(() => showToast('切換失敗，請重試'))}
         onSignIn={signInAccount}
         onRegister={registerAccount}

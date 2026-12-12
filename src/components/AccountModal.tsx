@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, Lock, LogOut, RotateCcw, Trash2, Upload, X } from 'lucide-react';
 import type { AppData, UserProfile, Workspace } from '../types';
-import { ACCOUNT_PATTERN, MIN_PASSWORD, type NewAccount } from '../cloud/client';
+import { ACCOUNT_PATTERN, MIN_PASSWORD, type DirectoryEntry, type NewAccount } from '../cloud/client';
+import { switcherRows } from '../cloud/account';
 import { isGuest } from '../state/workspace';
 import { CloudPanel, type CloudPanelProps } from './CloudPanel';
 import { AdminPanel, type AdminPanelProps } from './AdminPanel';
@@ -77,6 +78,8 @@ export const AccountModal: React.FC<{
   cloud?: CloudPanelProps;
   /** 目前是最高權限帳號時才有。 */
   admin?: AdminPanelProps;
+  /** 能登入的帳號（不用登入就能讀）；讀不到時改顯示手動輸入帳號。 */
+  loadDirectory: () => Promise<DirectoryEntry[]>;
   onGuest: () => void;
   onSignIn: (account: string, password: string) => Promise<void>;
   onRegister: (account: NewAccount) => Promise<void>;
@@ -96,6 +99,7 @@ export const AccountModal: React.FC<{
   accounts,
   cloud,
   admin,
+  loadDirectory,
   onGuest,
   onSignIn,
   onRegister,
@@ -108,6 +112,8 @@ export const AccountModal: React.FC<{
   onResetData,
 }) => {
   const [unlocking, setUnlocking] = useState<string | null>(null);
+  const [directory, setDirectory] = useState<DirectoryEntry[] | null>(null);
+  const [listState, setListState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [signIn, setSignIn] = useState({ account: '', password: '' });
   const [form, setForm] = useState({ name: '', account: '', password: '', sheet: '' });
   const [deletePassword, setDeletePassword] = useState('');
@@ -123,6 +129,17 @@ export const AccountModal: React.FC<{
     element.showModal();
     return () => element.close();
   }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    loadDirectory().then(
+      (users) => alive && (setDirectory(users), setListState('ready')),
+      () => alive && setListState('failed')
+    );
+    return () => {
+      alive = false;
+    };
+  }, [open, loadDirectory]);
   if (!open) return null;
 
   const current = accounts[currentUser.profileId];
@@ -131,6 +148,7 @@ export const AccountModal: React.FC<{
   const account = form.account.trim().toLowerCase();
   const accountOk = ACCOUNT_PATTERN.test(account);
   const synced = Boolean(loggedIn && current?.sheetUrl);
+  const rows = switcherRows(profiles, workspaces, currentUser.profileId, accounts, directory);
 
   return (
     <dialog ref={dialog} aria-labelledby="account-heading"
@@ -150,99 +168,95 @@ export const AccountModal: React.FC<{
         </div>
 
         <div className="space-y-2">
-          {profiles.map((p) => {
-            const isCurrent = p.profileId === currentUser.profileId;
-            const link = accounts[p.profileId];
-            const guest = isGuest(p.profileId);
-            const ws = workspaces[p.profileId];
-            // 別人的衣櫃要輸入密碼才看得到，連件數都不顯示。
-            const detail = guest
-              ? `不用密碼 · 只存在這台 · ${ws?.items.length ?? 0} 件單品`
-              : isCurrent
-                ? `帳號 ${link?.email.split('@')[0]} · ${ws?.items.length ?? 0} 件單品 · ${link?.sheetUrl ? '已綁定試算表' : '只存在這台'}`
-                : `帳號 ${link?.email.split('@')[0]} · 要輸入密碼`;
+          {rows.map((row) => {
+            const open = unlocking === row.key;
             return (
-              <div key={p.profileId} className="space-y-1.5">
+              <div key={row.key} className="space-y-1.5">
                 <button
                   type="button"
-                  disabled={isCurrent}
-                  aria-expanded={!guest && !isCurrent ? unlocking === p.profileId : undefined}
-                  onClick={() => (guest ? onGuest() : setUnlocking(unlocking === p.profileId ? null : p.profileId))}
+                  disabled={row.isCurrent}
+                  aria-expanded={!row.guest && !row.isCurrent ? open : undefined}
+                  onClick={() => (row.guest ? onGuest() : setUnlocking(open ? null : row.key))}
                   className={`flex w-full items-center justify-between rounded-xl border p-3 text-left transition ${
-                    isCurrent
+                    row.isCurrent
                       ? 'border-[var(--accent)] bg-[var(--accent-soft)]/50'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
+                      : open
+                        ? 'border-[var(--accent)] bg-[var(--bg-canvas)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
                   }`}
                 >
                   <div className="flex items-center gap-3">
                     <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--text-primary)] text-xs font-bold text-[var(--bg-canvas)]">
-                      {p.avatarInitials}
+                      {row.initials}
                     </div>
                     <div>
                       <div className="flex items-center gap-1 text-xs font-semibold">
-                        {p.displayName}
-                        {link?.role === 'owner' && <span className="ui-mono text-[10px] font-normal text-[var(--accent)]">管理者</span>}
+                        {row.name}
+                        {row.role === 'owner' && <span className="ui-mono text-[10px] font-normal text-[var(--accent)]">管理者</span>}
                       </div>
-                      <div className="ui-mono text-[10px] text-[var(--text-muted)]">{detail}</div>
+                      <div className="ui-mono text-[10px] text-[var(--text-muted)]">{row.detail}</div>
                     </div>
                   </div>
-                  <span className={`flex items-center gap-1 text-[11px] ${isCurrent ? 'ui-ok-soft px-1.5 py-0.5' : 'text-[var(--accent)]'}`}>
-                    {isCurrent ? '使用中' : guest ? '切換' : <><Lock className="h-3 w-3" aria-hidden="true" />切換</>}
+                  <span className={`flex items-center gap-1 text-[11px] ${row.isCurrent ? 'ui-ok-soft px-1.5 py-0.5' : 'text-[var(--accent)]'}`}>
+                    {row.isCurrent ? '使用中' : row.guest ? '切換' : <><Lock className="h-3 w-3" aria-hidden="true" />登入</>}
                   </span>
                 </button>
-                {unlocking === p.profileId && link && !isCurrent && (
-                  <PasswordRow email={link.email} onSubmit={(password) => onSignIn(link.email, password)} />
+                {open && row.email && !row.isCurrent && (
+                  <PasswordRow email={row.email} onSubmit={(password) => onSignIn(row.email!, password)} />
                 )}
               </div>
             );
           })}
+          {listState === 'loading' && <p className={HINT}>正在讀取帳號清單…</p>}
         </div>
 
         {isGuest(currentUser.profileId) && (
-          <p className={HINT}>訪客模式：不用登入，衣櫃從示範資料開始、只存在這台。登入或建立帳號後才有自己的衣櫃，這台之後會自動登入。</p>
+          <p className={HINT}>點自己的名字、輸入密碼就能登入，這台之後會自動登入。訪客不用登入，衣櫃從示範資料開始、只存在這台。</p>
         )}
 
-        <details className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs">
-          <summary className="cursor-pointer font-semibold">登入其他帳號</summary>
-          <form
-            className="mt-2.5 space-y-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void signInForm.run(() => onSignIn(signIn.account, signIn.password));
-            }}
-          >
-            <div className="flex gap-2">
-              <input
-                name="username"
-                value={signIn.account}
-                onChange={(e) => setSignIn({ ...signIn, account: e.target.value })}
-                placeholder="帳號"
-                aria-label="帳號"
-                autoComplete="username"
-                autoCapitalize="none"
-                className={FIELD}
-              />
-              <input
-                type="password"
-                name="password"
-                value={signIn.password}
-                onChange={(e) => setSignIn({ ...signIn, password: e.target.value })}
-                placeholder="密碼"
-                aria-label="密碼"
-                autoComplete="current-password"
-                className={FIELD}
-              />
-              <button
-                type="submit"
-                disabled={signInForm.busy || !signIn.account.trim() || !signIn.password}
-                className="ui-accent-btn shrink-0 px-3.5 py-2 font-semibold disabled:opacity-50"
-              >
-                {signInForm.busy ? '登入中…' : '登入'}
-              </button>
-            </div>
-            <ErrorLine text={signInForm.error} />
-          </form>
-        </details>
+        {listState === 'failed' && (
+          <details className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs">
+            <summary className="cursor-pointer font-semibold">讀不到帳號清單：直接輸入帳號登入</summary>
+            <form
+              className="mt-2.5 space-y-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void signInForm.run(() => onSignIn(signIn.account, signIn.password));
+              }}
+            >
+              <div className="flex gap-2">
+                <input
+                  name="username"
+                  value={signIn.account}
+                  onChange={(e) => setSignIn({ ...signIn, account: e.target.value })}
+                  placeholder="帳號"
+                  aria-label="帳號"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  className={FIELD}
+                />
+                <input
+                  type="password"
+                  name="password"
+                  value={signIn.password}
+                  onChange={(e) => setSignIn({ ...signIn, password: e.target.value })}
+                  placeholder="密碼"
+                  aria-label="密碼"
+                  autoComplete="current-password"
+                  className={FIELD}
+                />
+                <button
+                  type="submit"
+                  disabled={signInForm.busy || !signIn.account.trim() || !signIn.password}
+                  className="ui-accent-btn shrink-0 px-3.5 py-2 font-semibold disabled:opacity-50"
+                >
+                  {signInForm.busy ? '登入中…' : '登入'}
+                </button>
+              </div>
+              <ErrorLine text={signInForm.error} />
+            </form>
+          </details>
+        )}
 
         <details className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs">
           <summary className="cursor-pointer font-semibold">新增使用者（建立帳號）</summary>

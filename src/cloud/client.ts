@@ -124,6 +124,15 @@ export async function login(account: string, password: string): Promise<LoginRes
   }
 }
 
+export interface DirectoryEntry {
+  account: string;
+  name: string;
+  role: 'owner' | 'member';
+}
+
+/** 能登入的帳號清單（不用登入）：切換使用者畫面直接列出，點了只要輸入密碼。 */
+export const directory = async () => (await callFunction<{ users: DirectoryEntry[] }>('', 'directory', {})).users;
+
 /** 訪客自己註冊（帳號未滿上限時）；已登入的管理者呼叫時改用 session().register。 */
 export const register = (account: NewAccount) =>
   callFunction<{ account: string; email: string }>('', 'register', { ...account });
