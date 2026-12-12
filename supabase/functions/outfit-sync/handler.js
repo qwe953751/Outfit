@@ -1,7 +1,8 @@
 /**
  * Outfit 後端。做法同 Investment 的 asset-operation-sync：
  * 瀏覽器自己登入 Supabase Auth，帶 Authorization 標頭呼叫這裡；這裡向 Auth 查驗身分，
- * 並要求 app_metadata.outfit_access 是 owner（使用者自己改不了 app_metadata）。
+ * 並要求 app_metadata.outfit_access 是 owner（最高權限，Frank）或 member（使用者自己改不了 app_metadata）。
+ * 每個帳號各自一份試算表（app_metadata.outfit_sheet，Frank 沒設定時用 OUTFIT_SPREADSHEET_ID），照片各自一個資料夾。
  * Google service account 金鑰只在 Edge Function secrets。
  * 文字存 Google 試算表，照片存私人 Storage bucket（service account 沒有 Drive 空間，不能替個人帳號上傳檔案）。
  */
@@ -19,6 +20,13 @@ const CHOICES = {
   wear_status: ['可穿', '清洗中', '收納中', '已封存'],
 };
 const BUCKET = 'outfit-photos';
+/** 帳號是 3～20 個英文字母或數字，登入用的 email 是「帳號@outfit.local」。 */
+const ACCOUNT = /^[a-z0-9]{3,20}$/;
+const ACCOUNT_DOMAIN = 'outfit.local';
+const ROLES = ['owner', 'member'];
+/** 帳號（含 Frank）未滿這個數量時誰都能自己註冊；滿了只有 owner 能再新增。 */
+export const OPEN_SIGNUP_LIMIT = 10;
+const MIN_PASSWORD = 6;
 const MAX_PHOTO = 3 * 1024 * 1024;
 const PAGE = 1000;
 /** 隱藏的寫入序號。每次寫入都在同一批把它換成下一號，兩台同時寫時只有一台會成功。 */
@@ -80,14 +88,69 @@ export function createHandler(env, request = fetch) {
   const supabaseJson = (path, body, options = {}) =>
     supabase(path, { ...options, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
-  async function requireOwner(authorization) {
+  async function currentUser(authorization) {
     if (!authorization.startsWith('Bearer ')) throw new Fail('auth', '請先登入');
     const res = await supabase('/auth/v1/user', { bearer: authorization.slice(7) });
     if (res.status >= 500 || res.status === 429) throw new Fail('server', '登入服務暫時無法使用');
     const user = res.ok ? await res.json() : null;
     if (!user) throw new Fail('auth', '登入已失效');
-    if (user.app_metadata?.outfit_access !== 'owner') throw new Fail('forbidden', '這個帳號沒有 Outfit 的使用權限');
+    if (!ROLES.includes(user.app_metadata?.outfit_access)) throw new Fail('forbidden', '這個帳號沒有 Outfit 的使用權限');
+    return user;
   }
+
+  const roleOf = (user) => user.app_metadata?.outfit_access;
+  const accountOf = (user) => String(user.email ?? '').split('@')[0];
+  const nameOf = (user) => {
+    const account = accountOf(user);
+    return String(user.user_metadata?.outfit_name ?? '') || account.charAt(0).toUpperCase() + account.slice(1);
+  };
+  /** 解除綁定時存成空字串；Frank 從沒設定過時，沿用原本的 OUTFIT_SPREADSHEET_ID。 */
+  const sheetOf = (user) => {
+    const sheet = user.app_metadata?.outfit_sheet;
+    if (typeof sheet === 'string') return sheet;
+    return roleOf(user) === 'owner' ? env('OUTFIT_SPREADSHEET_ID') ?? '' : '';
+  };
+  /** Frank 的照片沿用原本放在 bucket 最上層的位置；其他帳號各自一個資料夾，刪帳號時一起刪。 */
+  const photoDir = (user) => (roleOf(user) === 'owner' ? '' : `${user.id}/`);
+
+  /** Auth 管理 API（只有後端的 secret key 能用）。 */
+  async function admin(path, method = 'GET', body) {
+    const res = await supabase(`/auth/v1/admin${path}`, {
+      method,
+      ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+    });
+    if (res.status >= 500 || res.status === 429) throw new Fail('server', '帳號服務暫時無法使用');
+    return { res, data: await res.json().catch(() => ({})) };
+  }
+
+  async function outfitUsers() {
+    const users = [];
+    for (let page = 1; ; page++) {
+      const { res, data } = await admin(`/users?page=${page}&per_page=50`);
+      if (!res.ok) throw new Fail('server', `帳號清單讀取失敗（HTTP ${res.status}）`);
+      const batch = data.users ?? [];
+      users.push(...batch.filter((u) => ROLES.includes(roleOf(u))));
+      if (batch.length < 50) return users;
+    }
+  }
+
+  async function setMeta(user, patch) {
+    const { res } = await admin(`/users/${user.id}`, 'PUT', { app_metadata: { ...user.app_metadata, ...patch } });
+    if (!res.ok) throw new Fail('server', `帳號設定寫入失敗（HTTP ${res.status}）`);
+  }
+
+  const checkPassword = (password) => {
+    if (String(password ?? '').length < MIN_PASSWORD) throw new Fail('bad_request', `密碼至少 ${MIN_PASSWORD} 個字`);
+    return String(password);
+  };
+
+  const sheetIdFrom = (text) => {
+    const raw = String(text ?? '').trim();
+    const id = /\/spreadsheets\/d\/([A-Za-z0-9_-]+)/.exec(raw)?.[1] ?? (/^[A-Za-z0-9_-]{20,}$/.test(raw) ? raw : '');
+    if (!id) throw new Fail('bad_request', '請貼上 Google 試算表的網址');
+    return id;
+  };
+  const sheetLink = (id) => `https://docs.google.com/spreadsheets/d/${id}/edit`;
 
   /* ---------- Google 試算表 ---------- */
 
@@ -120,29 +183,29 @@ export function createHandler(env, request = fetch) {
     return googleToken.value;
   }
 
-  async function google(path, body) {
-    const res = await request(`https://sheets.googleapis.com/v4/spreadsheets/${need('OUTFIT_SPREADSHEET_ID')}${path}`, {
+  async function google(id, path, body) {
+    const res = await request(`https://sheets.googleapis.com/v4/spreadsheets/${id}${path}`, {
       method: body ? 'POST' : 'GET',
       headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     if (res.ok) return res.json();
     if (res.status === 403 || res.status === 404) {
-      throw new Fail('google', '後端打不開試算表，請確認已把它分享給 service account，權限是「編輯者」');
+      throw new Fail('google', `後端打不開試算表，請把它分享給 ${env('GOOGLE_SHEETS_CLIENT_EMAIL')}，權限選「編輯者」`);
     }
     if (res.status === 429) throw new Fail('busy', 'Google 試算表忙碌中，稍後會再試');
     const error = new Fail('google', `Google 試算表錯誤（HTTP ${res.status}）`);
     error.status = res.status;
     throw error;
   }
-  const batch = (requests) => google(':batchUpdate', { requests });
+  const batch = (id, requests) => google(id, ':batchUpdate', { requests });
 
   const FIELDS =
     'properties.title,spreadsheetUrl,namedRanges(namedRangeId,name),sheets(properties(sheetId,title,gridProperties.rowCount),data.rowData.values.formattedValue)';
 
   /** 一次讀完整份試算表，序號、列位置和內容才會是同一個時間點。 */
-  async function readBook() {
-    const raw = await google(`?fields=${encodeURIComponent(FIELDS)}`);
+  async function readBook(id) {
+    const raw = await google(id, `?fields=${encodeURIComponent(FIELDS)}`);
     const book = { title: raw.properties.title, url: raw.spreadsheetUrl, sheets: {}, tables: {} };
     book.generation = raw.namedRanges?.find((r) => r.name === GENERATION)?.namedRangeId;
     for (const { properties, data } of raw.sheets) {
@@ -186,8 +249,8 @@ export function createHandler(env, request = fetch) {
   });
 
   /** 沒有的分頁自動建立；使用者原有的分頁不動。 */
-  async function openBook() {
-    const book = await readBook();
+  async function openBook(id) {
+    const book = await readBook(id);
     if (!book.missing.length) return book;
     const requests = book.missing.flatMap((name) => {
       const sheetId = 73001 + NAMES.indexOf(name);
@@ -208,8 +271,8 @@ export function createHandler(env, request = fetch) {
       ];
     });
     // 另一台可能剛好同時建好，所以失敗時先重讀再判斷。
-    const error = await batch(requests).then(() => null, (e) => e);
-    const again = await readBook();
+    const error = await batch(id, requests).then(() => null, (e) => e);
+    const again = await readBook(id);
     if (again.missing.length) throw error ?? new Fail('verify', '試算表分頁沒有建立成功');
     return again;
   }
@@ -218,21 +281,42 @@ export function createHandler(env, request = fetch) {
 
   /* ---------- 照片 ---------- */
 
-  async function photoKeys() {
+  async function photoKeys(dir) {
     const keys = [];
     for (let offset = 0; ; offset += PAGE) {
-      const res = await supabaseJson(`/storage/v1/object/list/${BUCKET}`, { prefix: '', limit: PAGE, offset, sortBy: { column: 'name', order: 'asc' } });
+      const res = await supabaseJson(`/storage/v1/object/list/${BUCKET}`, { prefix: dir.replace(/\/$/, ''), limit: PAGE, offset, sortBy: { column: 'name', order: 'asc' } });
       // 第一張照片上傳時才建立 bucket。
       if (!res.ok && /bucket not found/i.test(await res.clone().text())) return [];
       if (!res.ok) throw new Fail('storage', `照片清單讀取失敗（HTTP ${res.status}）`);
       const page = await res.json();
-      keys.push(...page.map((f) => f.name.replace(/\.jpg$/, '')));
+      // 最上層同時列出其他帳號的資料夾，只認照片檔。
+      keys.push(...page.map((f) => f.name).filter((n) => /^[0-9a-f]{64}\.jpg$/.test(n)).map((n) => n.slice(0, 64)));
       if (page.length < PAGE) return keys;
     }
   }
 
-  const uploadPhoto = (key, bytes) =>
-    supabase(`/storage/v1/object/${BUCKET}/${key}.jpg`, {
+  async function removePhotos(dir) {
+    if (!dir) return;
+    const keys = await photoKeys(dir);
+    for (let i = 0; i < keys.length; i += PAGE) {
+      const res = await supabase(`/storage/v1/object/${BUCKET}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prefixes: keys.slice(i, i + PAGE).map((k) => `${dir}${k}.jpg`) }),
+      });
+      if (!res.ok) throw new Fail('storage', `照片刪除失敗（HTTP ${res.status}）`);
+    }
+  }
+
+  /** 刪帳號：先刪照片，失敗時帳號還在，可以再試一次。試算表是使用者自己的檔案，不刪。 */
+  async function removeUser(user) {
+    await removePhotos(photoDir(user));
+    const { res } = await admin(`/users/${user.id}`, 'DELETE');
+    if (!res.ok && res.status !== 404) throw new Fail('server', `刪除帳號失敗（HTTP ${res.status}）`);
+  }
+
+  const uploadPhoto = (path, bytes) =>
+    supabase(`/storage/v1/object/${BUCKET}/${path}.jpg`, {
       method: 'POST',
       headers: { 'Content-Type': 'image/jpeg', 'x-upsert': 'true' },
       body: bytes,
@@ -240,20 +324,124 @@ export function createHandler(env, request = fetch) {
 
   /* ---------- 動作 ---------- */
 
+  const listed = (u) => ({
+    id: u.id,
+    account: accountOf(u),
+    name: nameOf(u),
+    role: roleOf(u),
+    sheet: Boolean(sheetOf(u)),
+    createdAt: u.created_at ?? '',
+    lastSignInAt: u.last_sign_in_at ?? '',
+  });
+  const ownerOnly = (user) => {
+    if (roleOf(user) !== 'owner') throw new Fail('denied', '只有管理者 Frank 能做這件事');
+  };
+  const needSheet = (ctx) => {
+    if (!ctx.sheet) throw new Fail('unbound', '這個帳號還沒綁定試算表');
+    return ctx.sheet;
+  };
+
   const actions = {
-    async open() {
-      const book = await openBook();
+    /** 建立帳號。不用登入；帳號已滿上限時只有 owner 能建。有填試算表時先確認打得開才建立。 */
+    async register({ account, password, name, sheet }, ctx) {
+      const id = String(account ?? '').trim().toLowerCase();
+      if (!ACCOUNT.test(id)) throw new Fail('bad_request', '帳號請用 3～20 個英文字母或數字');
+      checkPassword(password);
+      if (!ctx.user || roleOf(ctx.user) !== 'owner') {
+        if ((await outfitUsers()).length >= OPEN_SIGNUP_LIMIT) {
+          throw new Fail('full', `已經有 ${OPEN_SIGNUP_LIMIT} 個帳號，只有管理者 Frank 能再新增`);
+        }
+      }
+      const sheetId = sheet ? sheetIdFrom(sheet) : '';
+      if (sheetId) await openBook(sheetId);
+      const email = `${id}@${ACCOUNT_DOMAIN}`;
+      const { res, data } = await admin('/users', 'POST', {
+        email,
+        password: String(password),
+        email_confirm: true,
+        app_metadata: { outfit_access: 'member', ...(sheetId ? { outfit_sheet: sheetId } : {}) },
+        user_metadata: { outfit_name: String(name ?? '').trim().slice(0, 20) || id },
+      });
+      const code = `${data.error_code ?? ''} ${data.msg ?? data.message ?? ''}`;
+      if (!res.ok && /email_exists|already/i.test(code)) throw new Fail('taken', '這個帳號已經有人用了');
+      if (!res.ok && /weak_password|password/i.test(code)) throw new Fail('bad_request', '密碼太簡單，請換一個');
+      if (!res.ok) throw new Fail('server', `建立帳號失敗（HTTP ${res.status}）`);
+      return { account: id, email };
+    },
+
+    /** 登入後問一次：角色、顯示名稱、有沒有綁定試算表。不碰 Google，沒綁定也能用。 */
+    async me(_, { user, sheet }) {
+      return {
+        account: accountOf(user),
+        email: user.email,
+        name: nameOf(user),
+        role: roleOf(user),
+        sheetUrl: sheet ? sheetLink(sheet) : '',
+        serviceAccount: env('GOOGLE_SHEETS_CLIENT_EMAIL') ?? '',
+      };
+    },
+
+    /** 綁定這個帳號自己的試算表：先確認打得開並建好分頁，才存進帳號設定。 */
+    async bindSheet({ url }, { user }) {
+      const id = sheetIdFrom(url);
+      const book = await openBook(id);
+      await setMeta(user, { outfit_sheet: id });
       return { name: book.title, sheetUrl: book.url };
     },
 
-    async pull() {
-      const [book, photos] = await Promise.all([openBook(), photoKeys()]);
-      return { name: book.title, sheetUrl: book.url, tables: book.tables, photos, rev: await revision(book) };
+    async unbindSheet(_, { user }) {
+      await setMeta(user, { outfit_sheet: '' });
+      return { ok: true };
     },
 
+    /** 刪除自己的帳號，要再輸入一次密碼。最高權限帳號不能刪，避免沒人能管理。 */
+    async deleteAccount({ password }, { user }) {
+      if (roleOf(user) === 'owner') throw new Fail('denied', '管理者 Frank 的帳號不能刪除');
+      const res = await supabaseJson('/auth/v1/token?grant_type=password', { email: user.email, password: String(password ?? '') });
+      if (res.status >= 500 || res.status === 429) throw new Fail('server', '登入服務暫時無法使用');
+      if (!res.ok) throw new Fail('password', '密碼不對');
+      await removeUser(user);
+      return { ok: true };
+    },
+
+    async listUsers(_, { user }) {
+      ownerOnly(user);
+      const users = await outfitUsers();
+      return { users: users.map(listed), limit: OPEN_SIGNUP_LIMIT };
+    },
+
+    async setPassword({ userId, password }, { user }) {
+      ownerOnly(user);
+      const { res } = await admin(`/users/${encodeURIComponent(String(userId ?? ''))}`, 'PUT', { password: checkPassword(password) });
+      if (res.status === 404) throw new Fail('bad_request', '找不到這個帳號');
+      if (!res.ok) throw new Fail('server', `改密碼失敗（HTTP ${res.status}）`);
+      return { ok: true };
+    },
+
+    async deleteUser({ userId }, { user }) {
+      ownerOnly(user);
+      if (userId === user.id) throw new Fail('denied', '管理者 Frank 的帳號不能刪除');
+      const { res, data } = await admin(`/users/${encodeURIComponent(String(userId ?? ''))}`);
+      if (res.status === 404 || !ROLES.includes(roleOf(data))) throw new Fail('bad_request', '找不到這個帳號');
+      if (!res.ok) throw new Fail('server', `帳號讀取失敗（HTTP ${res.status}）`);
+      await removeUser(data);
+      return { ok: true };
+    },
+
+    /** 舊版網站登入時呼叫。 */
+    async open(_, ctx) {
+      const book = await openBook(needSheet(ctx));
+      return { name: book.title, sheetUrl: book.url };
+    },
+
+    async pull(_, ctx) {
+      const [book, photos] = await Promise.all([openBook(needSheet(ctx)), photoKeys(ctx.dir)]);
+      return { name: book.title, sheetUrl: book.url, tables: book.tables, photos, rev: await revision(book) };
+    },
     /** 只有試算表仍是呼叫端看過的版本才寫入；整批一次寫完，讀回核對才算成功。 */
-    async push({ rev, upserts = {}, deletes = {} }) {
-      const book = await openBook();
+    async push({ rev, upserts = {}, deletes = {} }, ctx) {
+      const id = needSheet(ctx);
+      const book = await openBook(id);
       const conflict = () => new Fail('conflict', '雲端剛被其他裝置更新');
       if ((await revision(book)) !== rev) throw conflict();
 
@@ -290,13 +478,13 @@ export function createHandler(env, request = fetch) {
         }
       }
       try {
-        await batch(requests);
+        await batch(id, requests);
       } catch (e) {
-        if (e.status === 400 && (await readBook()).generation !== book.generation) throw conflict();
+        if (e.status === 400 && (await readBook(id)).generation !== book.generation) throw conflict();
         throw e;
       }
 
-      const after = await readBook();
+      const after = await readBook(id);
       // 又有別台接著寫入，就請呼叫端重新比對，不拿別人的內容來核對。
       if (after.generation !== next) throw conflict();
       for (const name of NAMES) {
@@ -314,23 +502,25 @@ export function createHandler(env, request = fetch) {
     },
 
     /** 照片以內容雜湊為編號，重試或換裝置重傳都不會多出檔案。 */
-    async putPhoto({ key, data }) {
+    async putPhoto({ key, data }, ctx) {
+      needSheet(ctx);
       const bytes = base64ToBytes(String(data ?? ''));
       if (!bytes.length || bytes.length > MAX_PHOTO || (await sha256(bytes)) !== key) throw new Fail('bad_request', '照片內容不完整');
-      let res = await uploadPhoto(key, bytes);
+      let res = await uploadPhoto(`${ctx.dir}${key}`, bytes);
       if (!res.ok && /bucket not found/i.test(await res.clone().text())) {
         await supabaseJson('/storage/v1/bucket', { id: BUCKET, name: BUCKET, public: false, file_size_limit: MAX_PHOTO, allowed_mime_types: ['image/jpeg'] });
-        res = await uploadPhoto(key, bytes);
+        res = await uploadPhoto(`${ctx.dir}${key}`, bytes);
       }
       if (!res.ok) throw new Fail('storage', `照片上傳失敗（HTTP ${res.status}）`);
       return { ok: true };
     },
 
-    async getPhotos({ keys }) {
+    async getPhotos({ keys }, ctx) {
+      needSheet(ctx);
       const wanted = (Array.isArray(keys) ? keys : []).filter((k) => /^[0-9a-f]{64}$/.test(k)).slice(0, 8);
       const photos = await Promise.all(
         wanted.map(async (key) => {
-          const res = await supabase(`/storage/v1/object/authenticated/${BUCKET}/${key}.jpg`);
+          const res = await supabase(`/storage/v1/object/authenticated/${BUCKET}/${ctx.dir}${key}.jpg`);
           return [key, res.ok ? bytesToBase64(new Uint8Array(await res.arrayBuffer())) : null];
         })
       );
@@ -345,10 +535,12 @@ export function createHandler(env, request = fetch) {
     let status = 200;
     try {
       if (req.method !== 'POST') throw new Fail('bad_request', 'Outfit 後端運作中');
-      await requireOwner(req.headers.get('authorization') ?? '');
-      const body = await req.json();
+      const authorization = req.headers.get('authorization') ?? '';
+      const body = await req.json().catch(() => ({}));
+      // 只有註冊不用登入；帶了憑證就一定要有效，owner 才不會被當成訪客。
+      const user = body.action === 'register' && !authorization ? null : await currentUser(authorization);
       if (!Object.hasOwn(actions, body.action)) throw new Fail('bad_request', '不認得的要求');
-      out = await actions[body.action](body);
+      out = await actions[body.action](body, user ? { user, sheet: sheetOf(user), dir: photoDir(user) } : {});
     } catch (e) {
       if (!(e instanceof Fail)) console.error(e);
       out = e instanceof Fail ? { error: e.code, message: e.message } : { error: 'server', message: '後端發生錯誤' };

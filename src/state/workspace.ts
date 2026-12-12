@@ -9,11 +9,19 @@ import {
 } from '../data/demoData.ts';
 
 export const DEFAULT_OCCASION = '休閒聚餐';
+/** v5 以前預設的使用者；升級時對應到帳號 frank。 */
 export const DEFAULT_PROFILE: UserProfile = {
   profileId: 'USR-FRANK',
   displayName: 'Frank',
   avatarInitials: 'FR',
 };
+/** 沒有登入時的使用者：每台都有，不用密碼，衣櫃從示範資料開始，只存在這台。 */
+export const GUEST_PROFILE: UserProfile = {
+  profileId: 'USR-GUEST',
+  displayName: '訪客',
+  avatarInitials: '訪',
+};
+export const isGuest = (profileId: string) => profileId === GUEST_PROFILE.profileId;
 
 export function emptyWorkspace(): Workspace {
   return {
@@ -43,11 +51,11 @@ export function demoWorkspace(): Workspace {
 
 export function initialAppData(): AppData {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     savedAt: '',
-    currentUserId: DEFAULT_PROFILE.profileId,
-    profiles: [DEFAULT_PROFILE],
-    workspaces: { [DEFAULT_PROFILE.profileId]: demoWorkspace() },
+    currentUserId: GUEST_PROFILE.profileId,
+    profiles: [GUEST_PROFILE],
+    workspaces: { [GUEST_PROFILE.profileId]: demoWorkspace() },
     notes: [],
   };
 }

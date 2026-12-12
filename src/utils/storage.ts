@@ -1,5 +1,5 @@
-import type { AppData } from '../types';
-import { normalizeSnapshot } from '../state/migrate';
+import type { AppData, SiteNote, Workspace } from '../types';
+import { backupContents, normalizeSnapshot } from '../state/migrate';
 import { registerPhotoUrl, resolvedPhotoUrl } from './assets';
 
 /**
@@ -178,6 +178,12 @@ export async function loadAppData(): Promise<AppData | null> {
   return restoreSnapshot(migrated, true);
 }
 
+/** 直接讀資料庫裡的雲端登入資料：其他分頁可能剛換了新憑證，這個分頁畫面上的還是舊的。 */
+export async function readStoredCloud(): Promise<AppData['cloud']> {
+  const raw = await read<unknown>(STATE_STORE, STATE_KEY);
+  return raw === undefined ? undefined : normalizeSnapshot(raw)?.cloud;
+}
+
 export type PendingPhoto = { url: string; blob: Blob };
 
 export function pendingPhoto(blob: Blob): PendingPhoto {
@@ -272,9 +278,18 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-/** 備份檔內嵌全部照片，拿到另一台裝置也能完整還原。缺任何一張就失敗，不產生殘缺的備份。 */
+/**
+ * 備份檔只含目前使用者的衣櫃和這台的筆記（不含其他使用者的資料），內嵌全部照片，拿到另一台裝置也能完整還原。
+ * 缺任何一張就失敗，不產生殘缺的備份。
+ */
 export async function buildBackup(data: AppData): Promise<Blob> {
-  const full = await mapPhotoUrls(data, async (url) => {
+  const id = data.currentUserId;
+  const mine: AppData = {
+    ...data,
+    profiles: data.profiles.filter((p) => p.profileId === id),
+    workspaces: { [id]: data.workspaces[id] },
+  };
+  const full = await mapPhotoUrls(mine, async (url) => {
     if (!url?.startsWith('idb:')) return url;
     const blob = await read<Blob>(PHOTO_STORE, url.slice(4));
     if (!blob) throw new Error('有照片讀不到，備份未產生');
@@ -286,8 +301,25 @@ export async function buildBackup(data: AppData): Promise<Blob> {
   });
 }
 
-export async function readBackup(file: File): Promise<AppData | null> {
-  const data = normalizeSnapshot(JSON.parse(await file.text()));
-  // 雲端登入憑證不跟著備份檔走。
-  return data ? { ...data, cloud: undefined } : null;
+/** 讀備份檔，備份裡的照片轉成待寫入的照片，呼叫端和衣櫃同一個交易寫入。格式不符回 null。 */
+export async function readBackup(file: File): Promise<{ workspace: Workspace; notes: SiteNote[]; photos: PendingPhoto[] } | null> {
+  const contents = backupContents(JSON.parse(await file.text()));
+  if (!contents) return null;
+  const photos = new Map<string, PendingPhoto>();
+  const mapped = await mapPhotoUrls({ workspaces: { backup: contents.workspace } } as unknown as AppData, async (url) => {
+    if (url?.startsWith('idb:')) {
+      if (!await read<Blob>(PHOTO_STORE, url.slice(4))) throw new Error('備份中的照片讀不到');
+      return url;
+    }
+    if (!url?.startsWith('data:')) return url;
+    let photo = photos.get(url);
+    if (!photo) {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error('備份中的照片讀不到');
+      photo = pendingPhoto(await response.blob());
+      photos.set(url, photo);
+    }
+    return photo.url;
+  });
+  return { workspace: mapped.workspaces.backup, notes: contents.notes, photos: [...photos.values()] };
 }

@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppData, CloudLink, Workspace } from '../types';
-import { emptyWorkspace, removeDemoContent } from '../state/workspace';
+import { emptyWorkspace } from '../state/workspace';
 import { resolvedPhotoUrl } from '../utils/assets';
-import { blobToDataUrl, contentKey, readPhoto, storeCloudPhoto, type PendingPhoto } from '../utils/storage';
-import { CloudError, login, session, type PullResult } from './client';
+import { blobToDataUrl, contentKey, readPhoto, readStoredCloud, storeCloudPhoto, type PendingPhoto } from '../utils/storage';
+import { applyMe, setSheet, signedOut } from './account';
+import { CloudError, lostLogin, session, type PullResult } from './client';
 import { diffRows, forgetMissing, replaceValues, resolveCollisions, suspiciousLoss, threeWay } from './merge';
-import { emptyRows, fromRows, indexRows, isStoredPhoto, sameRows, toRows } from './rows';
+import { fromRows, indexRows, isStoredPhoto, sameRows, toRows } from './rows';
 
 export type CloudState =
-  | { kind: 'off' | 'idle' | 'pending' | 'login' }
+  /** guest＝訪客；local＝已登入但沒綁定試算表，只存在這台。 */
+  | { kind: 'guest' | 'local' | 'idle' | 'pending' }
+  /** 自動登入已失效，要重新輸入密碼；reason 是這次開站才知道的原因。 */
+  | { kind: 'login'; reason?: string }
   | { kind: 'syncing'; text: string }
   | { kind: 'error'; text: string }
   | { kind: 'loss'; count: number };
@@ -25,9 +29,12 @@ export function useCloudSync(
   profileId: string,
   ready: boolean
 ) {
-  const [state, setState] = useState<CloudState>({ kind: 'off' });
+  const [state, setState] = useState<CloudState>({ kind: 'guest' });
+  const [serviceAccount, setServiceAccount] = useState('');
   const [, redraw] = useState(0);
   const running = useRef(false);
+  /** 正在跑時又被叫到（例如切換使用者），跑完再跑一次最後要的那件。 */
+  const queued = useRef<(() => Promise<void>) | null>(null);
   const ws = data.workspaces[profileId];
   const link = data.cloud?.[profileId];
 
@@ -47,17 +54,31 @@ export function useCloudSync(
     [commit, profileId]
   );
 
+  /** 目前登入中帳號的後端呼叫；換到的新憑證存回這台，其他分頁也讀得到。 */
+  const connection = useCallback(() => {
+    const started = getData().cloud?.[profileId];
+    if (!started?.loginId) throw new CloudError('auth', '請先登入');
+    const api = session(started, {
+      save: (tokens) => patch((_, l) => ({ link: l.loginId === started.loginId ? tokens : {} })),
+      load: async () => {
+        const stored = (await readStoredCloud())?.[profileId];
+        return stored?.loginId === started.loginId ? stored : undefined;
+      },
+    });
+    // 中途登出、換帳號或解除綁定時停手，不把舊結果寫回去。
+    const still = () => {
+      const now = getData().cloud?.[profileId];
+      if (now?.loginId !== started.loginId || now.sheetUrl !== started.sheetUrl) throw new CloudError('cancelled', '');
+    };
+    return { started, api, still };
+  }, [getData, patch, profileId]);
+
   const syncOnce = useCallback(
     async (mode: LossMode) => {
-      const started = getData().cloud?.[profileId];
-      if (!started?.loginId) return;
-      const api = session(started, (tokens) =>
-        void patch((_, l) => ({ link: l.loginId === started.loginId ? tokens : {} })).catch(() => undefined)
-      );
-      // 中途解除連結或換帳號時停手，不把舊結果寫回去。
-      const still = () => {
-        if (getData().cloud?.[profileId]?.loginId !== started.loginId) throw new CloudError('cancelled', '');
-      };
+      // 已登出或沒綁定時不做（可能是登出前排隊的同步）。
+      const now = getData().cloud?.[profileId];
+      if (!now?.loginId || !now.sheetUrl) return;
+      const { api, still } = connection();
       const snapshot = () => getData().workspaces[profileId] ?? emptyWorkspace();
       setState({ kind: 'syncing', text: '同步中' });
 
@@ -123,7 +144,7 @@ export function useCloudSync(
           const safe = resolveCollisions(w, local, merged);
           return {
             ws: fromRows(threeWay(local, toRows(safe), merged), safe),
-            link: { base: merged, lastSyncAt: new Date().toISOString(), name: pulled.name, sheetUrl: pulled.sheetUrl },
+            link: { base: merged, lastSyncAt: new Date().toISOString(), name: pulled.name },
           };
         });
         break;
@@ -155,34 +176,68 @@ export function useCloudSync(
       const broken = Math.max(lost, failed);
       setState(broken ? { kind: 'error', text: `資料已同步，但有 ${broken} 張照片找不到檔案` } : { kind: 'idle' });
     },
-    [getData, patch, profileId]
+    [getData, patch, profileId, connection]
   );
 
-  const sync = useCallback(
-    async (mode: LossMode = 'stop') => {
-      if (running.current) return;
+  const run = useCallback(
+    async (task: () => Promise<void>) => {
+      if (running.current) {
+        queued.current = task;
+        return;
+      }
       running.current = true;
       try {
-        await syncOnce(mode);
+        await task();
       } catch (e) {
         if (e instanceof CloudError && e.code === 'cancelled') return;
-        if (e instanceof CloudError && e.code === 'auth') {
-          await patch(() => ({ link: { loginId: '', access: '', refresh: '' } })).catch(() => undefined);
-          setState({ kind: 'login' });
+        // 只有登入真的作廢（換新被拒、帳號被刪、權限被拿掉）才要密碼；斷線或伺服器問題保留登入，之後自動重試。
+        const reason = lostLogin(e);
+        if (reason) {
+          await commit((prev) => {
+            const link = prev.cloud?.[profileId];
+            return link ? { ...prev, cloud: { ...prev.cloud, [profileId]: signedOut(link) } } : prev;
+          }).catch(() => undefined);
+          setState({ kind: 'login', reason });
+        } else if (e instanceof CloudError && e.code === 'unbound') {
+          // 在別台解除了綁定。
+          await commit((prev) => setSheet(prev, profileId, { name: '', sheetUrl: '' })).catch(() => undefined);
+          setState({ kind: 'local' });
         } else setState({ kind: 'error', text: e instanceof Error ? e.message : '同步失敗' });
       } finally {
         running.current = false;
+        const next = queued.current;
+        queued.current = null;
+        if (next) void run(next);
       }
     },
-    [syncOnce, patch]
+    [commit, profileId]
   );
 
-  // 開站、切換衣櫃、登入後，以及回到這個分頁或恢復連線時同步。
+  const sync = useCallback((mode: LossMode = 'stop') => run(() => syncOnce(mode)), [run, syncOnce]);
+
+  // 開站、切換使用者、登入後：先問一次後端（確認登入還有效、拿角色與綁定的試算表），有綁定才同步。
+  // 回到這個分頁或恢復連線時再同步。
   useEffect(() => {
     if (!ready) return;
-    setState(!link ? { kind: 'off' } : link.loginId ? { kind: 'syncing', text: '同步中' } : { kind: 'login' });
+    // 剛因登入失效清掉 loginId 時這裡會再跑一次，保留已知的原因。
+    setState((prev) =>
+      !link
+        ? { kind: 'guest' }
+        : !link.loginId
+          ? prev.kind === 'login' ? prev : { kind: 'login' }
+          : link.sheetUrl ? { kind: 'syncing', text: '同步中' } : { kind: 'local' }
+    );
     if (!link?.loginId) return;
-    void sync();
+    void run(async () => {
+      if (!getData().cloud?.[profileId]?.loginId) return;
+      const { api, started } = connection();
+      const me = await api.me();
+      if (getData().cloud?.[profileId]?.loginId !== started.loginId) return;
+      setServiceAccount(me.serviceAccount);
+      await commit((prev) => applyMe(prev, profileId, me));
+      if (me.sheetUrl) await syncOnce('stop');
+      else setState({ kind: 'local' });
+    });
     const wake = () => {
       if (document.visibilityState === 'visible') void sync();
     };
@@ -192,11 +247,12 @@ export function useCloudSync(
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('online', wake);
     };
-  }, [ready, sync, link?.loginId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在登入狀態或使用者改變時重新開始
+  }, [ready, link?.loginId, profileId]);
 
   // 改動後幾秒自動上傳；失敗時每分鐘再試。等使用者決定怎麼處理遺失資料時不自動跑。
   useEffect(() => {
-    if (!ready || !link?.loginId || !ws || (state.kind !== 'idle' && state.kind !== 'error')) return;
+    if (!ready || !link?.loginId || !link.sheetUrl || !ws || (state.kind !== 'idle' && state.kind !== 'error')) return;
     const timer = setTimeout(
       () => {
         if (state.kind === 'error' || !sameRows(toRows(ws), link.base)) void sync();
@@ -206,53 +262,45 @@ export function useCloudSync(
     return () => clearTimeout(timer);
   }, [ready, ws, link, state, sync]);
 
-  const connect = useCallback(
-    async (password: string) => {
-      if (Object.keys(getData().cloud ?? {}).some((id) => id !== profileId)) throw new Error('這個雲端已經連到另一個衣櫃');
-      const result = await login(password);
-      await commit((prev) => {
-        const old = prev.cloud?.[profileId];
-        return {
-          ...prev,
-          workspaces: {
-            ...prev.workspaces,
-            [profileId]: removeDemoContent(prev.workspaces[profileId] ?? emptyWorkspace()),
-          },
-          cloud: {
-            ...prev.cloud,
-            [profileId]: {
-              ...result,
-              loginId: crypto.randomUUID(),
-              base: old?.sheetUrl === result.sheetUrl ? old.base : emptyRows(),
-            },
-          },
-        };
-      });
+  /** 綁定這個帳號自己的試算表（存在帳號設定，換裝置也跟著走），綁好馬上同步。 */
+  const bindSheet = useCallback(
+    async (url: string) => {
+      const sheet = await connection().api.bindSheet(url);
+      await commit((prev) => setSheet(prev, profileId, sheet));
+      void sync();
     },
-    [getData, commit, profileId]
+    [connection, commit, profileId, sync]
   );
 
-  /** 讓這台所有衣櫃的登入憑證在後端失效；離線時失敗也不影響本機重設。 */
+  /** 解除綁定：之後衣櫃只存在這台；這台和試算表裡的資料都保留。 */
+  const unbindSheet = useCallback(async () => {
+    await connection().api.unbindSheet();
+    await commit((prev) => setSheet(prev, profileId, { name: '', sheetUrl: '' }));
+    setState({ kind: 'local' });
+  }, [connection, commit, profileId]);
+
+  /** 讓這台所有帳號的登入憑證在後端失效；離線時失敗也不影響本機。 */
   const signOutAll = useCallback(() => {
     for (const l of Object.values(getData().cloud ?? {})) {
       if (l.loginId) void session(l).logout().catch(() => undefined);
     }
   }, [getData]);
 
-  const disconnect = useCallback(async () => {
-    const current = getData().cloud?.[profileId];
-    if (current?.loginId) void session(current).logout().catch(() => undefined);
-    await commit((prev) => {
-      const { [profileId]: _removed, ...rest } = prev.cloud ?? {};
-      return { ...prev, cloud: rest };
-    });
-  }, [getData, commit, profileId]);
-
   // 有改動還沒上傳時，不能顯示「已同步」。
   const pending = useMemo(
-    () => state.kind === 'idle' && Boolean(link && ws && !sameRows(toRows(ws), link.base)),
+    () => state.kind === 'idle' && Boolean(link?.sheetUrl && ws && !sameRows(toRows(ws), link.base)),
     [state.kind, link, ws]
   );
 
-  return { state: pending ? ({ kind: 'pending' } as const) : state, link, sync, connect, disconnect, signOutAll };
+  return {
+    state: pending ? ({ kind: 'pending' } as const) : state,
+    link,
+    serviceAccount,
+    sync,
+    bindSheet,
+    unbindSheet,
+    signOutAll,
+    /** 目前登入中帳號的後端呼叫（刪帳號、管理帳號）。 */
+    api: () => connection().api,
+  };
 }

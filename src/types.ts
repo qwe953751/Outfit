@@ -242,11 +242,18 @@ export type SiteNote = SiteNoteContent & {
   updatedAt: string;
 };
 
+/** 一位使用者自己的雲端連結；沒有連結的使用者只存在這台。 */
+/** 一位使用者的帳號與在這台的登入狀態（訪客沒有）。 */
 export interface CloudLink {
-  /** 這次登入的編號，換新憑證時不變。空字串＝登入已失效，要重新輸入密碼。 */
+  /** 登入帳號（Supabase Auth 的 email，例如 amy@outfit.local）；密碼就是這個帳號的密碼。 */
+  email: string;
+  /** owner＝最高權限（Frank），member＝一般使用者。以後端為準，這裡只決定畫面上顯示什麼。 */
+  role: 'owner' | 'member';
+  /** 這次登入的編號，換新憑證時不變。空字串＝已登出或登入失效，切換回來要再輸入密碼。 */
   loginId: string;
   access: string;
   refresh: string;
+  /** 綁定的試算表名稱與網址；網址空字串＝沒有綁定雲端，衣櫃只存在這台。 */
   name: string;
   sheetUrl: string;
   /** 上次同步完的內容，用來分辨是哪一邊改的。 */
@@ -255,7 +262,7 @@ export interface CloudLink {
 }
 
 export interface AppData {
-  schemaVersion: 4;
+  schemaVersion: 5;
   savedAt: string;
   currentUserId: string;
   profiles: UserProfile[];
@@ -263,6 +270,6 @@ export interface AppData {
   notes: SiteNote[];
   /** 使用者手動指定的城市；沒有就自動定位。 */
   city?: SavedCity;
-  /** 各衣櫃的雲端連結。和衣櫃同一份存檔，基準不會跟資料脫節；備份檔不含這段。 */
+  /** 各使用者的帳號與登入狀態（訪客沒有）。和衣櫃同一份存檔，基準不會跟資料脫節；備份檔不含這段。 */
   cloud?: Record<string, CloudLink>;
 }

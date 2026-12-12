@@ -59,11 +59,17 @@ test('舊版資料遷移：單品、靈感、搭配、實穿、偏好與自己�
   assert.ok(!JSON.stringify(data).includes('passwordDemo'));
 });
 
-test('舊版 Amber：沒動過的測試衣櫃不帶，加過單品就保留且不混進 Frank', () => {
-  assert.deepEqual(Object.keys(normalizeSnapshot(v1()).workspaces), ['USR-FRANK']);
+test('舊版升級：預設使用者對應到帳號 frank，其他沒有帳號的使用者連同資料移除，沒登入就先當訪客', () => {
   const data = normalizeSnapshot(v1({ amberItems: [{ itemId: 'AMB-0001' }, userItem('AMB-0003')] }));
-  assert.equal(data.workspaces['USR-AMBER'].items.length, 2);
+  assert.deepEqual(data.profiles.map((p) => p.profileId), ['USR-GUEST', 'USR-FRANK']);
+  assert.deepEqual(Object.keys(data.workspaces), ['USR-GUEST', 'USR-FRANK']);
+  assert.equal(data.currentUserId, 'USR-GUEST');
+  assert.ok(hasDemoContent(data.workspaces['USR-GUEST']));
   assert.ok(!data.workspaces['USR-FRANK'].items.some((i) => i.itemId === 'AMB-0003'));
+  assert.deepEqual(
+    [data.cloud['USR-FRANK'].email, data.cloud['USR-FRANK'].role, data.cloud['USR-FRANK'].loginId, data.cloud['USR-FRANK'].sheetUrl],
+    ['frank@outfit.local', 'owner', '', '']
+  );
 });
 
 test('備份來回不變；認不得的格式回 null，不會拿來覆蓋資料', () => {
@@ -79,7 +85,7 @@ test('舊衣櫃升級後保留原資料；共用筆記隨備份還原，拒絕�
   const original = initialAppData();
   const { notes: unusedNotes, ...previous } = original;
   const restored = normalizeSnapshot({ ...previous, schemaVersion: 3 });
-  assert.equal(restored.schemaVersion, 4);
+  assert.equal(restored.schemaVersion, 5);
   assert.deepEqual(restored.workspaces, original.workspaces);
   assert.deepEqual(restored.notes, []);
   const content = {
@@ -124,7 +130,7 @@ test('v2 評價移到當時顯示的搭配版本；再次匯入不會覆蓋各�
   const feedback = { sentiment: 'like', reasons: ['配色協調'], note: '穿搭留存' };
   workspace.proposals = [{ proposalId: 'P1', currentVersion: 2, versions: [{ version: 1 }, { version: 2 }], feedback }];
   const migrated = normalizeSnapshot(old);
-  assert.equal(migrated.schemaVersion, 4);
+  assert.equal(migrated.schemaVersion, 5);
   const proposal = migrated.workspaces[old.currentUserId].proposals[0];
   assert.equal(proposal.versions[0].feedback, undefined);
   assert.deepEqual(proposal.versions[1].feedback, feedback);
@@ -142,4 +148,47 @@ test('清空示範保留修改過或實穿用過的原卡與靈感關聯', () =>
   assert.equal(cleaned.items.find((item) => item.itemId === ws.items[0].itemId).fit, '使用者調整的版型');
   assert.equal(cleaned.inspirations.find((ins) => ins.inspirationId === ws.inspirations[0].inspirationId).notes, '自己的收藏心得');
   assert.ok(cleaned.savedOutfits.some((outfit) => outfit.outfitId === original.outfitId));
+});
+
+const v4 = (currentUserId, cloud) => ({
+  schemaVersion: 4,
+  savedAt: '',
+  currentUserId,
+  profiles: [
+    { profileId: 'USR-FRANK', displayName: 'Frank', avatarInitials: 'FR' },
+    { profileId: 'USR-0001', displayName: '1111', avatarInitials: '11' },
+  ],
+  workspaces: { 'USR-FRANK': { ...demoWorkspace(), items: [userItem('ITM-0100')] }, 'USR-0001': demoWorkspace() },
+  notes: [],
+  cloud,
+});
+
+test('v4 升級：登入中的 Frank 繼續登入；沒有帳號的使用者移除；之後每次讀都不變', () => {
+  const link = { loginId: 'L1', access: 'a', refresh: 'r', name: 'Outfit-Frank', sheetUrl: 'u', base: {} };
+  const migrated = normalizeSnapshot(v4('USR-FRANK', { 'USR-FRANK': link, 'USR-GONE': link }));
+  assert.equal(migrated.schemaVersion, 5);
+  assert.deepEqual(migrated.profiles.map((p) => p.profileId), ['USR-GUEST', 'USR-FRANK']);
+  assert.deepEqual(Object.keys(migrated.cloud), ['USR-FRANK']);
+  assert.equal(migrated.currentUserId, 'USR-FRANK');
+  assert.deepEqual([migrated.cloud['USR-FRANK'].email, migrated.cloud['USR-FRANK'].role, migrated.cloud['USR-FRANK'].loginId], ['frank@outfit.local', 'owner', 'L1']);
+  assert.deepEqual(migrated.workspaces['USR-FRANK'].items.map((i) => i.itemId), ['ITM-0100']);
+  const json = (v) => JSON.parse(JSON.stringify(v));
+  assert.deepEqual(json(normalizeSnapshot(json(migrated))), json(migrated));
+});
+
+test('v4 升級：沒連結雲端時預設使用者仍對應 frank，但要輸入密碼，先當訪客', () => {
+  const migrated = normalizeSnapshot(v4('USR-0001', undefined));
+  assert.equal(migrated.currentUserId, 'USR-GUEST');
+  assert.deepEqual(Object.keys(migrated.workspaces), ['USR-GUEST', 'USR-FRANK']);
+  assert.equal(migrated.cloud['USR-FRANK'].loginId, '');
+  // v5 裡同一個帳號只對應一位使用者；登入失效的目前使用者保留，畫面才會請他重新登入。
+  const twice = normalizeSnapshot({
+    ...migrated,
+    profiles: [...migrated.profiles, { profileId: 'USR-0002', displayName: '複本', avatarInitials: '複' }],
+    workspaces: { ...migrated.workspaces, 'USR-0002': demoWorkspace() },
+    cloud: { ...migrated.cloud, 'USR-0002': { ...migrated.cloud['USR-FRANK'], email: 'FRANK@outfit.local' } },
+    currentUserId: 'USR-FRANK',
+  });
+  assert.deepEqual(Object.keys(twice.cloud), ['USR-FRANK']);
+  assert.equal(twice.currentUserId, 'USR-FRANK');
 });

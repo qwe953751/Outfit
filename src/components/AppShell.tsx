@@ -42,7 +42,7 @@ const NAV_ITEMS: {
   { id: 'notes', index: '06', label: '筆記', shortLabel: '筆記', Icon: ClipboardList },
 ];
 
-const CLOUD_LABEL = { off: '已存於本機', idle: '已同步雲端', syncing: '同步中', pending: '待同步', login: '', error: '', loss: '' };
+const CLOUD_LABEL = { guest: '訪客 · 存於本機', local: '已存於本機', idle: '已同步雲端', syncing: '同步中', pending: '待同步', login: '', error: '', loss: '' };
 
 export const AppShell: React.FC<AppShellProps> = ({
   device,
@@ -64,7 +64,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     saveStatus === 'failed'
       ? '儲存失敗'
       : cloud.kind === 'login'
-        ? '請重新登入雲端'
+        ? '請重新登入'
         : cloud.kind === 'error'
           ? '未同步'
           : cloud.kind === 'loss'
@@ -138,7 +138,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                     ? 'font-semibold text-[var(--warn)]'
                     : 'hidden border-r border-[var(--border-subtle)] pr-3 text-[var(--text-muted)] xl:flex'
                 }`}
-                title={cloud.kind === 'off' ? '資料只存在這台裝置的瀏覽器' : '和你的 Google 試算表同步'}
+                title={cloud.kind === 'guest' || cloud.kind === 'local' ? '資料只存在這台裝置的瀏覽器' : '和你的 Google 試算表同步'}
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${

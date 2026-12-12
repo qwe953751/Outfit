@@ -10,8 +10,6 @@ export const SUPABASE = {
   url: import.meta.env?.VITE_SUPABASE_URL || 'https://nnypwnvxpktylkptdnzu.supabase.co',
   publishableKey: import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_VIXxl4cM3aV-brspV3DxGA_8uw9EJbG',
 };
-/** 帳號固定，使用者只輸入密碼；密碼只存在 Supabase Auth。 */
-export const LOGIN_EMAIL = 'frank@outfit.local';
 const FUNCTION = 'outfit-sync';
 
 export class CloudError extends Error {
@@ -38,6 +36,45 @@ async function request<T>(path: string, init: RequestInit): Promise<{ status: nu
 
 export type Tokens = Pick<CloudLink, 'access' | 'refresh'>;
 
+/** 帳號是 3～20 個英文字母或數字；Supabase Auth 要 email，所以登入時接上 @outfit.local。 */
+export const ACCOUNT_PATTERN = /^[a-z0-9]{3,20}$/;
+export const MIN_PASSWORD = 6;
+export const accountEmail = (account: string) => {
+  const text = account.trim().toLowerCase();
+  return text.includes('@') ? text : `${text}@outfit.local`;
+};
+export const accountOf = (email: string) => email.split('@')[0];
+
+/** 後端說的這個帳號：角色、顯示名稱、有沒有綁定試算表（空字串＝沒有，只存在這台）。 */
+export interface Me {
+  account: string;
+  email: string;
+  name: string;
+  role: 'owner' | 'member';
+  sheetUrl: string;
+  /** 綁定試算表時要分享給的 Google service account。 */
+  serviceAccount: string;
+}
+export type LoginResult = Tokens & Me;
+
+export interface AccountSummary {
+  id: string;
+  account: string;
+  name: string;
+  role: 'owner' | 'member';
+  sheet: boolean;
+  createdAt: string;
+  lastSignInAt: string;
+}
+
+export interface NewAccount {
+  account: string;
+  password: string;
+  name: string;
+  /** 選填：這個帳號自己的 Google 試算表網址。 */
+  sheet?: string;
+}
+
 async function grant(type: 'password' | 'refresh_token', body: Record<string, string>): Promise<Tokens> {
   const { status, data } = await request<{ access_token?: string; refresh_token?: string }>(
     `/auth/v1/token?grant_type=${type}`,
@@ -46,17 +83,22 @@ async function grant(type: 'password' | 'refresh_token', body: Record<string, st
   if (status === 200 && data.access_token && data.refresh_token) return { access: data.access_token, refresh: data.refresh_token };
   if (status === 429) throw new CloudError('locked', '嘗試太多次，請稍後再試');
   if (status >= 500) throw new CloudError('server', '登入服務暫時無法使用');
-  if (type === 'password') throw new CloudError('password', data.error_code === 'invalid_credentials' ? '密碼不對' : `無法登入（${data.error_code ?? status}）`);
-  throw new CloudError('auth', '請重新登入');
+  if (type === 'password') throw new CloudError('password', data.error_code === 'invalid_credentials' ? '帳號或密碼不對' : `無法登入（${data.error_code ?? status}）`);
+  // 換新被拒＝這次登入已作廢（改密碼、從所有裝置登出或帳號被停用），要重新輸入密碼。
+  throw new CloudError('auth', '登入已失效，可能改過密碼或已登出所有裝置');
 }
 
 const callFunction = async <T>(access: string, action: string, body: Record<string, unknown>) => {
   const { status, data } = await request<T>(`/functions/v1/${FUNCTION}`, {
     method: 'POST',
-    headers: { apikey: SUPABASE.publishableKey, Authorization: `Bearer ${access}`, 'Content-Type': 'application/json' },
+    headers: {
+      apikey: SUPABASE.publishableKey,
+      ...(access ? { Authorization: `Bearer ${access}` } : {}),
+      'Content-Type': 'application/json',
+    },
     body: JSON.stringify({ ...body, action }),
   });
-  if (status === 401 || data.error === 'auth') throw new CloudError('auth', '請重新登入');
+  if (status === 401 || data.error === 'auth') throw new CloudError('auth', '登入已失效');
   if (data.error) throw new CloudError(data.error, data.message || '雲端發生錯誤');
   if (status !== 200) throw new CloudError('server', `雲端發生錯誤（HTTP ${status}）`);
   return data as T;
@@ -71,31 +113,87 @@ export interface PullResult {
   rev: string;
 }
 
-/** 登入後先問一次後端，確認這個帳號有權限，並拿試算表名稱。 */
-export async function login(password: string) {
-  const tokens = await grant('password', { email: LOGIN_EMAIL, password });
+/** 用帳號和密碼登入（密碼只存在 Supabase Auth）；登入後問一次後端，確認有權限，並拿角色與綁定的試算表。 */
+export async function login(account: string, password: string): Promise<LoginResult> {
+  const tokens = await grant('password', { email: accountEmail(account), password });
   try {
-    return { ...tokens, ...(await callFunction<{ name: string; sheetUrl: string }>(tokens.access, 'open', {})) };
+    return { ...tokens, ...(await callFunction<Me>(tokens.access, 'me', {})) };
   } catch (e) {
     if (e instanceof CloudError && e.code === 'auth') throw new CloudError('forbidden', '這個帳號沒有 Outfit 的使用權限');
     throw e;
   }
 }
 
-/** 登入憑證約一小時到期；被拒時用 refresh token 換新一次再重試，換到的交給 onRenew 存起來。 */
-export function session(tokens: Tokens, onRenew: (next: Tokens) => void = () => undefined) {
+/** 訪客自己註冊（帳號未滿上限時）；已登入的管理者呼叫時改用 session().register。 */
+export const register = (account: NewAccount) =>
+  callFunction<{ account: string; email: string }>('', 'register', { ...account });
+
+/** 自動登入已作廢、要使用者重新輸入密碼時，回傳原因；網路或伺服器的暫時問題回 undefined，之後自動重試。 */
+export function lostLogin(e: unknown): string | undefined {
+  if (!(e instanceof CloudError)) return undefined;
+  if (e.code === 'auth') return e.message;
+  if (e.code === 'forbidden') return '這個帳號已沒有 Outfit 的使用權限';
+  return undefined;
+}
+
+export interface TokenStore {
+  /** 存下換到的新憑證；回傳的 promise 完成後，其他分頁才讀得到。 */
+  save: (next: Tokens) => Promise<void>;
+  /** 讀目前存著的憑證（可能剛被其他分頁換新）；這次登入已不在就回 undefined。 */
+  load: () => Promise<Tokens | undefined>;
+}
+
+/**
+ * Supabase 的 refresh token 只能用一次；同一個 token 隔太久又被拿來換，會被當成外洩，整個登入作廢。
+ * 所以同一個瀏覽器同時只讓一處換新（Web Locks 跨分頁），換之前先看別處是不是剛換過，換到的存好才放手。
+ */
+const RENEW_LOCK = 'outfit-cloud-renew';
+let renewing: Promise<unknown> = Promise.resolve();
+function exclusive<T>(task: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  // request 會等 callback 回傳的 promise 完成才放鎖，並回傳它的結果（型別定義少攤平一層）。
+  if (locks?.request) return locks.request(RENEW_LOCK, task) as unknown as Promise<T>;
+  // 不支援 Web Locks 的舊瀏覽器：至少同一個分頁內不重疊。
+  const result = renewing.then(task, task);
+  renewing = result.catch(() => undefined);
+  return result;
+}
+
+const NO_STORE: TokenStore = { save: async () => undefined, load: async () => undefined };
+
+/** 登入憑證約一小時到期；被拒時換新再重試。 */
+export function session(tokens: Tokens, store: TokenStore = NO_STORE) {
   let current: Tokens = { access: tokens.access, refresh: tokens.refresh };
+  const renew = (stale: Tokens) =>
+    exclusive(async () => {
+      const stored = await store.load();
+      if (stored?.refresh && stored.refresh !== stale.refresh) return stored;
+      const next = await grant('refresh_token', { refresh_token: stale.refresh });
+      await store.save(next);
+      return next;
+    });
+  // 別處存的憑證可能也已過期，所以最多換兩次：第一次可能只是拿到別處存的，第二次才真的換新。
   const send = async <T>(action: string, body: Record<string, unknown> = {}): Promise<T> => {
-    try {
-      return await callFunction<T>(current.access, action, body);
-    } catch (e) {
-      if (!(e instanceof CloudError) || e.code !== 'auth') throw e;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await callFunction<T>(current.access, action, body);
+      } catch (e) {
+        if (!(e instanceof CloudError) || e.code !== 'auth' || attempt === 2) throw e;
+      }
+      current = await renew(current);
     }
-    current = await grant('refresh_token', { refresh_token: current.refresh });
-    onRenew(current);
-    return callFunction<T>(current.access, action, body);
   };
   return {
+    me: () => send<Me>('me'),
+    bindSheet: (url: string) => send<{ name: string; sheetUrl: string }>('bindSheet', { url }),
+    unbindSheet: () => send<{ ok: true }>('unbindSheet'),
+    /** 刪除自己的帳號，要再輸入一次密碼。 */
+    deleteAccount: (password: string) => send<{ ok: true }>('deleteAccount', { password }),
+    /** 以下只有管理者能用。 */
+    register: (account: NewAccount) => send<{ account: string; email: string }>('register', { ...account }),
+    listUsers: () => send<{ users: AccountSummary[]; limit: number }>('listUsers'),
+    setPassword: (userId: string, password: string) => send<{ ok: true }>('setPassword', { userId, password }),
+    deleteUser: (userId: string) => send<{ ok: true }>('deleteUser', { userId }),
     pull: () => send<PullResult>('pull'),
     push: (body: { rev: string; upserts: unknown; deletes: unknown }) => send<{ rev: string }>('push', body),
     putPhoto: (key: string, data: string) => send<{ ok: true }>('putPhoto', { key, data }),

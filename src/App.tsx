@@ -25,7 +25,6 @@ import { ArchiveDiaryView } from './components/ArchiveDiaryView';
 import { NotesView } from './components/NotesView';
 import { saveSiteNote } from './state/notes';
 import {
-  AccountModal,
   ItemDetailModal,
   PreferenceConfirmModal,
   UnownedItemModal,
@@ -41,6 +40,11 @@ import type { ProcessedPhoto } from './utils/assets';
 import { buildBackup, pendingPhoto, readBackup, requestPersistentStorage } from './utils/storage';
 import { useAppData } from './state/useAppData';
 import { useCloudSync } from './cloud/useCloudSync';
+import { forget, needsLogin, profileOf, signIn, signOut } from './cloud/account';
+import { accountEmail, accountOf, login, register, session, type NewAccount } from './cloud/client';
+import { emptyRows } from './cloud/rows';
+import { AccountModal } from './components/AccountModal';
+import { LoginGate } from './components/LoginGate';
 import {
   allPhotoIds,
   emptyWorkspace,
@@ -182,7 +186,7 @@ function linkIntake(ws: Workspace, target: IntakeLink | undefined, item: Wardrob
 }
 
 export function App() {
-  const { data, getData, setData, status, saveStatus, commitWorkspace, restore, commit } = useAppData();
+  const { data, getData, setData, status, saveStatus, commitWorkspace, commit } = useAppData();
   const [windowWidth, setWindowWidth] = useState(window.innerWidth);
   const [activePage, setActivePage] = useState<NavPage>(notesTab === 'my' || notesTab === 'exceptions' ? 'notes' : 'workbench');
   const [intakeTab, setIntakeTab] = useState<'upload' | 'match'>('upload');
@@ -726,15 +730,23 @@ export function App() {
   };
 
   const handleImport = async (file: File) => {
-    if (!window.confirm('匯入會取代這個瀏覽器目前的衣櫃與筆記，並解除雲端連結（雲端資料不變）。建議先匯出備份，確定要繼續嗎？')) return;
+    if (!window.confirm(`匯入會取代「${profile.displayName}」目前的衣櫃和這台的筆記。有綁定試算表時，匯入的內容會和試算表合併，不會刪掉試算表裡的資料。建議先匯出備份，確定要繼續嗎？`)) return;
     try {
       const restored = await readBackup(file);
       if (!restored) {
         showToast('不是 Outfit 備份檔，沒有變更任何資料');
         return;
       }
-      cloud.signOutAll();
-      await restore(restored);
+      await commit((prev) => {
+        const link = prev.cloud?.[profileId];
+        return {
+          ...prev,
+          workspaces: { ...prev.workspaces, [profileId]: restored.workspace },
+          notes: restored.notes,
+          // 和試算表從頭比對，只會補上、不會把試算表裡有的當成被刪掉。
+          cloud: link ? { ...prev.cloud, [profileId]: { ...link, base: emptyRows() } } : prev.cloud,
+        };
+      }, restored.photos);
       showToast('已還原備份');
     } catch {
       showToast('讀取備份失敗，沒有變更任何資料');
@@ -742,11 +754,11 @@ export function App() {
   };
 
   const handleReset = async () => {
-    if (!window.confirm('重設會清除這個瀏覽器的衣櫃與筆記，回到示範資料，而且無法復原。雲端連結會解除，雲端資料不變。確定嗎？')) return;
+    if (!window.confirm('全部重設會登出，並清除這台上所有使用者的衣櫃與筆記，回到訪客的示範資料，無法復原。帳號和試算表裡的資料不受影響；沒有綁定試算表的使用者，資料只在這台，會一起刪除。確定嗎？')) return;
     try {
       cloud.signOutAll();
       await commit((current) => ({ ...initialAppData(), city: current.city }));
-      showToast('已回到示範資料');
+      showToast('已重設，回到訪客模式');
     } catch {
       showToast('重設失敗，衣櫃資料保留');
     }
@@ -769,6 +781,47 @@ export function App() {
       </div>
     );
   }
+
+  /* ---------- 帳號 ---------- */
+
+  const account = data.cloud?.[profileId];
+  const loggedIn = Boolean(account?.loginId);
+  /** 一台只有一個帳號登入中：登入別的帳號或改用訪客時，原本的在後端登出（離線時只清這台）。 */
+  const logoutRemote = () => {
+    for (const link of Object.values(getData().cloud ?? {})) {
+      if (link.loginId) void session(link).logout().catch(() => undefined);
+    }
+  };
+  const signInAccount = async (name: string, password: string) => {
+    const result = await login(name, password);
+    if (profileOf(getData(), result.email) !== getData().currentUserId) logoutRemote();
+    await commit((prev) => signIn(prev, result));
+    setAccountOpen(false);
+    showToast(`已登入 ${result.name}，這台之後會自動登入`);
+  };
+  const toGuest = async () => {
+    logoutRemote();
+    await commit(signOut);
+    setAccountOpen(false);
+    showToast('已切換到訪客模式');
+  };
+  /** 新增使用者＝在雲端建立帳號。管理者建立後不切換；其他人建立後這台切換到新帳號。 */
+  const registerAccount = async (form: NewAccount) => {
+    if (loggedIn && account?.role === 'owner') {
+      await cloud.api().register(form);
+      showToast(`已建立帳號 ${form.account}，請對方用這個帳號登入`);
+      return;
+    }
+    await register(form);
+    await signInAccount(form.account, form.password);
+  };
+  const deleteOwnAccount = async (password: string) => {
+    await cloud.api().deleteAccount(password);
+    await commit((prev) => forget(prev, profileId));
+    setAccountOpen(false);
+    showToast('帳號已刪除，回到訪客模式');
+  };
+  const showLogin = needsLogin(data) && account;
 
   const photoCount = allPhotoIds(ws).length + ws.wearLogs.filter((l) => l.photoUrl).length;
   const activeItem = ws.items.find((i) => i.itemId === activeItemId) ?? null;
@@ -878,7 +931,7 @@ export function App() {
             onSaveDraft={handleSaveDraft}
             onDiscardDraft={(id) => save((w) => w.intakeDraft?.id === id ? { ...w, intakeDraft: undefined } : w)}
             onFindManually={() => navigate('wardrobe')}
-            cloudLinked={Boolean(cloud.link)}
+            cloudLinked={Boolean(cloud.link?.loginId && cloud.link.sheetUrl)}
             onAddItems={handleAddItems}
             onAddPhotos={handleAddPhotos}
             onSelectForToday={(id) => {
@@ -1044,43 +1097,43 @@ export function App() {
         profiles={data.profiles}
         workspaces={data.workspaces}
         currentUser={profile}
-        cloud={{
-          link: cloud.link,
+        accounts={data.cloud ?? {}}
+        cloud={account && loggedIn ? {
+          link: account,
           state: cloud.state,
-          onConnect: cloud.connect,
-          onSync: (mode) => void cloud.sync(mode),
-          onDisconnect: () => {
-            if (window.confirm('解除後這台的改動不會再同步；這台和雲端的資料都會保留。確定嗎？')) void cloud.disconnect();
+          serviceAccount: cloud.serviceAccount,
+          onBind: async (url) => {
+            await cloud.bindSheet(url);
+            showToast('已綁定試算表，開始同步');
           },
-        }}
+          onUnbind: () => {
+            if (!window.confirm('解除後這個帳號在每台裝置都不再同步，衣櫃只存在各自的裝置；這台和試算表裡的資料都會保留。確定嗎？')) return;
+            cloud.unbindSheet().then(() => showToast('已解除綁定'), (e) => showToast(e instanceof Error ? e.message : '解除失敗'));
+          },
+          onSync: (mode) => void cloud.sync(mode),
+        } : undefined}
+        admin={account && loggedIn && account.role === 'owner' ? {
+          selfEmail: account.email,
+          load: () => cloud.api().listUsers(),
+          onSetPassword: async (user, password) => {
+            await cloud.api().setPassword(user.id, password);
+          },
+          onDelete: async (user) => {
+            await cloud.api().deleteUser(user.id);
+            // 這台也有這位使用者時一起移除。
+            await commit((prev) => {
+              const id = profileOf(prev, accountEmail(user.account));
+              return id ? forget(prev, id) : prev;
+            });
+          },
+        } : undefined}
         hasDemo={hasDemoContent(ws)}
         onClearDemo={handleClearDemo}
-        onSwitchUser={(id) => {
-          void commit((prev) => {
-            if (!prev.profiles.some((p) => p.profileId === id)) throw new Error('衣櫃已不存在');
-            return { ...prev, currentUserId: id };
-          }).then(() => {
-            setAccountOpen(false);
-            showToast(`已切換到 ${data.profiles.find((p) => p.profileId === id)?.displayName} 的衣櫃`);
-          }).catch(() => showToast('切換衣櫃失敗，請重試'));
-        }}
-        onAddProfile={(displayName) => {
-          void commit((prev) => {
-            const id = nextId('USR', prev.profiles.map((p) => p.profileId));
-            return {
-              ...prev,
-              currentUserId: id,
-              profiles: [
-                ...prev.profiles,
-                { profileId: id, displayName, avatarInitials: displayName.slice(0, 2).toUpperCase() },
-              ],
-              workspaces: { ...prev.workspaces, [id]: emptyWorkspace() },
-            };
-          }).then(() => {
-            setAccountOpen(false);
-            showToast(`已建立 ${displayName} 的衣櫃`);
-          }).catch(() => showToast('建立衣櫃失敗，請重試'));
-        }}
+        onGuest={() => void toGuest().catch(() => showToast('切換失敗，請重試'))}
+        onSignIn={signInAccount}
+        onRegister={registerAccount}
+        onLogout={() => void toGuest().catch(() => showToast('登出失敗，請重試'))}
+        onDeleteAccount={deleteOwnAccount}
         onExportBackup={() => void handleExport()}
         onImportBackup={(file) => void handleImport(file)}
         onResetData={handleReset}
@@ -1110,6 +1163,17 @@ export function App() {
             .catch(() => showToast('偏好儲存失敗，請重試'));
         }}
       />
+
+      {showLogin && (
+        <LoginGate
+          key={profileId}
+          profile={profile}
+          email={showLogin.email}
+          reason={cloud.state.kind === 'login' ? cloud.state.reason : undefined}
+          onLogin={(password) => signInAccount(accountOf(showLogin.email), password)}
+          onGuest={() => void toGuest().catch(() => showToast('切換失敗，請重試'))}
+        />
+      )}
     </div>
   );
 }

@@ -1,0 +1,435 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Download, Lock, LogOut, RotateCcw, Trash2, Upload, X } from 'lucide-react';
+import type { AppData, UserProfile, Workspace } from '../types';
+import { ACCOUNT_PATTERN, MIN_PASSWORD, type NewAccount } from '../cloud/client';
+import { isGuest } from '../state/workspace';
+import { CloudPanel, type CloudPanelProps } from './CloudPanel';
+import { AdminPanel, type AdminPanelProps } from './AdminPanel';
+
+const FIELD =
+  'ui-pill w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs focus:border-[var(--accent)] focus:outline-none';
+const ACTION =
+  'ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium hover:border-[var(--accent)]';
+const HINT = 'text-[11px] leading-relaxed text-[var(--text-muted)]';
+
+/** 送出表單：忙碌中鎖住按鈕，失敗時顯示後端或登入給的原因。 */
+function useSubmit() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (task: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await task();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '操作失敗，請重試');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, error, run };
+}
+
+const ErrorLine: React.FC<{ text: string | null }> = ({ text }) =>
+  text ? (
+    <p role="alert" className="text-[11px] text-[var(--warn)]">
+      {text}
+    </p>
+  ) : null;
+
+/** 切換到這台的另一個帳號：輸入那個帳號的密碼。 */
+const PasswordRow: React.FC<{ email: string; onSubmit: (password: string) => Promise<void> }> = ({ email, onSubmit }) => {
+  const [password, setPassword] = useState('');
+  const { busy, error, run } = useSubmit();
+  return (
+    <form className="space-y-1.5 px-1" onSubmit={(e) => { e.preventDefault(); void run(() => onSubmit(password)); }}>
+      <input type="email" name="username" autoComplete="username" value={email} readOnly tabIndex={-1} aria-hidden="true" className="sr-only" />
+      <div className="flex gap-2">
+        <input
+          type="password"
+          name="password"
+          autoFocus
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder="密碼"
+          aria-label={`帳號 ${email.split('@')[0]} 的密碼`}
+          autoComplete="current-password"
+          className={FIELD}
+        />
+        <button type="submit" disabled={busy || !password} className="ui-accent-btn shrink-0 px-3.5 py-2 text-xs font-semibold disabled:opacity-50">
+          {busy ? '登入中…' : '登入'}
+        </button>
+      </div>
+      <ErrorLine text={error} />
+    </form>
+  );
+};
+
+export const AccountModal: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  profiles: UserProfile[];
+  workspaces: Record<string, Workspace>;
+  currentUser: UserProfile;
+  /** 每位使用者的帳號（訪客沒有）。 */
+  accounts: NonNullable<AppData['cloud']>;
+  /** 目前帳號登入中時才有。 */
+  cloud?: CloudPanelProps;
+  /** 目前是最高權限帳號時才有。 */
+  admin?: AdminPanelProps;
+  onGuest: () => void;
+  onSignIn: (account: string, password: string) => Promise<void>;
+  onRegister: (account: NewAccount) => Promise<void>;
+  onLogout: () => void;
+  onDeleteAccount: (password: string) => Promise<void>;
+  hasDemo: boolean;
+  onClearDemo: () => void;
+  onExportBackup: () => void;
+  onImportBackup: (file: File) => void;
+  onResetData: () => void;
+}> = ({
+  open,
+  onClose,
+  profiles,
+  workspaces,
+  currentUser,
+  accounts,
+  cloud,
+  admin,
+  onGuest,
+  onSignIn,
+  onRegister,
+  onLogout,
+  onDeleteAccount,
+  hasDemo,
+  onClearDemo,
+  onExportBackup,
+  onImportBackup,
+  onResetData,
+}) => {
+  const [unlocking, setUnlocking] = useState<string | null>(null);
+  const [signIn, setSignIn] = useState({ account: '', password: '' });
+  const [form, setForm] = useState({ name: '', account: '', password: '', sheet: '' });
+  const [deletePassword, setDeletePassword] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const signInForm = useSubmit();
+  const registerForm = useSubmit();
+  const deleteForm = useSubmit();
+  const backupInputRef = useRef<HTMLInputElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    if (!open || !element) return;
+    element.showModal();
+    return () => element.close();
+  }, [open]);
+  if (!open) return null;
+
+  const current = accounts[currentUser.profileId];
+  const loggedIn = Boolean(current?.loginId);
+  const isOwner = loggedIn && current?.role === 'owner';
+  const account = form.account.trim().toLowerCase();
+  const accountOk = ACCOUNT_PATTERN.test(account);
+  const synced = Boolean(loggedIn && current?.sheetUrl);
+
+  return (
+    <dialog ref={dialog} aria-labelledby="account-heading"
+      className="ui-surface m-auto max-h-[90vh] w-[calc(100%-1.5rem)] max-w-xl overflow-y-auto p-4 text-[var(--text-primary)] backdrop:bg-black/65 backdrop:backdrop-blur-xs sm:p-6"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onClick={(event) => {
+        if (event.target !== dialog.current) return;
+        const box = event.currentTarget.getBoundingClientRect();
+        if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) onClose();
+      }}>
+      <div className="space-y-4">
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
+          <h2 id="account-heading" className="ui-display text-2xl font-semibold">切換使用者</h2>
+          <button autoFocus onClick={onClose} aria-label="關閉" className="ui-pill p-1 text-[var(--text-muted)]">
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="space-y-2">
+          {profiles.map((p) => {
+            const isCurrent = p.profileId === currentUser.profileId;
+            const link = accounts[p.profileId];
+            const guest = isGuest(p.profileId);
+            const ws = workspaces[p.profileId];
+            // 別人的衣櫃要輸入密碼才看得到，連件數都不顯示。
+            const detail = guest
+              ? `不用密碼 · 只存在這台 · ${ws?.items.length ?? 0} 件單品`
+              : isCurrent
+                ? `帳號 ${link?.email.split('@')[0]} · ${ws?.items.length ?? 0} 件單品 · ${link?.sheetUrl ? '已綁定試算表' : '只存在這台'}`
+                : `帳號 ${link?.email.split('@')[0]} · 要輸入密碼`;
+            return (
+              <div key={p.profileId} className="space-y-1.5">
+                <button
+                  type="button"
+                  disabled={isCurrent}
+                  aria-expanded={!guest && !isCurrent ? unlocking === p.profileId : undefined}
+                  onClick={() => (guest ? onGuest() : setUnlocking(unlocking === p.profileId ? null : p.profileId))}
+                  className={`flex w-full items-center justify-between rounded-xl border p-3 text-left transition ${
+                    isCurrent
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)]/50'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--text-primary)] text-xs font-bold text-[var(--bg-canvas)]">
+                      {p.avatarInitials}
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-1 text-xs font-semibold">
+                        {p.displayName}
+                        {link?.role === 'owner' && <span className="ui-mono text-[10px] font-normal text-[var(--accent)]">管理者</span>}
+                      </div>
+                      <div className="ui-mono text-[10px] text-[var(--text-muted)]">{detail}</div>
+                    </div>
+                  </div>
+                  <span className={`flex items-center gap-1 text-[11px] ${isCurrent ? 'ui-ok-soft px-1.5 py-0.5' : 'text-[var(--accent)]'}`}>
+                    {isCurrent ? '使用中' : guest ? '切換' : <><Lock className="h-3 w-3" aria-hidden="true" />切換</>}
+                  </span>
+                </button>
+                {unlocking === p.profileId && link && !isCurrent && (
+                  <PasswordRow email={link.email} onSubmit={(password) => onSignIn(link.email, password)} />
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {isGuest(currentUser.profileId) && (
+          <p className={HINT}>訪客模式：不用登入，衣櫃從示範資料開始、只存在這台。登入或建立帳號後才有自己的衣櫃，這台之後會自動登入。</p>
+        )}
+
+        <details className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs">
+          <summary className="cursor-pointer font-semibold">登入其他帳號</summary>
+          <form
+            className="mt-2.5 space-y-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void signInForm.run(() => onSignIn(signIn.account, signIn.password));
+            }}
+          >
+            <div className="flex gap-2">
+              <input
+                name="username"
+                value={signIn.account}
+                onChange={(e) => setSignIn({ ...signIn, account: e.target.value })}
+                placeholder="帳號"
+                aria-label="帳號"
+                autoComplete="username"
+                autoCapitalize="none"
+                className={FIELD}
+              />
+              <input
+                type="password"
+                name="password"
+                value={signIn.password}
+                onChange={(e) => setSignIn({ ...signIn, password: e.target.value })}
+                placeholder="密碼"
+                aria-label="密碼"
+                autoComplete="current-password"
+                className={FIELD}
+              />
+              <button
+                type="submit"
+                disabled={signInForm.busy || !signIn.account.trim() || !signIn.password}
+                className="ui-accent-btn shrink-0 px-3.5 py-2 font-semibold disabled:opacity-50"
+              >
+                {signInForm.busy ? '登入中…' : '登入'}
+              </button>
+            </div>
+            <ErrorLine text={signInForm.error} />
+          </form>
+        </details>
+
+        <details className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs">
+          <summary className="cursor-pointer font-semibold">新增使用者（建立帳號）</summary>
+          <form
+            className="mt-2.5 space-y-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void registerForm.run(async () => {
+                await onRegister({ name: form.name.trim(), account, password: form.password, sheet: form.sheet.trim() || undefined });
+                setForm({ name: '', account: '', password: '', sheet: '' });
+              });
+            }}
+          >
+            <div className="flex gap-2">
+              <input
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                placeholder="顯示名稱"
+                aria-label="新使用者的顯示名稱"
+                maxLength={20}
+                className={FIELD}
+              />
+              <input
+                name="username"
+                value={form.account}
+                onChange={(e) => setForm({ ...form, account: e.target.value })}
+                placeholder="帳號（英文或數字）"
+                aria-label="新使用者的帳號"
+                autoComplete="off"
+                autoCapitalize="none"
+                aria-invalid={Boolean(form.account) && !accountOk}
+                className={FIELD}
+              />
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="password"
+                name="new-password"
+                value={form.password}
+                onChange={(e) => setForm({ ...form, password: e.target.value })}
+                placeholder={`密碼（至少 ${MIN_PASSWORD} 個字）`}
+                aria-label="新使用者的密碼"
+                autoComplete="new-password"
+                className={FIELD}
+              />
+              <input
+                type="url"
+                value={form.sheet}
+                onChange={(e) => setForm({ ...form, sheet: e.target.value })}
+                placeholder="Google 試算表網址（選填）"
+                aria-label="新使用者的 Google 試算表網址（選填）"
+                className={FIELD}
+              />
+            </div>
+            <p className={HINT}>
+              帳號用 3～20 個英文字母或數字，建立在雲端，之後在任何裝置用帳號和密碼登入。試算表可以現在填或之後再綁定；沒綁定時衣櫃只存在登入的那台，從示範資料開始。
+              {isOwner
+                ? '你是管理者：建立後不會切換，請對方用新帳號登入。'
+                : '帳號未滿 10 個時任何人都能建立，滿了只有管理者 Frank 能新增；建立後這台會切換到新帳號。'}
+            </p>
+            <button
+              type="submit"
+              disabled={registerForm.busy || !accountOk || form.password.length < MIN_PASSWORD}
+              className="ui-accent-btn px-3.5 py-2 font-semibold disabled:opacity-50"
+            >
+              {registerForm.busy ? '建立中…' : '建立帳號'}
+            </button>
+            <ErrorLine text={registerForm.error} />
+          </form>
+        </details>
+
+        {current && loggedIn && (
+          <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold">目前帳號 {current.email.split('@')[0]}</div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {isOwner ? '最高權限（管理者），所有操作都可以' : '一般使用者'} · 這台會自動登入
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <button type="button" onClick={onLogout} className={ACTION}>
+                  <LogOut className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  <span>登出</span>
+                </button>
+                {!isOwner && (
+                  <button type="button" onClick={() => setConfirmDelete(!confirmDelete)} className={ACTION} aria-expanded={confirmDelete}>
+                    <Trash2 className="h-3.5 w-3.5 text-[var(--warn)]" />
+                    <span>刪除帳號</span>
+                  </button>
+                )}
+              </div>
+            </div>
+            {confirmDelete && !isOwner && (
+              <form
+                className="space-y-2 rounded-lg border border-[var(--warn)]/40 bg-[var(--warn-soft)] p-2.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void deleteForm.run(() => onDeleteAccount(deletePassword));
+                }}
+              >
+                <p className="text-[11px] leading-relaxed text-[var(--warn)]">
+                  刪除後這個帳號不能再登入，雲端照片和這台上的衣櫃一起刪除，無法復原；你的 Google 試算表是你自己的檔案，不會刪。請輸入密碼確認。
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={deletePassword}
+                    onChange={(e) => setDeletePassword(e.target.value)}
+                    placeholder="密碼"
+                    aria-label="輸入密碼確認刪除帳號"
+                    autoComplete="current-password"
+                    className={FIELD}
+                  />
+                  <button
+                    type="submit"
+                    disabled={deleteForm.busy || !deletePassword}
+                    className="ui-pill shrink-0 border border-[var(--warn)] bg-[var(--warn)] px-3.5 py-2 font-semibold text-white disabled:opacity-50"
+                  >
+                    {deleteForm.busy ? '刪除中…' : '永久刪除'}
+                  </button>
+                </div>
+                <ErrorLine text={deleteForm.error} />
+              </form>
+            )}
+          </div>
+        )}
+
+        {cloud && <CloudPanel key={currentUser.profileId} {...cloud} />}
+        {admin && <AdminPanel {...admin} />}
+
+        <details className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs space-y-2">
+          <summary className="cursor-pointer font-semibold">本機資料與備份</summary>
+          <div className="font-semibold">{synced ? '這台裝置上的資料' : '資料只存在這台裝置的這個瀏覽器'}</div>
+          <ul className="list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            {synced ? (
+              <>
+                <li>對話、今日條件、提案、入庫草稿和筆記只留在這台；衣櫃、靈感、搭配、實穿和偏好會同步。</li>
+                <li>雲端只存縮小後的照片，原始照片請保留在手機或相簿。</li>
+              </>
+            ) : (
+              <>
+                <li>手機和電腦不會自動同步；換裝置請綁定試算表，或匯出備份再匯入。</li>
+                <li>清除瀏覽資料會一起刪掉。iPhone 的 Safari 若連續多天沒開這個網站，也可能自動清除，請定期匯出。</li>
+                <li>網站只留縮小後的照片，原始照片請保留在手機或相簿。</li>
+              </>
+            )}
+            <li>備份只含目前這位使用者的衣櫃和這台的筆記；匯入會取代目前這位使用者的衣櫃。</li>
+            <li>借用的電腦用完請登出，或按「全部重設」移除這台上所有使用者的資料。</li>
+          </ul>
+          <input
+            ref={backupInputRef}
+            type="file"
+            accept="application/json,.json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) onImportBackup(file);
+              e.target.value = '';
+            }}
+          />
+          <div className="flex flex-wrap gap-2 pt-0.5">
+            <button type="button" onClick={onExportBackup} className={ACTION}>
+              <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>匯出備份</span>
+            </button>
+            <button type="button" onClick={() => backupInputRef.current?.click()} className={ACTION}>
+              <Upload className="h-3.5 w-3.5 text-[var(--accent)]" />
+              <span>匯入備份</span>
+            </button>
+            {hasDemo && (
+              <button type="button" onClick={onClearDemo} className={ACTION}>
+                <Trash2 className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>清空示範資料</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onResetData}
+              className="ui-pill flex items-center gap-1.5 border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-3 py-1.5 text-[11px] font-medium text-[var(--warn)]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>全部重設</span>
+            </button>
+          </div>
+        </details>
+      </div>
+    </dialog>
+  );
+};

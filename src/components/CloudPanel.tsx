@@ -9,34 +9,31 @@ const ACTION =
   'ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium hover:border-[var(--accent)]';
 
 export interface CloudPanelProps {
-  link?: CloudLink;
+  /** 登入中的帳號。 */
+  link: CloudLink;
   state: CloudState;
-  onConnect: (password: string) => Promise<void>;
+  /** 綁定時要把試算表分享給的 Google service account；還沒問到時是空字串。 */
+  serviceAccount: string;
+  onBind: (url: string) => Promise<void>;
+  onUnbind: () => void;
   onSync: (mode?: 'stop' | 'restore' | 'accept') => void;
-  onDisconnect: () => void;
 }
 
-export const CloudPanel: React.FC<CloudPanelProps> = ({
-  link,
-  state,
-  onConnect,
-  onSync,
-  onDisconnect,
-}) => {
-  const [password, setPassword] = useState('');
+/** 這個帳號自己的 Google 試算表。綁定存在帳號設定裡，換裝置登入也會自動同步。 */
+export const CloudPanel: React.FC<CloudPanelProps> = ({ link, state, serviceAccount, onBind, onUnbind, onSync }) => {
+  const [url, setUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const needsLogin = !link?.loginId;
 
-  const submit = async (e: React.FormEvent) => {
+  const bind = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setMessage(null);
     try {
-      await onConnect(password);
-      setPassword('');
+      await onBind(url);
+      setUrl('');
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : '連結失敗');
+      setMessage(err instanceof Error ? err.message : '綁定失敗');
     } finally {
       setBusy(false);
     }
@@ -46,51 +43,41 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
     <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs">
       <div className="flex items-center gap-1.5 font-semibold">
         <Cloud className="h-3.5 w-3.5 text-[var(--accent)]" />
-        <span>Google 雲端同步</span>
+        <span>Google 試算表同步</span>
       </div>
 
-      {needsLogin ? (
-        <form onSubmit={submit} className="space-y-2">
+      {!link.sheetUrl ? (
+        <form onSubmit={bind} className="space-y-2">
           <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-            {link
-              ? '登入已失效，請重新輸入密碼。這台的資料還在。'
-              : '連結後，衣櫃資料會存到你的 Google 試算表，照片存到私人雲端空間，手機和電腦共用。示範資料不會上傳，會從這個衣櫃移除。'}
+            這個帳號還沒綁定試算表，衣櫃只存在這台。要在手機和電腦共用：在自己的 Google 雲端硬碟建一份空白試算表，分享給{' '}
+            <span className="ui-mono break-all text-[var(--text-primary)]">{serviceAccount || 'Outfit 的服務帳號'}</span>
+            （權限選「編輯者」），再把網址貼在這裡。綁定會存在帳號裡，換裝置登入也會自動同步；示範資料不會上傳。
           </p>
           <div className="flex gap-2">
             <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="衣櫃密碼"
-              aria-label="衣櫃密碼"
-              autoComplete="current-password"
+              type="url"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://docs.google.com/spreadsheets/d/…"
+              aria-label="Google 試算表網址"
               className={FIELD}
             />
-            <button
-              type="submit"
-              disabled={busy || !password}
-              className="ui-accent-btn shrink-0 px-3.5 py-2 font-semibold disabled:opacity-50"
-            >
-              {busy ? '連結中…' : link ? '登入' : '連結'}
+            <button type="submit" disabled={busy || !url.trim()} className="ui-accent-btn shrink-0 px-3.5 py-2 font-semibold disabled:opacity-50">
+              {busy ? '確認中…' : '綁定'}
             </button>
           </div>
-          {link && (
-            <button type="button" onClick={onDisconnect} className="text-[11px] text-[var(--text-muted)] hover:underline">
-              改為只存在這台
-            </button>
-          )}
         </form>
       ) : (
         <>
           <p className="text-[11px] text-[var(--text-secondary)]">
-            <a href={link!.sheetUrl} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline">
-              {link!.name}
+            <a href={link.sheetUrl} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline">
+              {link.name || '我的試算表'}
             </a>
             {' · '}
             {state.kind === 'syncing'
               ? `${state.text}…`
-              : link!.lastSyncAt
-                ? `上次同步 ${new Date(link!.lastSyncAt).toLocaleString('zh-TW', { dateStyle: 'short', timeStyle: 'short' })}`
+              : link.lastSyncAt
+                ? `上次同步 ${new Date(link.lastSyncAt).toLocaleString('zh-TW', { dateStyle: 'short', timeStyle: 'short' })}`
                 : '還沒同步過'}
           </p>
           {state.kind === 'error' && <p className="text-[11px] text-[var(--warn)]">{state.text}</p>}
@@ -118,14 +105,18 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
               <RefreshCw className="h-3.5 w-3.5 text-[var(--accent)]" />
               <span>立即同步</span>
             </button>
-            <button type="button" onClick={onDisconnect} className={ACTION}>
+            <button type="button" onClick={onUnbind} className={ACTION}>
               <Unlink className="h-3.5 w-3.5 text-[var(--accent)]" />
-              <span>解除連結</span>
+              <span>解除綁定</span>
             </button>
           </div>
         </>
       )}
-      {message && <p className="break-all text-[11px] text-[var(--text-secondary)]">{message}</p>}
+      {message && (
+        <p role="alert" className="break-all text-[11px] text-[var(--warn)]">
+          {message}
+        </p>
+      )}
     </div>
   );
 };

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Cloud,
   Download,
   ImagePlus,
   Lock,
@@ -24,7 +25,6 @@ import type {
 } from '../types';
 import { assetUrl, mainPhoto, processPhoto, type ProcessedPhoto } from '../utils/assets';
 import { hexFromColorName } from '../engine/color';
-import { CloudPanel, type CloudPanelProps } from './CloudPanel';
 import { SLOT_CATEGORY } from '../engine/followup';
 
 const CATEGORIES: CategoryType[] = ['外套', '上衣', '褲裙', '洋裝', '鞋', '包', '配件'];
@@ -485,202 +485,6 @@ export const UnownedItemModal: React.FC<{
         )}
       </div>
     </div>
-  );
-};
-
-/* =========================================================
-   3. ACCOUNT MODAL (切換衣櫃、備份)
-   密碼由使用者自己的 Google 後端驗證，前端不保存也不比對密碼。
-   ========================================================= */
-export const AccountModal: React.FC<{
-  open: boolean;
-  onClose: () => void;
-  profiles: UserProfile[];
-  workspaces: Record<string, Workspace>;
-  currentUser: UserProfile;
-  cloud: CloudPanelProps;
-  hasDemo: boolean;
-  onClearDemo: () => void;
-  onSwitchUser: (profileId: string) => void;
-  onAddProfile: (displayName: string) => void;
-  onExportBackup: () => void;
-  onImportBackup: (file: File) => void;
-  onResetData: () => void;
-}> = ({
-  open,
-  onClose,
-  profiles,
-  workspaces,
-  currentUser,
-  cloud,
-  hasDemo,
-  onClearDemo,
-  onSwitchUser,
-  onAddProfile,
-  onExportBackup,
-  onImportBackup,
-  onResetData,
-}) => {
-  const [newName, setNewName] = useState('');
-  const backupInputRef = useRef<HTMLInputElement>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const element = dialog.current;
-    if (!open || !element) return;
-    element.showModal();
-    return () => element.close();
-  }, [open]);
-  if (!open) return null;
-
-  return (
-    <dialog ref={dialog} aria-labelledby="account-heading"
-      className="ui-surface m-auto max-h-[90vh] w-[calc(100%-1.5rem)] max-w-xl overflow-y-auto p-4 text-[var(--text-primary)] backdrop:bg-black/65 backdrop:backdrop-blur-xs sm:p-6"
-      onCancel={(event) => { event.preventDefault(); onClose(); }}
-      onClick={(event) => {
-        if (event.target !== dialog.current) return;
-        const box = event.currentTarget.getBoundingClientRect();
-        if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) onClose();
-      }}>
-      <div className="space-y-4">
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
-          <h2 id="account-heading" className="ui-display text-2xl font-semibold">切換使用者</h2>
-          <button autoFocus onClick={onClose} aria-label="關閉" className="ui-pill p-1 text-[var(--text-muted)]">
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <div className="space-y-2">
-          {profiles.map((p) => {
-            const isCurrent = p.profileId === currentUser.profileId;
-            const ws = workspaces[p.profileId];
-            return (
-              <button
-                key={p.profileId}
-                type="button"
-                disabled={isCurrent}
-                onClick={() => onSwitchUser(p.profileId)}
-                className={`flex w-full items-center justify-between rounded-xl border p-3 text-left transition ${
-                  isCurrent
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft)]/50'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--text-primary)] text-xs font-bold text-[var(--bg-canvas)]">
-                    {p.avatarInitials}
-                  </div>
-                  <div>
-                    <div className="text-xs font-semibold">{p.displayName}</div>
-                    <div className="ui-mono text-[10px] text-[var(--text-muted)]">
-                      {ws?.items.length ?? 0} 件單品 · {ws?.savedOutfits.length ?? 0} 套搭配
-                    </div>
-                  </div>
-                </div>
-                <span className={`text-[11px] ${isCurrent ? 'ui-ok-soft px-1.5 py-0.5' : 'text-[var(--accent)]'}`}>
-                  {isCurrent ? '使用中' : '切換'}
-                </span>
-              </button>
-            );
-          })}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (newName.trim()) onAddProfile(newName.trim());
-            }}
-            className="flex gap-2"
-          >
-            <input
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              aria-label="新使用者名稱"
-              placeholder="新使用者名稱"
-              maxLength={20}
-              className={`${FIELD} flex-1`}
-            />
-            <button
-              type="submit"
-              disabled={!newName.trim()}
-              className="ui-accent-btn flex shrink-0 items-center gap-1 px-3.5 py-2 text-xs font-semibold disabled:opacity-50"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>新增使用者</span>
-            </button>
-          </form>
-        </div>
-
-        <CloudPanel key={currentUser.profileId} {...cloud} />
-
-        <details className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs space-y-2">
-          <summary className="cursor-pointer font-semibold">本機資料與備份</summary>
-          <div className="font-semibold">
-            {cloud.link ? '這台裝置上的資料' : '資料只存在這台裝置的這個瀏覽器'}
-          </div>
-          <ul className="list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-            {cloud.link ? (
-              <>
-                <li>對話、今日條件、提案、入庫草稿和筆記只留在這台；衣櫃、靈感、搭配、實穿和偏好會同步。</li>
-                <li>雲端只存縮小後的照片，原始照片請保留在手機或相簿。</li>
-                <li>登入後，能用這個瀏覽器的人都看得到衣櫃。借用的電腦用完請按「全部重設」。</li>
-              </>
-            ) : (
-              <>
-                <li>手機和電腦不會自動同步；換裝置請連結雲端，或匯出備份再匯入。</li>
-                <li>清除瀏覽資料會一起刪掉。iPhone 的 Safari 若連續多天沒開這個網站，也可能自動清除，請定期匯出。</li>
-                <li>網站只留縮小後的照片，原始照片請保留在手機或相簿。</li>
-                <li>沒有密碼：能用這個瀏覽器的人都看得到這裡的衣櫃。</li>
-              </>
-            )}
-          </ul>
-          <input
-            ref={backupInputRef}
-            type="file"
-            accept="application/json,.json"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) onImportBackup(file);
-              e.target.value = '';
-            }}
-          />
-          <div className="flex flex-wrap gap-2 pt-0.5">
-            <button
-              type="button"
-              onClick={onExportBackup}
-              className="ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium hover:border-[var(--accent)]"
-            >
-              <Download className="h-3.5 w-3.5 text-[var(--accent)]" />
-              <span>匯出備份</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => backupInputRef.current?.click()}
-              className="ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium hover:border-[var(--accent)]"
-            >
-              <Upload className="h-3.5 w-3.5 text-[var(--accent)]" />
-              <span>匯入備份</span>
-            </button>
-            {hasDemo && (
-              <button
-                type="button"
-                onClick={onClearDemo}
-                className="ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium hover:border-[var(--accent)]"
-              >
-                <Trash2 className="h-3.5 w-3.5 text-[var(--accent)]" />
-                <span>清空示範資料</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onResetData}
-              className="ui-pill flex items-center gap-1.5 border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-3 py-1.5 text-[11px] font-medium text-[var(--warn)]"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>全部重設</span>
-            </button>
-          </div>
-        </details>
-      </div>
-    </dialog>
   );
 };
 

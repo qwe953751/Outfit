@@ -5,8 +5,10 @@ import { createBackend } from './support/fake-cloud.mjs';
 import { TABLES } from '../supabase/functions/outfit-sync/handler.js';
 import { COLUMNS, emptyRows, fromRows, indexRows, sameRows, toRows } from '../src/cloud/rows.ts';
 import { diffRows, forgetMissing, replaceValues, resolveCollisions, suspiciousLoss, threeWay } from '../src/cloud/merge.ts';
-import { login, session } from '../src/cloud/client.ts';
-import { demoWorkspace, emptyWorkspace } from '../src/state/workspace.ts';
+import { OPEN_SIGNUP_LIMIT } from '../supabase/functions/outfit-sync/handler.js';
+import { CloudError, login, lostLogin, register, session, SUPABASE } from '../src/cloud/client.ts';
+import { applyMe, forget, needsLogin, setSheet, signIn, signOut } from '../src/cloud/account.ts';
+import { demoWorkspace, emptyWorkspace, hasDemoContent, initialAppData } from '../src/state/workspace.ts';
 
 const hex = (c) => c.repeat(64);
 const item = (n, key, over = {}) => ({
@@ -37,6 +39,19 @@ const syncDevice = async (b, device) => {
   return changes;
 };
 const device = (ws = emptyWorkspace()) => ({ ws, base: emptyRows() });
+/** 模擬瀏覽器裡存憑證的地方（IndexedDB）；同一個瀏覽器的分頁共用一份。 */
+const tokenStore = (tokens) => {
+  const store = {
+    tokens: { access: tokens.access, refresh: tokens.refresh },
+    saved: 0,
+    load: async () => store.tokens,
+    save: async (next) => {
+      store.tokens = next;
+      store.saved++;
+    },
+  };
+  return store;
+};
 
 test('前後端欄位一致', () => {
   assert.deepEqual(TABLES, Object.fromEntries(Object.entries(COLUMNS).map(([k, v]) => [k, [...v]])));
@@ -85,27 +100,272 @@ test('權限：沒登入、憑證無效回 401；同專案其他帳號回 403；
 test('前端：密碼直接登入 Supabase Auth，憑證到期自動換新並存下，換不了就要求重新登入', async (t) => {
   const b = createBackend();
   t.mock.method(globalThis, 'fetch', b.browserFetch);
-  await assert.rejects(login('nope'), { code: 'password' });
-  const first = await login('correct-horse');
-  assert.equal(first.name, 'Outfit-Frank');
-  const renewed = [];
-  const api = session(first, (next) => renewed.push(next));
+  await assert.rejects(login('frank@outfit.local', 'nope'), { code: 'password' });
+  const first = await login('frank@outfit.local', 'correct-horse');
+  assert.deepEqual([first.name, first.role, first.sheetUrl], ['Frank', 'owner', 'https://docs.google.com/spreadsheets/d/BOOK/edit']);
+  const store = tokenStore(first);
+  const api = session(first, store);
   await api.pull();
-  assert.equal(renewed.length, 0);
+  assert.equal(store.saved, 0);
   b.state.sessions[0].access = 'expired';
   await api.pull();
-  assert.equal(renewed.length, 1);
-  assert.notEqual(renewed[0].refresh, first.refresh);
+  assert.equal(store.saved, 1);
+  assert.notEqual(store.tokens.refresh, first.refresh);
   await api.logout();
   b.state.sessions = [];
-  await assert.rejects(api.pull(), { code: 'auth' });
+  const lost = await api.pull().catch((e) => e);
+  assert.equal(lost.code, 'auth');
+  assert.match(lostLogin(lost), /登入已失效/);
+});
+
+test('前端：重新整理後用存著的憑證自動登入，不用再輸入密碼', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  const first = await login('frank@outfit.local', 'correct-horse');
+  const store = tokenStore(first);
+  await session(first, store).pull();
+  // 過了一小時才重新整理：憑證過期，用 refresh token 換新後照常同步。
+  b.state.sessions[0].access = 'expired';
+  const reloaded = await session(store.tokens, store).pull();
+  assert.equal(reloaded.name, 'Outfit-Frank');
+  assert.equal(store.saved, 1);
+  // 再重新整理一次，用剛存下的新憑證，不必再換。
+  await session(store.tokens, store).pull();
+  assert.equal(store.saved, 1);
+});
+
+test('前端：兩個分頁同時換憑證只換一次，不會被 Supabase 當成重複使用而整個登出', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  const first = await login('frank@outfit.local', 'correct-horse');
+  const store = tokenStore(first);
+  b.state.sessions[0].access = 'expired';
+  const [a, c] = await Promise.all([session(first, store).pull(), session(first, store).pull()]);
+  assert.equal(a.name, 'Outfit-Frank');
+  assert.equal(c.name, 'Outfit-Frank');
+  assert.equal(store.saved, 1);
+  assert.equal(b.state.sessions.length, 1);
+  // 對照組：不看存著的憑證、拿舊的 refresh token 再換一次，整個登入就作廢。
+  const res = await b.browserFetch('https://project.test/auth/v1/token?grant_type=refresh_token', {
+    method: 'POST',
+    headers: { apikey: SUPABASE.publishableKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refresh_token: first.refresh }),
+  });
+  assert.equal((await res.json()).error_code, 'refresh_token_already_used');
+  assert.equal(b.state.sessions.length, 0);
+  await assert.rejects(session(store.tokens, store).pull(), { code: 'auth' });
+});
+
+test('前端：別的分頁存的憑證也過期時，再真的換一次', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  const first = await login('frank@outfit.local', 'correct-horse');
+  const store = tokenStore(first);
+  await session(first, store).pull();
+  b.state.sessions[0].access = 'expired';
+  await session(first, store).pull();
+  const other = { ...store.tokens };
+  // 這個分頁還拿著最早的憑證；存著的（別的分頁換的）access 也過期了。
+  b.state.sessions[0].access = 'expired-again';
+  const result = await session(first, store).pull();
+  assert.equal(result.name, 'Outfit-Frank');
+  assert.notEqual(store.tokens.refresh, other.refresh);
+  assert.equal(b.state.sessions.length, 1);
+});
+
+test('前端：權限被拿掉要重新登入；斷線或伺服器問題保留登入', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  const first = await login('frank@outfit.local', 'correct-horse');
+  b.state.users['frank@outfit.local'].app_metadata = {};
+  const denied = await session(first, tokenStore(first)).pull().catch((e) => e);
+  assert.equal(denied.code, 'forbidden');
+  assert.match(lostLogin(denied), /沒有 Outfit 的使用權限/);
+  assert.equal(lostLogin(new CloudError('network', '連不到雲端')), undefined);
+  assert.equal(lostLogin(new CloudError('server', '登入服務暫時無法使用')), undefined);
+  assert.equal(lostLogin(new Error('其他')), undefined);
+});
+
+test('前端：用帳號（不用打 @outfit.local）和密碼登入；帳號錯或沒有 Outfit 權限都擋下', async (t) => {
+  const b = createBackend();
+  b.addUser('amy@outfit.local', 'amy-pass', { outfit_access: 'member' }, { outfit_name: 'Amy' });
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  const amy = await login(' Amy ', 'amy-pass');
+  assert.deepEqual([amy.email, amy.name, amy.role, amy.sheetUrl], ['amy@outfit.local', 'Amy', 'member', '']);
+  assert.equal(amy.serviceAccount, 'robot@google.test');
+  await assert.rejects(login('amy', 'correct-horse'), { code: 'password', message: '帳號或密碼不對' });
+  await assert.rejects(login('other@project.test', 'other-password'), { code: 'forbidden' });
+  // 只有管理者能做的事被拒絕時，不是登入失效，不會把人登出。
+  const denied = await session(amy).listUsers().catch((e) => e);
+  assert.equal(denied.code, 'denied');
+  assert.equal(lostLogin(denied), undefined);
+});
+
+test('註冊：訪客能建立帳號，滿 10 個後只有管理者能新增；帳號格式、密碼長度、重複都擋下', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  await assert.rejects(register({ account: 'a!', password: 'secret1', name: '' }), { code: 'bad_request', message: /英文字母或數字/ });
+  await assert.rejects(register({ account: 'amy', password: '123', name: '' }), { code: 'bad_request', message: /至少 6/ });
+  await register({ account: 'Amy', password: 'secret1', name: 'Amy 的衣櫃' });
+  assert.deepEqual(b.state.users['amy@outfit.local'].app_metadata, { outfit_access: 'member' });
+  assert.equal(b.state.users['amy@outfit.local'].user_metadata.outfit_name, 'Amy 的衣櫃');
+  await assert.rejects(register({ account: 'amy', password: 'secret1', name: '' }), { code: 'taken' });
+  // Frank、amy 加上 8 個，共 10 個 Outfit 帳號；同專案沒有 Outfit 權限的帳號不算。
+  for (let i = 0; i < OPEN_SIGNUP_LIMIT - 2; i++) await register({ account: `user${i}`, password: 'secret1', name: '' });
+  await assert.rejects(register({ account: 'late', password: 'secret1', name: '' }), { code: 'full', message: /管理者 Frank/ });
+  // 已登入的一般使用者也一樣；管理者可以。
+  const amy = await login('amy', 'secret1');
+  await assert.rejects(session(amy).register({ account: 'late', password: 'secret1', name: '' }), { code: 'full' });
+  const frank = await login('frank', 'correct-horse');
+  await session(frank).register({ account: 'late', password: 'secret1', name: '' });
+  assert.ok(b.state.users['late@outfit.local']);
+});
+
+test('註冊時填的試算表：打不開就不建立帳號；打得開就存進帳號設定並建好分頁', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  const shut = await register({ account: 'amy', password: 'secret1', name: '', sheet: 'https://docs.google.com/spreadsheets/d/NOT_SHARED_BOOK_ID_123/edit' }).catch((e) => e);
+  assert.match(shut.message, /robot@google\.test.*編輯者/);
+  assert.equal(b.state.users['amy@outfit.local'], undefined);
+  b.addBook('AMY_BOOK_ID_0000000000', 'Outfit-Amy');
+  await register({ account: 'amy', password: 'secret1', name: '', sheet: 'https://docs.google.com/spreadsheets/d/AMY_BOOK_ID_0000000000/edit#gid=0' });
+  assert.equal(b.state.users['amy@outfit.local'].app_metadata.outfit_sheet, 'AMY_BOOK_ID_0000000000');
+  assert.ok(b.state.books.AMY_BOOK_ID_0000000000.sheets.some((s) => s.title === 'Items'));
+  const amy = await login('amy', 'secret1');
+  assert.equal(amy.sheetUrl, 'https://docs.google.com/spreadsheets/d/AMY_BOOK_ID_0000000000/edit');
+});
+
+test('每個帳號各自的試算表與照片：互相看不到；沒綁定就不同步；綁定與解除存在帳號裡', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  b.addBook('AMYBOOK', 'Outfit-Amy');
+  const amyId = b.addUser('amy@outfit.local', 'secret1', { outfit_access: 'member', outfit_sheet: 'AMYBOOK' });
+  b.addUser('ben@outfit.local', 'secret1', { outfit_access: 'member' });
+  const frank = session(await login('frank', 'correct-horse'));
+  const amy = session(await login('amy', 'secret1'));
+  const ben = session(await login('ben', 'secret1'));
+
+  const mine = { ...emptyRows(), Items: { 'ITM-1': { ...toRows(closet(item(1, 'a'))).Items['ITM-1'] } } };
+  const pulled = await amy.pull();
+  assert.equal(pulled.name, 'Outfit-Amy');
+  await amy.push({ rev: pulled.rev, upserts: { Items: Object.values(mine.Items) }, deletes: {} });
+  const bytes = Buffer.from('amy photo');
+  const key = crypto.createHash('sha256').update(bytes).digest('hex');
+  await amy.putPhoto(key, bytes.toString('base64'));
+  assert.ok(b.state.photos.has(`${amyId}/${key}.jpg`));
+  assert.deepEqual((await amy.pull()).photos, [key]);
+  // Frank 的試算表和照片不受影響，也看不到 Amy 的照片。
+  const franks = await frank.pull();
+  assert.deepEqual([franks.name, franks.tables.Items.length, franks.photos], ['Outfit-Frank', 0, []]);
+  assert.deepEqual((await frank.getPhotos([key])).photos, { [key]: null });
+  // 沒綁定試算表的帳號：能登入，但不同步。
+  assert.equal((await ben.me()).sheetUrl, '');
+  await assert.rejects(ben.pull(), { code: 'unbound' });
+  // 綁定後存在帳號設定，換裝置登入也知道；解除後清空。
+  b.addBook('BENBOOK_0000000000000000', 'Outfit-Ben');
+  await assert.rejects(ben.bindSheet('https://docs.google.com/spreadsheets/d/NOPE_000000000000000000/edit'), { message: /編輯者/ });
+  assert.deepEqual(await ben.bindSheet('https://docs.google.com/spreadsheets/d/BENBOOK_0000000000000000/edit'), {
+    name: 'Outfit-Ben',
+    sheetUrl: 'https://docs.google.com/spreadsheets/d/BENBOOK_0000000000000000/edit',
+  });
+  assert.equal((await login('ben', 'secret1')).sheetUrl, 'https://docs.google.com/spreadsheets/d/BENBOOK_0000000000000000/edit');
+  await ben.unbindSheet();
+  assert.equal((await ben.me()).sheetUrl, '');
+  // Frank 解除後也不會再退回原本的試算表。
+  await frank.unbindSheet();
+  await assert.rejects(frank.pull(), { code: 'unbound' });
+});
+
+test('刪除帳號：自己刪要再輸入密碼，照片一起刪；管理者能刪別人、改密碼，但不能刪自己', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  b.addBook('AMYBOOK', 'Outfit-Amy');
+  const amyId = b.addUser('amy@outfit.local', 'secret1', { outfit_access: 'member', outfit_sheet: 'AMYBOOK' });
+  const benId = b.addUser('ben@outfit.local', 'secret1', { outfit_access: 'member' });
+  const frank = session(await login('frank', 'correct-horse'));
+  const amy = session(await login('amy', 'secret1'));
+  const bytes = Buffer.from('amy photo');
+  const key = crypto.createHash('sha256').update(bytes).digest('hex');
+  await amy.putPhoto(key, bytes.toString('base64'));
+  await frank.putPhoto(key, bytes.toString('base64'));
+
+  await assert.rejects(amy.deleteAccount('wrong-pass'), { code: 'password' });
+  assert.ok(b.state.users['amy@outfit.local']);
+  await amy.deleteAccount('secret1');
+  assert.equal(b.state.users['amy@outfit.local'], undefined);
+  assert.deepEqual([...b.state.photos.keys()], [`${key}.jpg`]);
+  await assert.rejects(login('amy', 'secret1'), { code: 'password' });
+  await assert.rejects(amy.pull(), { code: 'auth' });
+
+  await assert.rejects(frank.deleteAccount('correct-horse'), { code: 'denied' });
+  const { users, limit } = await frank.listUsers();
+  assert.equal(limit, OPEN_SIGNUP_LIMIT);
+  assert.deepEqual(users.map((u) => [u.account, u.role, u.sheet]), [['frank', 'owner', true], ['ben', 'member', false]]);
+  // 改密碼：舊密碼不能用，已登入的裝置要重新登入。
+  const benLogin = session(await login('ben', 'secret1'));
+  await frank.setPassword(benId, 'new-secret');
+  await assert.rejects(benLogin.me(), { code: 'auth' });
+  await login('ben', 'new-secret');
+  await assert.rejects(frank.setPassword(benId, '123'), { message: /至少 6/ });
+  await assert.rejects(frank.deleteUser(users[0].id), { code: 'denied' });
+  await frank.deleteUser(benId);
+  assert.equal(b.state.users['ben@outfit.local'], undefined);
+});
+
+test('這台的使用者：一次只有一個帳號登入中，切換要密碼；沒綁定從示範資料開始；刪帳號回到訪客', () => {
+  const result = (email, over = {}) => ({
+    access: `a-${email}`, refresh: `r-${email}`, email, account: email.split('@')[0], name: email.split('@')[0],
+    role: 'member', sheetUrl: '', serviceAccount: '', ...over,
+  });
+  let data = initialAppData();
+  assert.equal(data.currentUserId, 'USR-GUEST');
+  assert.equal(needsLogin(data), false);
+  // 第一次在這台登入沒綁定的帳號：新增一位使用者，從示範資料開始。
+  data = signIn(data, result('amy@outfit.local'));
+  const amy = data.currentUserId;
+  assert.notEqual(amy, 'USR-GUEST');
+  assert.equal(hasDemoContent(data.workspaces[amy]), true);
+  // 換登入 Frank（有綁定試算表）：空衣櫃等同步；Amy 被登出，切回去要再輸入密碼。
+  data = signIn(data, result('frank@outfit.local', { name: 'Frank', role: 'owner', sheetUrl: 'https://docs.google.com/spreadsheets/d/BOOK/edit' }));
+  const frank = data.currentUserId;
+  assert.equal(hasDemoContent(data.workspaces[frank]), false);
+  assert.equal(data.cloud[amy].loginId, '');
+  assert.equal(data.cloud[amy].access, '');
+  assert.ok(data.cloud[frank].loginId);
+  // Amy 再登入：還是同一位使用者（不分大小寫），衣櫃還在。
+  data = signIn(data, result('AMY@outfit.local'));
+  assert.equal(data.currentUserId, amy);
+  assert.equal(data.cloud[frank].loginId, '');
+  assert.equal(data.profiles.length, 3);
+  // Amy 綁定試算表：示範資料移除、從頭比對；同一份再問一次不重來。
+  data = setSheet(data, amy, { name: 'Outfit-Amy', sheetUrl: 'https://docs.google.com/spreadsheets/d/AMYBOOK/edit' });
+  assert.equal(hasDemoContent(data.workspaces[amy]), false);
+  const base = { ...emptyRows(), Items: { 'ITM-1': { item_id: 'ITM-1' } } };
+  data = { ...data, cloud: { ...data.cloud, [amy]: { ...data.cloud[amy], base } } };
+  const me = { ...result('amy@outfit.local'), sheetUrl: 'https://docs.google.com/spreadsheets/d/AMYBOOK/edit?usp=sharing' };
+  assert.equal(applyMe(data, amy, me).cloud[amy].base, base);
+  assert.notEqual(applyMe(data, amy, { ...me, sheetUrl: 'https://docs.google.com/spreadsheets/d/OTHER/edit' }).cloud[amy].base, base);
+  // 登入失效：目前使用者要重新登入；訪客不用。
+  const lost = { ...data, cloud: { ...data.cloud, [amy]: { ...data.cloud[amy], loginId: '' } } };
+  assert.equal(needsLogin(lost), true);
+  // 登出：回到訪客，資料留在這台。
+  const out = signOut(data);
+  assert.equal(out.currentUserId, 'USR-GUEST');
+  assert.ok(Object.values(out.cloud).every((l) => !l.loginId));
+  assert.equal(out.workspaces[amy], data.workspaces[amy]);
+  // 刪帳號：這位使用者和他在這台的資料一起移除，回到訪客。
+  const gone = forget(data, amy);
+  assert.equal(gone.currentUserId, 'USR-GUEST');
+  assert.equal(gone.workspaces[amy], undefined);
+  assert.equal(gone.cloud[amy], undefined);
+  assert.deepEqual(gone.profiles.map((p) => p.profileId), ['USR-GUEST', frank]);
 });
 
 test('前端：沒有 Outfit 權限的帳號登入時就擋下', async (t) => {
   const b = createBackend();
   b.state.users['frank@outfit.local'].app_metadata = {};
   t.mock.method(globalThis, 'fetch', b.browserFetch);
-  await assert.rejects(login('correct-horse'), { code: 'forbidden' });
+  await assert.rejects(login('frank@outfit.local', 'correct-horse'), { code: 'forbidden' });
 });
 
 test('兩台同時寫入只有一台成功，另一台重新比對後補上', async () => {
