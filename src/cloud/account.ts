@@ -71,6 +71,7 @@ export function signIn(prev: AppData, result: LoginResult): AppData {
     ...(cloud[profileId] ?? blankLink(result.email, result.role)),
     email: result.email,
     role: result.role,
+    ...(result.drive ? { drive: result.drive } : {}),
     access: result.access,
     refresh: result.refresh,
     loginId: crypto.randomUUID(),
@@ -82,7 +83,13 @@ export function signIn(prev: AppData, result: LoginResult): AppData {
 export function applyMe(prev: AppData, profileId: string, me: Me): AppData {
   const link = prev.cloud?.[profileId];
   if (!link) return prev;
-  return withSheet(prev, profileId, { ...link, role: me.role }, { name: '', sheetUrl: me.sheetUrl });
+  return withSheet(prev, profileId, { ...link, role: me.role, ...(me.drive ? { drive: me.drive } : {}) }, { name: '', sheetUrl: me.sheetUrl });
+}
+
+/** 連結或解除這位使用者的 Google 雲端硬碟。 */
+export function setDrive(prev: AppData, profileId: string, drive: NonNullable<CloudLink['drive']>): AppData {
+  const link = prev.cloud?.[profileId];
+  return link ? { ...prev, cloud: { ...prev.cloud, [profileId]: { ...link, drive } } } : prev;
 }
 
 /** 綁定或解除（網址空字串）這位使用者的試算表。 */

@@ -2,7 +2,7 @@ name: Deploy Outfit Backend
 
 # 部署 Edge Function outfit-sync 到 Supabase 專案 PersionProjects，並給登入帳號 Outfit 權限。
 # 需要 repo secret SUPABASE_ACCESS_TOKEN：只能管理 PersionProjects 的 Supabase access token，
-# 不和 Investment 共用。Google 金鑰與試算表編號只放在 Supabase 的 Edge Function secrets。
+# 不和 Investment 共用。Google 金鑰、OAuth 用戶端與試算表編號只放在 Supabase 的 Edge Function secrets。
 on:
   workflow_dispatch:
     inputs:
@@ -50,7 +50,7 @@ jobs:
         run: |
           names=$(curl -sSf -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
             "https://api.supabase.com/v1/projects/$PROJECT_REF/secrets" | jq -r '.[].name')
-          for n in GOOGLE_SHEETS_CLIENT_EMAIL GOOGLE_SHEETS_PRIVATE_KEY OUTFIT_SPREADSHEET_ID; do
+          for n in GOOGLE_SHEETS_CLIENT_EMAIL GOOGLE_SHEETS_PRIVATE_KEY OUTFIT_SPREADSHEET_ID GOOGLE_OAUTH_CLIENT_ID GOOGLE_OAUTH_CLIENT_SECRET OUTFIT_TOKEN_KEY; do
             grep -qx "$n" <<<"$names" || { echo "::error::PersionProjects 缺少 secret $n"; exit 1; }
           done
 

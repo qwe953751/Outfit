@@ -192,3 +192,21 @@ test('v4 升級：沒連結雲端時預設使用者仍對應 frank，但要輸�
   assert.deepEqual(Object.keys(twice.cloud), ['USR-FRANK']);
   assert.equal(twice.currentUserId, 'USR-FRANK');
 });
+
+test('雲端硬碟連結狀態每次讀資料都保留；格式不對就丟掉，等後端確認', () => {
+  const link = { loginId: 'L1', access: 'a', refresh: 'r', name: 'Outfit-Frank', sheetUrl: 'u', base: {} };
+  const migrated = normalizeSnapshot(v4('USR-FRANK', { 'USR-FRANK': link }));
+  const drive = { linked: true, folderUrl: 'https://drive.google.com/drive/folders/F1', ready: true };
+  const saved = { ...migrated, cloud: { 'USR-FRANK': { ...migrated.cloud['USR-FRANK'], drive } } };
+  const json = (v) => JSON.parse(JSON.stringify(v));
+  assert.deepEqual(normalizeSnapshot(json(saved)).cloud['USR-FRANK'].drive, drive);
+  // 照片的雲端硬碟編號在衣櫃資料裡，一起保留。
+  const ws = saved.workspaces['USR-FRANK'];
+  const withIds = { ...saved, workspaces: { ...saved.workspaces, 'USR-FRANK': { ...ws, items: ws.items.map((i) => ({ ...i, photos: i.photos.map((p) => ({ ...p, driveFileId: 'D1', previewFileId: 'P1' })) })) } } };
+  assert.equal(normalizeSnapshot(json(withIds)).workspaces['USR-FRANK'].items[0].photos[0].driveFileId, 'D1');
+  // 舊格式沒有 ready：當成還沒設定好，開站問過後端再更新。
+  const older = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: { linked: true, folderUrl: '' } } } };
+  assert.deepEqual(normalizeSnapshot(json(older)).cloud['USR-FRANK'].drive, { linked: true, folderUrl: '', ready: false });
+  const broken = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: 'yes' } } };
+  assert.equal('drive' in normalizeSnapshot(json(broken)).cloud['USR-FRANK'], false);
+});

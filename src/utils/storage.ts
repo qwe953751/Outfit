@@ -97,6 +97,45 @@ export async function contentKey(blob: Blob): Promise<string> {
 
 export const readPhoto = (key: string) => read<Blob>(PHOTO_STORE, key);
 
+/**
+ * 原圖（選取時的原始檔案，保留檔名與格式）暫存在這台，和縮小後的照片放同一個庫、編號加上後綴。
+ * 上傳到使用者的 Google 雲端硬碟後就刪掉，這台只留縮小版當顯示用的快取。
+ */
+const ORIGINAL = '#original';
+export const readOriginal = (key: string) => read<Blob>(PHOTO_STORE, key + ORIGINAL);
+
+/**
+ * 刪掉不再需要的暫存原圖。要留哪些由 keepOf 依「同一個交易裡讀到的最新存檔」決定，
+ * 同步途中剛入庫的照片不會被誤刪。
+ */
+export async function pruneOriginals(keepOf: (data: AppData) => Set<string>): Promise<number> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STATE_STORE, PHOTO_STORE], 'readwrite');
+    const store = tx.objectStore(PHOTO_STORE);
+    const request = tx.objectStore(STATE_STORE).get(STATE_KEY);
+    let removed = 0;
+    request.onsuccess = () => {
+      const data = request.result === undefined ? null : normalizeSnapshot(request.result);
+      if (!data) return;
+      const keep = keepOf(data);
+      const cursor = store.openKeyCursor();
+      cursor.onsuccess = () => {
+        const c = cursor.result;
+        if (!c) return;
+        const key = String(c.key);
+        if (key.endsWith(ORIGINAL) && !keep.has(key.slice(0, -ORIGINAL.length))) {
+          store.delete(c.key);
+          removed++;
+        }
+        c.continue();
+      };
+    };
+    tx.oncomplete = () => resolve(removed);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 /** 存入從雲端下載的照片：先核對內容和編號相符，寫入後讀回核對大小。 */
 export async function storeCloudPhoto(blob: Blob, key: string): Promise<void> {
   if ((await contentKey(blob)) !== key) throw new Error('下載的照片內容不符');
@@ -184,11 +223,12 @@ export async function readStoredCloud(): Promise<AppData['cloud']> {
   return raw === undefined ? undefined : normalizeSnapshot(raw)?.cloud;
 }
 
-export type PendingPhoto = { url: string; blob: Blob };
+/** blob 是縮小後顯示用的照片；original 是原圖，要上傳到使用者的雲端硬碟。 */
+export type PendingPhoto = { url: string; blob: Blob; original?: Blob };
 
-export function pendingPhoto(blob: Blob): PendingPhoto {
+export function pendingPhoto(blob: Blob, original?: Blob): PendingPhoto {
   const key = crypto.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2);
-  return { url: 'idb:' + key, blob };
+  return { url: 'idb:' + key, blob, ...(original ? { original } : {}) };
 }
 
 /** 交易內以最新快照為基礎更新；照片和資料一起成功或回滾。 */
@@ -211,7 +251,10 @@ export async function commitAppData(
         if (raw !== undefined && !current) throw new Error('本機資料格式無法辨識');
         next = apply(current);
         if (next === current) return;
-        for (const { url, blob } of photos) tx.objectStore(PHOTO_STORE).put(blob, url.slice(4));
+        for (const { url, blob, original } of photos) {
+          tx.objectStore(PHOTO_STORE).put(blob, url.slice(4));
+          if (original) tx.objectStore(PHOTO_STORE).put(original, url.slice(4) + ORIGINAL);
+        }
         next = { ...next, savedAt: new Date().toISOString() };
         state.put(next, STATE_KEY);
         wrote = true;

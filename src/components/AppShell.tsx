@@ -69,7 +69,9 @@ export const AppShell: React.FC<AppShellProps> = ({
           ? '未同步'
           : cloud.kind === 'loss'
             ? '同步暫停'
-            : '';
+            : cloud.kind === 'idle' && cloud.note
+              ? '照片待處理'
+              : '';
 
   return (
     <div className="min-h-screen ui-canvas flex flex-col">
@@ -138,7 +140,13 @@ export const AppShell: React.FC<AppShellProps> = ({
                     ? 'font-semibold text-[var(--warn)]'
                     : 'hidden border-r border-[var(--border-subtle)] pr-3 text-[var(--text-muted)] xl:flex'
                 }`}
-                title={cloud.kind === 'guest' || cloud.kind === 'local' ? '資料只存在這台裝置的瀏覽器' : '和你的 Google 試算表同步'}
+                title={
+                  cloud.kind === 'idle' && cloud.note
+                    ? cloud.note
+                    : cloud.kind === 'guest' || cloud.kind === 'local'
+                      ? '資料只存在這台裝置的瀏覽器'
+                      : '文字和你的 Google 試算表同步，原圖存你的 Google 雲端硬碟'
+                }
               >
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${

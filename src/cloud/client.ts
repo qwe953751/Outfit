@@ -54,7 +54,22 @@ export interface Me {
   sheetUrl: string;
   /** 綁定試算表時要分享給的 Google service account。 */
   serviceAccount: string;
+  /** 本人的 Google：linked＝已授權；ready＝資料夾、原圖資料夾和試算表都設定好了。 */
+  drive: { linked: boolean; folderUrl: string; ready: boolean };
+  /** 連結雲端硬碟用的 Google OAuth 用戶端編號（公開的）；後端沒設定時是空字串。 */
+  googleClientId: string;
 }
+
+/** 後端發的 Google 存取憑證：這個使用者本人的，約一小時後過期。 */
+export type DriveGrant =
+  | { linked: false }
+  | {
+      linked: true;
+      token: string;
+      expiresIn: number;
+      folders: { item: string; inspiration: string; wear: string };
+      folderUrl: string;
+    };
 export type LoginResult = Tokens & Me;
 
 export interface AccountSummary {
@@ -71,8 +86,10 @@ export interface NewAccount {
   account: string;
   password: string;
   name: string;
-  /** 選填：這個帳號自己的 Google 試算表網址。 */
+  /** 選填：舊版網頁用的試算表網址（新版改填雲端硬碟資料夾）。 */
   sheet?: string;
+  /** 選填：這個使用者自己能編輯的 Google 雲端硬碟資料夾網址；授權後在裡面建試算表與原圖資料夾。 */
+  folder?: string;
 }
 
 async function grant(type: 'password' | 'refresh_token', body: Record<string, string>): Promise<Tokens> {
@@ -108,8 +125,6 @@ export interface PullResult {
   name: string;
   sheetUrl: string;
   tables: Record<TableName, Row[]>;
-  /** 雲端已有的照片編號。 */
-  photos: string[];
   rev: string;
 }
 
@@ -135,7 +150,7 @@ export const directory = async () => (await callFunction<{ users: DirectoryEntry
 
 /** 訪客自己註冊（帳號未滿上限時）；已登入的管理者呼叫時改用 session().register。 */
 export const register = (account: NewAccount) =>
-  callFunction<{ account: string; email: string }>('', 'register', { ...account });
+  callFunction<{ account: string; email: string; googleClientId?: string }>('', 'register', { ...account });
 
 /** 自動登入已作廢、要使用者重新輸入密碼時，回傳原因；網路或伺服器的暫時問題回 undefined，之後自動重試。 */
 export function lostLogin(e: unknown): string | undefined {
@@ -199,14 +214,18 @@ export function session(tokens: Tokens, store: TokenStore = NO_STORE) {
     /** 刪除自己的帳號，要再輸入一次密碼。 */
     deleteAccount: (password: string) => send<{ ok: true }>('deleteAccount', { password }),
     /** 以下只有管理者能用。 */
-    register: (account: NewAccount) => send<{ account: string; email: string }>('register', { ...account }),
+    register: (account: NewAccount) => send<{ account: string; email: string; googleClientId?: string }>('register', { ...account }),
     listUsers: () => send<{ users: AccountSummary[]; limit: number }>('listUsers'),
     setPassword: (userId: string, password: string) => send<{ ok: true }>('setPassword', { userId, password }),
     deleteUser: (userId: string) => send<{ ok: true }>('deleteUser', { userId }),
     pull: () => send<PullResult>('pull'),
     push: (body: { rev: string; upserts: unknown; deletes: unknown }) => send<{ rev: string }>('push', body),
-    putPhoto: (key: string, data: string) => send<{ ok: true }>('putPhoto', { key, data }),
-    getPhotos: (keys: string[]) => send<{ photos: Record<string, string | null> }>('getPhotos', { keys }),
+    /** 把 Google 授權畫面給的授權碼交給後端，連結這個帳號本人的雲端硬碟。 */
+    /** 帶授權碼＝第一次連結（或重新授權）；不帶＝已授權時重新檢查綁定的資料夾。連結中不能換資料夾，解除連結後可以帶別的。 */
+    linkDrive: (body: { code?: string; redirectUri?: string; verifier?: string; folder?: string }) =>
+      send<{ linked: true; folderUrl: string; name: string; sheetUrl: string }>('linkDrive', body),
+    unlinkDrive: () => send<{ linked: false }>('unlinkDrive'),
+    driveAccess: () => send<DriveGrant>('driveAccess'),
     /** 只登出這台裝置。 */
     logout: async () => {
       const { status } = await request('/auth/v1/logout?scope=local', {

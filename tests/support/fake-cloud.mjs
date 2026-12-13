@@ -1,12 +1,17 @@
 /**
- * 假的 Google Sheets、Supabase Auth（含管理 API）與 Storage，只模擬 outfit-sync 用得到的行為。
+ * 假的 Google Sheets、Google 授權（OAuth）、Google 雲端硬碟與 Supabase Auth（含管理 API），只模擬 outfit-sync 與網站用得到的行為。
  * 測試直接呼叫；也可以 `node tests/support/fake-cloud.mjs` 起一個本機後端
- * （帳號 frank 是最高權限、amy 是一般使用者，密碼都是 outfit-local-test；分享給後端的試算表有 BOOK 和 AMYBOOK，其他編號都打不開），
- * 網站用 `VITE_SUPABASE_URL=http://localhost:5199 npm run dev` 連它。
+ * （帳號 frank 是最高權限、amy 是一般使用者，密碼都是 outfit-local-test；分享給後端的試算表有 BOOK 和 AMYBOOK，其他編號都打不開；
+ * Google 授權畫面一律當作 Google 帳號 frank-google 按了同意，它的雲端硬碟有空資料夾 folder-frank-closet，
+ * 給新使用者用的空資料夾 folder-newuser-closet，另有一個別人分享給它、只能檢視的 folder-readonly-closet；
+ * /quota?account=frank-google&bytes=1 讓它的雲端硬碟變成滿的），
+ * 網站用下面的指令連它（Google 授權畫面會直接同意並導回網站）：
+ *   VITE_SUPABASE_URL=http://localhost:5199 VITE_GOOGLE_API_URL=http://localhost:5199/google \
+ *   VITE_GOOGLE_AUTH_URL=http://localhost:5199/google-auth npm run dev
  */
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { createHandler } from '../../supabase/functions/outfit-sync/handler.js';
+import { createHandler, DRIVE_SCOPES } from '../../supabase/functions/outfit-sync/handler.js';
 import { SUPABASE } from '../../src/cloud/client.ts';
 
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
@@ -18,6 +23,11 @@ const OWNER = 'frank@outfit.local';
 /** 和前端用同一把，前端的呼叫才會被接受。 */
 const PUBLISHABLE = SUPABASE.publishableKey;
 const json = (body, status = 200) => Response.json(body, { status });
+const GOOGLE_CLIENT = { id: 'client.test', secret: 'client-secret' };
+const FOLDER = 'application/vnd.google-apps.folder';
+const SPREADSHEET = 'application/vnd.google-apps.spreadsheet';
+const SERVICE_ACCOUNT = 'robot@google.test';
+const s256 = (text) => crypto.createHash('sha256').update(text).digest('base64url');
 
 const newBook = (title) => ({ title, sheets: [{ id: 0, title: '工作表1', rowCount: 1000, cells: [] }], named: [] });
 const newUser = (password, app_metadata = {}, user_metadata = {}) => ({
@@ -33,7 +43,13 @@ export function createBackend({ password = 'correct-horse' } = {}) {
   const state = {
     /** 已分享給 service account 的試算表；不在這裡的編號都打不開。BOOK 是 OUTFIT_SPREADSHEET_ID（Frank 的）。 */
     books: { BOOK: newBook('Outfit-Frank') },
-    photos: null,
+    /**
+     * 使用者本人的 Google：授權碼、refresh token、存取憑證、雲端硬碟檔案（account 是擁有者，editors／viewers 是分享對象，
+     * 權限沿著上層資料夾繼承；appDataFolder 只有擁有者看得到）、每個帳號的容量上限（bytes，沒設就是不限）。
+     */
+    google: { codes: new Map(), refresh: new Map(), access: new Map(), files: new Map(), uploads: new Map(), quota: new Map() },
+    /** 前端看到的 Google API 網址（本機伺服器模式會改成 http://localhost:5199/google）。 */
+    googleBase: 'https://www.googleapis.com',
     sessions: [],
     /** 換過的 refresh token → 它屬於哪一次登入。 */
     usedRefresh: new Map(),
@@ -41,6 +57,8 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       [OWNER]: newUser(password, { outfit_access: 'owner' }),
       'other@project.test': newUser('other-password'),
     },
+    /** 測試用：Google 試算表暫時故障（回 503）。 */
+    sheetsDown: false,
     /** 測試用：在下一次寫入試算表之前插進一件事。 */
     beforeWrite: null,
     sheetWrites: 0,
@@ -100,11 +118,44 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
 
     if (url.host === 'oauth2.googleapis.com') {
-      const [head, claim, signature] = body.get('assertion').split('.');
-      const ok = crypto.verify('RSA-SHA256', Buffer.from(`${head}.${claim}`), publicKey, Buffer.from(signature, 'base64url'));
-      return ok ? json({ access_token: 'google-token' }) : json({}, 400);
+      const g = state.google;
+      if (url.pathname === '/revoke') {
+        const r = g.refresh.get(body.get('token'));
+        if (r) r.revoked = true;
+        return json({});
+      }
+      const type = body.get('grant_type');
+      if (type === 'urn:ietf:params:oauth:grant-type:jwt-bearer') {
+        const [head, claim, signature] = body.get('assertion').split('.');
+        const ok = crypto.verify('RSA-SHA256', Buffer.from(`${head}.${claim}`), publicKey, Buffer.from(signature, 'base64url'));
+        return ok ? json({ access_token: 'google-token' }) : json({}, 400);
+      }
+      if (body.get('client_id') !== GOOGLE_CLIENT.id || body.get('client_secret') !== GOOGLE_CLIENT.secret) return json({ error: 'invalid_client' }, 401);
+      const issue = (refresh) => {
+        const token = `ya29.${crypto.randomUUID()}`;
+        g.access.set(token, refresh);
+        return token;
+      };
+      if (type === 'authorization_code') {
+        const c = g.codes.get(body.get('code'));
+        g.codes.delete(body.get('code'));
+        if (!c || c.redirectUri !== body.get('redirect_uri') || (c.challenge && s256(body.get('code_verifier') ?? '') !== c.challenge)) {
+          return json({ error: 'invalid_grant' }, 400);
+        }
+        const refresh = `1//${crypto.randomUUID()}`;
+        g.refresh.set(refresh, { account: c.account, scope: c.scope, revoked: false });
+        return json({ access_token: issue(refresh), refresh_token: refresh, expires_in: 3599, scope: c.scope, token_type: 'Bearer' });
+      }
+      if (type === 'refresh_token') {
+        const r = g.refresh.get(body.get('refresh_token'));
+        if (!r || r.revoked) return json({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }, 400);
+        return json({ access_token: issue(body.get('refresh_token')), expires_in: 3599, scope: r.scope, token_type: 'Bearer' });
+      }
+      return json({ error: 'unsupported_grant_type' }, 400);
     }
+    if (url.host === 'www.googleapis.com') return drive(url, init, bearer, body);
     if (url.host === 'sheets.googleapis.com') {
+      if (state.sheetsDown) return json({}, 503);
       if (bearer !== 'google-token') return json({}, 401);
       const id = /^\/v4\/spreadsheets\/([^/:?]+)/.exec(url.pathname)?.[1];
       const book = state.books[id];
@@ -194,37 +245,127 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       state.sessions = state.sessions.filter((s) => s.access !== bearer);
       return new Response(null, { status: 204 });
     }
-    if (url.pathname === '/storage/v1/bucket') {
-      if (body.public !== false) throw new Error('bucket 必須是私人的');
-      state.photos ??= new Map();
-      return json({});
+    // Supabase 只做登入與權限：沒有 Storage（照片不放 Supabase）。
+    if (url.pathname.startsWith('/storage/')) throw new Error(`不該呼叫 Supabase Storage：${url.pathname}`);
+    return json({ message: 'not found' }, 404);
+  }
+
+  /** 這個 Google 帳號對檔案的權限：owner／writer／reader／''（看不到）。分享沿著上層資料夾繼承。 */
+  function roleOf(f, account, depth = 0) {
+    if (!f || depth > 20) return '';
+    if (f.parents?.includes('appDataFolder')) return f.account === account ? 'owner' : '';
+    if (f.account === account) return 'owner';
+    if (f.editors?.includes(account)) return 'writer';
+    const inherited = (f.parents ?? []).map((p) => roleOf(state.google.files.get(p), account, depth + 1)).find(Boolean);
+    return inherited || (f.viewers?.includes(account) ? 'reader' : '');
+  }
+  const used = (account) => [...state.google.files.values()].filter((f) => f.account === account).reduce((n, f) => n + (f.data?.length ?? 0), 0);
+
+  /** 假的 Google 雲端硬碟（完整 drive 權限＋appdata：看得到自己的與分享給自己的檔案）。 */
+  async function drive(url, init, bearer, body) {
+    const g = state.google;
+    const path = url.pathname;
+    const method = init.method ?? 'GET';
+    const error = (status, message, reason) => json({ error: { code: status, message, ...(reason ? { errors: [{ reason }] } : {}) } }, status);
+    // 可續傳上傳的第二步：上傳網址本身就是授權，不帶 Authorization。
+    if (path === '/upload/drive/v3/files' && method === 'PUT') {
+      const meta = g.uploads.get(url.searchParams.get('upload_id'));
+      if (!meta) return error(404, 'upload not found');
+      g.uploads.delete(url.searchParams.get('upload_id'));
+      const data = init.body instanceof Blob ? Buffer.from(await init.body.arrayBuffer()) : Buffer.from(init.body ?? '');
+      const limit = g.quota.get(meta.account);
+      if (limit !== undefined && used(meta.account) + data.length > limit) {
+        return error(403, "The user's Drive storage quota has been exceeded.", 'storageQuotaExceeded');
+      }
+      const id = `file-${crypto.randomUUID()}`;
+      g.files.set(id, { ...meta, id, data, mimeType: meta.mimeType ?? init.headers?.['Content-Type'], trashed: false });
+      return json({ id });
     }
-    if (!state.photos) return json({ statusCode: '404', error: 'Bucket not found', message: 'Bucket not found' }, 400);
-    if (url.pathname.startsWith('/storage/v1/object/list/')) {
-      // 同 Supabase：列出這一層的檔案，子資料夾只列名稱。
-      const dir = body.prefix ? `${body.prefix}/` : '';
-      const names = new Set();
-      for (const path of state.photos.keys()) if (path.startsWith(dir)) names.add(path.slice(dir.length).split('/')[0]);
-      return json([...names].sort().slice(body.offset, body.offset + body.limit).map((name) => ({ name })));
+    const refresh = g.access.get(bearer);
+    const account = refresh && !g.refresh.get(refresh)?.revoked ? g.refresh.get(refresh).account : null;
+    if (!account) return error(401, 'Invalid Credentials');
+    const role = (f) => roleOf(f, account);
+    const canEdit = (f) => ['owner', 'writer'].includes(role(f));
+    const parentsOk = (parents = []) => {
+      for (const p of parents) {
+        if (p === 'appDataFolder') continue;
+        const f = g.files.get(p);
+        if (!f || !role(f)) return error(404, `File not found: ${p}.`);
+        if (!canEdit(f)) return error(403, 'The user does not have sufficient permissions for this file.', 'insufficientFilePermissions');
+      }
+      return null;
+    };
+    if (path === '/upload/drive/v3/files' && method === 'POST') {
+      if (url.searchParams.get('uploadType') !== 'resumable') return error(400, 'only resumable');
+      const meta = typeof body === 'object' ? body : JSON.parse(body);
+      const bad = parentsOk(meta.parents);
+      if (bad) return bad;
+      const id = crypto.randomUUID();
+      g.uploads.set(id, { ...meta, account, parents: meta.parents ?? ['root'] });
+      return new Response(null, { status: 200, headers: { Location: `${state.googleBase}/upload/drive/v3/files?uploadType=resumable&upload_id=${id}` } });
     }
-    if (init.method === 'DELETE') {
-      for (const path of body.prefixes) state.photos.delete(path);
-      return json([]);
+    if (path === '/drive/v3/files' && method === 'POST') {
+      const bad = parentsOk(body.parents);
+      if (bad) return bad;
+      const id = `${body.mimeType === FOLDER ? 'folder' : body.mimeType === SPREADSHEET ? 'sheet' : 'file'}-${crypto.randomUUID()}`;
+      g.files.set(id, { ...body, id, account, parents: body.parents ?? ['root'], trashed: false });
+      return json({ id });
     }
-    const path = url.pathname.replace(/^\/storage\/v1\/object\/(authenticated\/)?outfit-photos\//, '');
-    if (init.method === 'POST') {
-      state.photos.set(path, init.body);
-      return json({});
+    if (path === '/drive/v3/files' && method === 'GET') {
+      const q = url.searchParams.get('q') ?? '';
+      const parent = /'([^']+)' in parents/.exec(q)?.[1];
+      const key = /value='([^']+)'/.exec(q)?.[1];
+      const name = /name = '([^']+)'/.exec(q)?.[1];
+      const mimeType = /mimeType = '([^']+)'/.exec(q)?.[1];
+      const files = [...g.files.values()].filter(
+        (f) =>
+          role(f) && !f.trashed && f.parents.includes(parent) &&
+          (key === undefined || f.appProperties?.outfit_key === key) &&
+          (name === undefined || f.name === name) &&
+          (mimeType === undefined || f.mimeType === mimeType)
+      );
+      return json({ files: files.map((f) => ({ id: f.id })) });
     }
-    return state.photos.has(path) ? new Response(state.photos.get(path)) : json({ message: 'Object not found' }, 400);
+    const share = /^\/drive\/v3\/files\/([^/]+)\/permissions$/.exec(path)?.[1];
+    if (share && method === 'POST') {
+      const file = g.files.get(decodeURIComponent(share));
+      if (!file || !role(file)) return error(404, 'File not found');
+      if (!canEdit(file)) return error(403, 'The user does not have sufficient permissions for this file.', 'insufficientFilePermissions');
+      (file.shares ??= []).push({ ...body, notify: url.searchParams.get('sendNotificationEmail') !== 'false' });
+      // 試算表分享給 service account 之後，後端才打得開。
+      if (body.emailAddress === SERVICE_ACCOUNT && file.mimeType === SPREADSHEET) state.books[file.id] ??= newBook(file.name);
+      else if (body.role === 'writer') (file.editors ??= []).push(body.emailAddress);
+      else (file.viewers ??= []).push(body.emailAddress);
+      return json({ id: `perm-${crypto.randomUUID()}` });
+    }
+    const id = /^\/drive\/v3\/files\/([^/]+)$/.exec(path)?.[1];
+    const file = id && g.files.get(decodeURIComponent(id));
+    if (!file || !role(file)) return error(404, 'File not found');
+    if (method === 'PATCH') {
+      if (!canEdit(file)) return error(403, 'The user does not have sufficient permissions for this file.', 'insufficientFilePermissions');
+      Object.assign(file, typeof body === 'object' ? body : JSON.parse(body));
+      return json({ id: file.id });
+    }
+    if (url.searchParams.get('alt') === 'media') return new Response(file.data, { headers: { 'Content-Type': file.mimeType } });
+    return json({
+      id: file.id,
+      name: file.name,
+      mimeType: file.mimeType,
+      trashed: file.trashed,
+      parents: file.parents,
+      capabilities: { canAddChildren: file.mimeType === FOLDER && canEdit(file) },
+    });
   }
 
   const env = {
     SUPABASE_URL: 'https://project.test',
     SUPABASE_SECRET_KEYS: '{"default":"sb_secret_test"}',
-    GOOGLE_SHEETS_CLIENT_EMAIL: 'robot@google.test',
+    GOOGLE_SHEETS_CLIENT_EMAIL: SERVICE_ACCOUNT,
     GOOGLE_SHEETS_PRIVATE_KEY: JSON.stringify(privateKey),
     OUTFIT_SPREADSHEET_ID: 'BOOK',
+    GOOGLE_OAUTH_CLIENT_ID: GOOGLE_CLIENT.id,
+    GOOGLE_OAUTH_CLIENT_SECRET: GOOGLE_CLIENT.secret,
+    OUTFIT_TOKEN_KEY: crypto.randomBytes(32).toString('base64'),
   };
   const handler = createHandler((name) => env[name] ?? '', request);
   const call = async (body, access) => {
@@ -263,42 +404,95 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     addUser: (email, pw, app_metadata = {}, user_metadata = {}) => (state.users[email] = newUser(pw, app_metadata, user_metadata)).id,
     /** 分享一份新的試算表給 service account。 */
     addBook: (id, title) => (state.books[id] = newBook(title)),
+    /** 使用者在 Google 授權畫面按了同意：回傳授權碼。account 是哪一個 Google 帳號。 */
+    googleCode: ({ redirectUri = 'https://site.test/Outfit/', verifier = '', account = 'frank-google', scope = DRIVE_SCOPES.join(' ') } = {}) => {
+      const code = `4/${crypto.randomUUID()}`;
+      state.google.codes.set(code, { redirectUri, challenge: verifier ? s256(verifier) : '', account, scope });
+      return code;
+    },
+    /** 某個 Google 帳號在雲端硬碟裡擁有的檔案（含資料夾）。 */
+    driveFiles: (account = 'frank-google') => [...state.google.files.values()].filter((f) => f.account === account),
+    /** 使用者自己在雲端硬碟建的資料夾（不是網站建的），回傳編號；editors／viewers 是分享對象。 */
+    userFolder: (account = 'frank-google', { name = '我的衣櫃', parent = 'root', editors = [], viewers = [], id } = {}) => {
+      const folderId = id ?? `folder-${crypto.randomUUID()}`;
+      state.google.files.set(folderId, { id: folderId, name, mimeType: FOLDER, account, parents: [parent], editors, viewers, trashed: false });
+      return folderId;
+    },
+    /** 這個 Google 帳號的雲端硬碟容量上限（bytes）。 */
+    setQuota: (account, bytes) => state.google.quota.set(account, bytes),
   };
 }
 
 if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())) {
   const backend = createBackend({ password: 'outfit-local-test' });
+  const { state } = backend;
+  state.googleBase = 'http://localhost:5199/google';
   // 一般使用者 amy，綁定自己的試算表 AMYBOOK；另外分享一份還沒人用的 SPAREBOOK，測綁定。
   backend.state.books.AMYBOOK = newBook('Outfit-Amy');
   backend.state.books.SPAREBOOK = newBook('Outfit-Spare');
+  // 假 Google 帳號 frank-google 自己建的空資料夾，連結時貼 https://drive.google.com/drive/folders/folder-frank-closet
+  backend.userFolder('frank-google', { name: '我的衣櫃', id: 'folder-frank-closet' });
+  backend.userFolder('frank-google', { name: '新使用者的衣櫃', id: 'folder-newuser-closet' });
+  backend.userFolder('frank-google', { name: '只能檢視的資料夾', id: 'folder-readonly-closet' });
+  backend.state.google.files.get('folder-readonly-closet').account = 'someone-else';
+  backend.state.google.files.get('folder-readonly-closet').viewers = ['frank-google'];
   backend.state.users['amy@outfit.local'] = newUser('outfit-local-test', { outfit_access: 'member', outfit_sheet: 'AMYBOOK' }, { outfit_name: 'Amy' });
   http
     .createServer(async (req, res) => {
       const chunks = [];
       for await (const c of req) chunks.push(c);
       res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Access-Control-Allow-Headers', 'authorization, x-client-info, apikey, content-type');
+      res.setHeader('Access-Control-Allow-Headers', 'authorization, x-client-info, apikey, content-type, x-upload-content-type');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Expose-Headers', 'Location');
       if (req.method === 'OPTIONS') return res.end();
       if (req.url === '/state') {
-        const { books, sessions, photos, users } = backend.state;
+        const { books, sessions, users, google } = backend.state;
         return res.end(JSON.stringify({
           books: Object.fromEntries(Object.entries(books).map(([id, b]) => [id, Object.fromEntries(b.sheets.map((s) => [s.title, s.cells.length - 1]))])),
           sessions: sessions.map((s) => s.email),
-          users: Object.fromEntries(Object.entries(users).map(([e, u]) => [e, u.app_metadata])),
-          photos: [...(photos ?? [])].map(([n, b]) => [n, b.length]),
+          users: Object.fromEntries(Object.entries(users).map(([e, u]) => [e, { ...u.app_metadata, ...(u.app_metadata.outfit_drive ? { outfit_drive: { ...u.app_metadata.outfit_drive, token: u.app_metadata.outfit_drive.token ? '(已加密)' : undefined } } : {}) }])),
+          drive: [...google.files.values()].map((f) => ({ id: f.id, account: f.account, name: f.name, parents: f.parents, size: f.data?.length ?? 0, mimeType: f.mimeType, trashed: f.trashed })),
         }));
+      }
+      // 假的 Google 授權畫面：直接當作使用者按了同意，帶著授權碼回到網站。
+      if (req.url.startsWith('/google-auth?')) {
+        const q = new URL(req.url, 'http://localhost').searchParams;
+        const code = backend.googleCode({ redirectUri: q.get('redirect_uri'), account: 'frank-google', scope: q.get('scope') });
+        state.google.codes.get(code).challenge = q.get('code_challenge');
+        res.statusCode = 302;
+        res.setHeader('Location', `${q.get('redirect_uri')}?${new URLSearchParams({ code, state: q.get('state'), scope: q.get('scope') })}`);
+        return res.end();
       }
       if (req.url === '/wipe') return res.end(String((backend.sheet('Items').cells.length = 1)));
       // 讓憑證過期，測自動換新。
       if (req.url === '/expire') return res.end(String(backend.state.sessions.forEach((s) => { s.access = crypto.randomUUID(); })));
       if (req.url === '/signout') return res.end(String((backend.state.sessions = [])));
-      const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k === 'authorization' ? 'Authorization' : k, v]));
-      const out = await backend.browserFetch(`https://project.test${req.url}`, {
+      // 模擬資料夾擁有者把某個 Google 帳號加成編輯者：/share?file=folder-readonly-closet&editor=frank-google
+      if (req.url.startsWith('/share?')) {
+        const q = new URL(req.url, 'http://localhost').searchParams;
+        const file = backend.state.google.files.get(q.get('file'));
+        if (file) (file.editors ??= []).push(q.get('editor'));
+        return res.end(String(Boolean(file)));
+      }
+      // 讓某個 Google 帳號的雲端硬碟只剩這麼多空間，測「空間不足」：/quota?account=frank-google&bytes=1
+      if (req.url.startsWith('/quota?')) {
+        const q = new URL(req.url, 'http://localhost').searchParams;
+        return res.end(String(backend.setQuota(q.get('account'), Number(q.get('bytes')))));
+      }
+      const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k === 'authorization' ? 'Authorization' : k === 'content-type' ? 'Content-Type' : k, v]));
+      const raw = Buffer.concat(chunks);
+      // 照片是二進位，不能轉成文字；JSON 才轉。
+      const text = /json|text|form/.test(req.headers['content-type'] ?? '');
+      const google = req.url.startsWith('/google/');
+      const out = await backend.browserFetch(google ? `https://www.googleapis.com${req.url.slice(7)}` : `https://project.test${req.url}`, {
         method: req.method,
         headers,
-        ...(chunks.length ? { body: Buffer.concat(chunks).toString() } : {}),
+        ...(chunks.length ? { body: text ? raw.toString() : new Blob([raw]) } : {}),
       });
       res.statusCode = out.status;
+      const location = out.headers.get('Location');
+      if (location) res.setHeader('Location', location);
       res.end(Buffer.from(await out.arrayBuffer()));
     })
     .listen(5199, '127.0.0.1', () => console.log('http://localhost:5199'));

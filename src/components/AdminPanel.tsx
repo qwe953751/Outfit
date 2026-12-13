@@ -88,7 +88,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ selfEmail, load, onSetPa
                       className={ACTION}
                       disabled={busy}
                       onClick={() =>
-                        window.confirm(`刪除帳號「${u.name}（${u.account}）」？雲端照片會一起刪除，無法復原；對方的 Google 試算表不會刪。`) &&
+                        window.confirm(`刪除帳號「${u.name}（${u.account}）」？無法復原；對方的 Google 試算表和雲端硬碟裡的原圖不會刪。`) &&
                         void act(() => onDelete(u), `已刪除 ${u.account}`)
                       }
                     >

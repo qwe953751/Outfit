@@ -44,6 +44,7 @@ import { forget, needsLogin, profileOf, signIn, signOut } from './cloud/account'
 import { accountEmail, accountOf, directory, login, register, session, type NewAccount } from './cloud/client';
 import { emptyRows } from './cloud/rows';
 import { AccountModal } from './components/AccountModal';
+import { startDriveLink } from './cloud/drive';
 import { LoginGate } from './components/LoginGate';
 import {
   allPhotoIds,
@@ -51,6 +52,7 @@ import {
   hasDemoContent,
   hasPendingSlots,
   initialAppData,
+  isGuest,
   localDate,
   localTime,
   nextId,
@@ -63,8 +65,12 @@ import { adjustProposal, SLOT_CATEGORY } from './engine/followup';
 
 const notesTab = new URLSearchParams(window.location.search).get('notesTab');
 
-const preparePhoto = ({ blob, mimeType, originalFilename }: ProcessedPhoto) => ({
-  ...pendingPhoto(blob), mimeType, originalFilename,
+/**
+ * 帳號的照片：縮小版和原圖一起存進這台，原圖等同步時上傳到使用者的 Google 雲端硬碟，上傳後就從這台刪掉。
+ * 訪客沒有雲端硬碟，原圖留著也傳不出去，只存縮小版。
+ */
+const photoPreparer = (keepOriginal: boolean) => ({ blob, original, mimeType, originalFilename }: ProcessedPhoto) => ({
+  ...pendingPhoto(blob, keepOriginal ? original : undefined), mimeType, originalFilename,
 });
 
 const visibleVersion = (p: OutfitProposal) =>
@@ -214,6 +220,7 @@ export function App() {
 
   const profile = data.profiles.find((p) => p.profileId === data.currentUserId) ?? data.profiles[0];
   const profileId = profile.profileId;
+  const preparePhoto = photoPreparer(!isGuest(profileId));
   const ws = data.workspaces[profileId] ?? emptyWorkspace();
   const save = useCallback((fn: (w: Workspace) => Workspace, photos?: ReturnType<typeof pendingPhoto>[]) =>
     commitWorkspace(profileId, fn, photos), [commitWorkspace, profileId]);
@@ -229,11 +236,11 @@ export function App() {
     setFocusedInspirationId(undefined);
   }, [profileId]);
 
-  const cloud = useCloudSync(data, commit, getData, profileId, status === 'ready');
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3600);
   }, []);
+  const cloud = useCloudSync(data, commit, getData, profileId, status === 'ready', showToast);
 
   /* ---------- 天氣 ---------- */
 
@@ -636,6 +643,7 @@ export function App() {
         ...draft,
         wearId: nextId('WEAR', w.wearLogs.map((l) => l.wearId)),
         photoUrl: prepared?.url,
+        ...(prepared ? { photoOriginalFilename: prepared.originalFilename, photoMimeType: prepared.mimeType } : {}),
         itemNames: Object.fromEntries(
           w.items.filter((i) => worn.has(i.itemId)).map((i) => [i.itemId, i.name])
         ),
@@ -809,11 +817,21 @@ export function App() {
   const registerAccount = async (form: NewAccount) => {
     if (loggedIn && account?.role === 'owner') {
       await cloud.api().register(form);
-      showToast(`已建立帳號 ${form.account}，請對方用這個帳號登入`);
+      showToast(
+        form.folder
+          ? `已建立帳號 ${form.account}；對方登入後按「連結 Google」授權一次，就會在資料夾裡建好試算表和原圖資料夾`
+          : `已建立帳號 ${form.account}，請對方用這個帳號登入`
+      );
       return;
     }
-    await register(form);
+    const created = await register(form);
     await signInAccount(form.account, form.password);
+    // 有填資料夾：馬上到 Google 授權一次，回到網站就在資料夾裡建好試算表與原圖資料夾。
+    const now = getData();
+    const loginId = now.cloud?.[now.currentUserId]?.loginId;
+    if (form.folder && created.googleClientId && loginId) {
+      window.location.assign(await startDriveLink(created.googleClientId, { profileId: now.currentUserId, loginId, folder: form.folder }));
+    }
   };
   const deleteOwnAccount = async (password: string) => {
     await cloud.api().deleteAccount(password);
@@ -1101,16 +1119,28 @@ export function App() {
         cloud={account && loggedIn ? {
           link: account,
           state: cloud.state,
-          serviceAccount: cloud.serviceAccount,
-          onBind: async (url) => {
-            await cloud.bindSheet(url);
-            showToast('已綁定試算表，開始同步');
-          },
           onUnbind: () => {
             if (!window.confirm('解除後這個帳號在每台裝置都不再同步，衣櫃只存在各自的裝置；這台和試算表裡的資料都會保留。確定嗎？')) return;
             cloud.unbindSheet().then(() => showToast('已解除綁定'), (e) => showToast(e instanceof Error ? e.message : '解除失敗'));
           },
           onSync: (mode) => void cloud.sync(mode),
+          googleClientId: cloud.googleClientId,
+          onLinkDrive: async (folder) => {
+            const before = getData().cloud?.[profileId];
+            try {
+              await cloud.linkDrive(folder);
+            } catch (err) {
+              // 跳出原因讓使用者自己排查；面板上也留著同一段說明。
+              showToast(err instanceof Error ? err.message : 'Google 操作失敗');
+              throw err;
+            }
+            // 還沒授權時已經整頁導到 Google，不會走到這裡。
+            if (before?.drive?.linked) showToast('資料夾檢查通過，試算表和原圖資料夾都建好了，開始同步');
+          },
+          onUnlinkDrive: async () => {
+            await cloud.unlinkDrive();
+            showToast('已解除 Google 連結，衣櫃只存在這台');
+          },
         } : undefined}
         admin={account && loggedIn && account.role === 'owner' ? {
           selfEmail: account.email,

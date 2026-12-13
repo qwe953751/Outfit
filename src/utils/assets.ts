@@ -1,5 +1,6 @@
 import { describePixels, SAMPLE_SIZE, type PhotoDescriptor } from '../engine/vision.ts';
 import type { PhotoRecord, PhotoSource } from '../types';
+import { readOriginal } from './storage';
 
 /** `idb:<key>`（照片庫編號）→ 這次開站產生的 blob: 網址。 */
 const photoUrls = new Map<string, string>();
@@ -33,7 +34,10 @@ export function mainPhoto(entry?: { mainPhotoId: string; photos: PhotoRecord[] }
 }
 
 export interface ProcessedPhoto {
+  /** 縮小後的 JPEG：顯示、比對與其他裝置的預覽用。 */
   blob: Blob;
+  /** 選取時的原始檔案，之後上傳到使用者的 Google 雲端硬碟；讀不到時（例如舊草稿）沒有。 */
+  original?: Blob;
   previewUrl: string;
   originalFilename: string;
   mimeType: string;
@@ -45,7 +49,14 @@ export async function reopenPhoto(photo: PhotoSource): Promise<ProcessedPhoto> {
   if (!previewUrl) throw new Error('草稿中有照片讀不到');
   const response = await fetch(previewUrl);
   if (!response.ok) throw new Error('草稿中有照片讀不到');
-  return { ...photo, previewUrl, blob: await response.blob(), descriptor: await photoDescriptor(photo.url) };
+  const original = photo.url.startsWith('idb:') ? await readOriginal(photo.url.slice(4)) : undefined;
+  return {
+    ...photo,
+    previewUrl,
+    blob: await response.blob(),
+    ...(original ? { original } : {}),
+    descriptor: await photoDescriptor(photo.url),
+  };
 }
 
 function loadImage(src: string): Promise<HTMLImageElement> {
@@ -109,6 +120,7 @@ export async function processPhoto(file: File, maxDimension = 1200): Promise<Pro
     const previewUrl = URL.createObjectURL(blob);
     return {
       blob,
+      original: file,
       previewUrl,
       originalFilename: file.name,
       mimeType: file.type || 'image/jpeg',

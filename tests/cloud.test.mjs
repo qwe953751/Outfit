@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { createBackend } from './support/fake-cloud.mjs';
-import { TABLES } from '../supabase/functions/outfit-sync/handler.js';
-import { COLUMNS, emptyRows, fromRows, indexRows, sameRows, toRows } from '../src/cloud/rows.ts';
+import { DRIVE_SCOPES as BACKEND_SCOPES, folderIdFrom as backendFolderId, SHEET_NAME, TABLES } from '../supabase/functions/outfit-sync/handler.js';
+import { COLUMNS, emptyRows, fromRows, indexRows, pendingOriginals, sameRows, toRows, withDriveFiles } from '../src/cloud/rows.ts';
+import { DRIVE_FULL, DRIVE_SCOPES, downloadFile, folderIdFrom, originalName, PREVIEW_SPACE, redirectUri, startDriveLink, takeDriveReturn, trashFile, uploadFile } from '../src/cloud/drive.ts';
 import { diffRows, forgetMissing, replaceValues, resolveCollisions, suspiciousLoss, threeWay } from '../src/cloud/merge.ts';
 import { OPEN_SIGNUP_LIMIT } from '../supabase/functions/outfit-sync/handler.js';
 import { CloudError, directory, login, lostLogin, register, session, SUPABASE } from '../src/cloud/client.ts';
@@ -55,6 +56,7 @@ const tokenStore = (tokens) => {
 
 test('前後端欄位一致', () => {
   assert.deepEqual(TABLES, Object.fromEntries(Object.entries(COLUMNS).map(([k, v]) => [k, [...v]])));
+  assert.deepEqual(BACKEND_SCOPES, DRIVE_SCOPES);
 });
 
 test('衣櫃轉成表格再轉回來，內容不變', () => {
@@ -86,7 +88,7 @@ test('權限：沒登入、憑證無效回 401；同專案其他帳號回 403；
     assert.deepEqual([r.status, r.error], [401, 'auth']);
   }
   const other = await b.login('other@project.test', 'other-password');
-  for (const action of ['open', 'pull', 'push', 'putPhoto', 'getPhotos']) {
+  for (const action of ['open', 'pull', 'push', 'driveAccess', 'linkDrive', 'unlinkDrive']) {
     const r = await b.raw({ action }, other);
     assert.deepEqual([r.status, r.error], [403, 'forbidden']);
   }
@@ -283,11 +285,11 @@ test('註冊時填的試算表：打不開就不建立帳號；打得開就存�
   assert.equal(amy.sheetUrl, 'https://docs.google.com/spreadsheets/d/AMY_BOOK_ID_0000000000/edit');
 });
 
-test('每個帳號各自的試算表與照片：互相看不到；沒綁定就不同步；綁定與解除存在帳號裡', async (t) => {
+test('每個帳號各自的試算表：互相看不到；沒綁定就不同步；綁定與解除存在帳號裡', async (t) => {
   const b = createBackend();
   t.mock.method(globalThis, 'fetch', b.browserFetch);
   b.addBook('AMYBOOK', 'Outfit-Amy');
-  const amyId = b.addUser('amy@outfit.local', 'secret1', { outfit_access: 'member', outfit_sheet: 'AMYBOOK' });
+  b.addUser('amy@outfit.local', 'secret1', { outfit_access: 'member', outfit_sheet: 'AMYBOOK' });
   b.addUser('ben@outfit.local', 'secret1', { outfit_access: 'member' });
   const frank = session(await login('frank', 'correct-horse'));
   const amy = session(await login('amy', 'secret1'));
@@ -297,15 +299,10 @@ test('每個帳號各自的試算表與照片：互相看不到；沒綁定就�
   const pulled = await amy.pull();
   assert.equal(pulled.name, 'Outfit-Amy');
   await amy.push({ rev: pulled.rev, upserts: { Items: Object.values(mine.Items) }, deletes: {} });
-  const bytes = Buffer.from('amy photo');
-  const key = crypto.createHash('sha256').update(bytes).digest('hex');
-  await amy.putPhoto(key, bytes.toString('base64'));
-  assert.ok(b.state.photos.has(`${amyId}/${key}.jpg`));
-  assert.deepEqual((await amy.pull()).photos, [key]);
-  // Frank 的試算表和照片不受影響，也看不到 Amy 的照片。
+  assert.equal((await amy.pull()).tables.Items.length, 1);
+  // Frank 的試算表不受影響。
   const franks = await frank.pull();
-  assert.deepEqual([franks.name, franks.tables.Items.length, franks.photos], ['Outfit-Frank', 0, []]);
-  assert.deepEqual((await frank.getPhotos([key])).photos, { [key]: null });
+  assert.deepEqual([franks.name, franks.tables.Items.length], ['Outfit-Frank', 0]);
   // 沒綁定試算表的帳號：能登入，但不同步。
   assert.equal((await ben.me()).sheetUrl, '');
   await assert.rejects(ben.pull(), { code: 'unbound' });
@@ -324,24 +321,26 @@ test('每個帳號各自的試算表與照片：互相看不到；沒綁定就�
   await assert.rejects(frank.pull(), { code: 'unbound' });
 });
 
-test('刪除帳號：自己刪要再輸入密碼，照片一起刪；管理者能刪別人、改密碼，但不能刪自己', async (t) => {
+test('刪除帳號：自己刪要再輸入密碼，Google 授權一起撤銷、雲端硬碟的檔案不刪；管理者能刪別人、改密碼，但不能刪自己', async (t) => {
   const b = createBackend();
   t.mock.method(globalThis, 'fetch', b.browserFetch);
   b.addBook('AMYBOOK', 'Outfit-Amy');
-  const amyId = b.addUser('amy@outfit.local', 'secret1', { outfit_access: 'member', outfit_sheet: 'AMYBOOK' });
+  b.addUser('amy@outfit.local', 'secret1', { outfit_access: 'member', outfit_sheet: 'AMYBOOK' });
   const benId = b.addUser('ben@outfit.local', 'secret1', { outfit_access: 'member' });
   const frank = session(await login('frank', 'correct-horse'));
   const amy = session(await login('amy', 'secret1'));
-  const bytes = Buffer.from('amy photo');
-  const key = crypto.createHash('sha256').update(bytes).digest('hex');
-  await amy.putPhoto(key, bytes.toString('base64'));
-  await frank.putPhoto(key, bytes.toString('base64'));
+  const amyFolder = b.userFolder('amy-google');
+  await amy.linkDrive({ code: b.googleCode({ account: 'amy-google' }), redirectUri: 'https://site.test/Outfit/', verifier: '', folder: amyFolder });
+  const amyFolders = b.driveFiles('amy-google').length;
+  // 她的資料夾＋三個原圖資料夾；已綁定的 AMYBOOK 沿用，不另建試算表。
+  assert.equal(amyFolders, 4);
 
   await assert.rejects(amy.deleteAccount('wrong-pass'), { code: 'password' });
   assert.ok(b.state.users['amy@outfit.local']);
   await amy.deleteAccount('secret1');
   assert.equal(b.state.users['amy@outfit.local'], undefined);
-  assert.deepEqual([...b.state.photos.keys()], [`${key}.jpg`]);
+  assert.ok([...b.state.google.refresh.values()].every((r) => r.revoked));
+  assert.equal(b.driveFiles('amy-google').filter((f) => !f.trashed).length, amyFolders);
   await assert.rejects(login('amy', 'secret1'), { code: 'password' });
   await assert.rejects(amy.pull(), { code: 'auth' });
 
@@ -522,21 +521,397 @@ test('全部刪光也能寫入；標題列被改時停下來', async () => {
   assert.equal((await b.call('pull')).error, 'header');
 });
 
-test('照片：內容與編號相符才收，重傳不重複，沒有的照片回空值', async () => {
-  const b = await ready();
-  assert.deepEqual((await b.call('pull')).photos, []);
-  const bytes = Buffer.from('jpeg');
-  const key = crypto.createHash('sha256').update(bytes).digest('hex');
-  const data = bytes.toString('base64');
-  assert.equal((await b.call('putPhoto', { key: hex('a'), data })).error, 'bad_request');
-  assert.equal((await b.call('putPhoto', { key, data })).ok, true);
-  assert.equal((await b.call('putPhoto', { key, data })).ok, true);
-  assert.deepEqual((await b.call('pull')).photos, [key]);
-  assert.deepEqual((await b.call('getPhotos', { keys: [key, hex('f'), '../x'] })).photos, { [key]: data, [hex('f')]: null });
-});
-
 test('改編號只換完整相符的值', () => {
   const ws = { ...emptyWorkspace(), occasion: '說到 ITM-0001 "x"', selectedProposalId: 'ITM-0001' };
   const out = replaceValues(ws, new Map([['ITM-0001', 'ITM-0002']]));
   assert.deepEqual([out.occasion, out.selectedProposalId], ['說到 ITM-0001 "x"', 'ITM-0002']);
+});
+
+/* ---------- 原圖存使用者本人的 Google 雲端硬碟；Supabase 只做權限 ---------- */
+
+const SITE = 'https://site.test/Outfit/';
+const folderUrl = (id) => `https://drive.google.com/drive/folders/${id}?usp=sharing`;
+/** 登入、在自己的雲端硬碟建一個資料夾、貼連結並授權一次。 */
+const linked = async (b, account = 'frank', password = 'correct-horse', google = 'frank-google') => {
+  const api = session(await login(account, password));
+  const folder = b.userFolder(google);
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const done = await api.linkDrive({ code: b.googleCode({ verifier, account: google, redirectUri: SITE }), redirectUri: SITE, verifier, folder: folderUrl(folder) });
+  const grant = await api.driveAccess();
+  return { api, folder, done, access: { ...grant, expiresAt: Date.now() + grant.expiresIn * 1000 } };
+};
+const childrenOf = (b, folder) => [...b.state.google.files.values()].filter((f) => f.parents.includes(folder) && !f.trashed);
+
+test('資料夾網址：前後端用同一套規則認出資料夾編號，不是資料夾網址的擋下', () => {
+  const back = (text) => { try { return backendFolderId(text); } catch { return ''; } };
+  for (const [text, id] of [
+    ['https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOpQrStUvWxYz?usp=sharing', '1AbCdEfGhIjKlMnOpQrStUvWxYz'],
+    ['https://drive.google.com/drive/u/0/folders/1AbCdEfGhIjK_-x', '1AbCdEfGhIjK_-x'],
+    ['https://drive.google.com/open?id=1AbCdEfGhIjKlMn', '1AbCdEfGhIjKlMn'],
+    ['  1AbCdEfGhIjKlMnOpQrStUvWxYz  ', '1AbCdEfGhIjKlMnOpQrStUvWxYz'],
+    ['https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/edit', ''],
+    ['我的衣櫃', ''],
+    ['', ''],
+  ]) {
+    assert.equal(folderIdFrom(text), id, text);
+    assert.equal(back(text), id, text);
+  }
+});
+
+test('新使用者貼上自己的資料夾：授權一次後在那個資料夾裡建好試算表（分享給後端）與三個原圖資料夾，都是他自己的檔案', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  // 網址不是資料夾就不建立帳號。
+  await assert.rejects(register({ account: 'amy', password: 'secret1', name: 'Amy', folder: 'https://docs.google.com/spreadsheets/d/X/edit' }), { code: 'bad_request' });
+  assert.equal(b.state.users['amy@outfit.local'], undefined);
+  const folder = b.userFolder('amy-google', { name: 'Amy 的衣櫃' });
+  const created = await register({ account: 'amy', password: 'secret1', name: 'Amy', folder: folderUrl(folder) });
+  assert.equal(created.googleClientId, 'client.test');
+  assert.deepEqual(b.state.users['amy@outfit.local'].app_metadata.outfit_drive, { root: folder });
+  const amy = session(await login('amy', 'secret1'));
+  const me = await amy.me();
+  // 還沒授權：畫面帶出註冊時貼的資料夾，等本人按「連結 Google」。
+  assert.deepEqual([me.drive, me.sheetUrl], [{ linked: false, folderUrl: `https://drive.google.com/drive/folders/${folder}`, ready: false }, '']);
+
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const done = await amy.linkDrive({ code: b.googleCode({ verifier, account: 'amy-google' }), redirectUri: SITE, verifier });
+  const kids = childrenOf(b, folder);
+  assert.deepEqual(kids.map((f) => [f.name, f.account]).sort(), [
+    [SHEET_NAME, 'amy-google'], ['單品原圖', 'amy-google'], ['實穿原圖', 'amy-google'], ['靈感原圖', 'amy-google'],
+  ]);
+  const sheet = kids.find((f) => f.name === SHEET_NAME);
+  // 試算表分享給 service account（編輯者、不寄信），後端才讀寫得到；分頁已建好。
+  assert.deepEqual(sheet.shares, [{ type: 'user', role: 'writer', emailAddress: 'robot@google.test', notify: false }]);
+  assert.ok(b.state.books[sheet.id].sheets.some((s) => s.title === 'Items'));
+  assert.deepEqual([done.name, done.sheetUrl, done.folderUrl], [SHEET_NAME, `https://docs.google.com/spreadsheets/d/${sheet.id}/edit`, `https://drive.google.com/drive/folders/${folder}`]);
+  const meta = b.state.users['amy@outfit.local'].app_metadata;
+  assert.equal(meta.outfit_sheet, sheet.id);
+  assert.deepEqual(Object.keys(meta.outfit_drive).sort(), ['inspiration', 'item', 'root', 'sheet', 'token', 'wear']);
+  // refresh token 不以明文出現在帳號設定（登入憑證裡看得到 app_metadata）。
+  const refresh = [...b.state.google.refresh.keys()].at(-1);
+  assert.ok(!JSON.stringify(meta).includes(refresh));
+  const after = await amy.me();
+  assert.deepEqual([after.drive, after.sheetUrl], [{ linked: true, folderUrl: done.folderUrl, ready: true }, done.sheetUrl]);
+  assert.equal((await amy.pull()).name, SHEET_NAME);
+
+  // 再授權一次（例如換了裝置又按連結）：沿用同一份試算表與資料夾，不會多一份。
+  await amy.linkDrive({ code: b.googleCode({ verifier, account: 'amy-google' }), redirectUri: SITE, verifier });
+  assert.equal(childrenOf(b, folder).length, 4);
+
+  // 連結中不能換資料夾（使用者 2026-12-13 指定）：貼別的資料夾一律擋下，那裡什麼都不建，原本的照用。
+  const other = b.userFolder('amy-google', { name: '別的資料夾' });
+  await assert.rejects(amy.linkDrive({ folder: folderUrl(other) }), { code: 'drive_folder_locked', message: /不能更換/ });
+  await assert.rejects(
+    amy.linkDrive({ code: b.googleCode({ verifier, account: 'amy-google' }), redirectUri: SITE, verifier, folder: folderUrl(other) }),
+    { code: 'drive_folder_locked' }
+  );
+  assert.equal(childrenOf(b, other).length, 0);
+  assert.deepEqual([b.state.users['amy@outfit.local'].app_metadata.outfit_drive.root, (await amy.me()).drive.ready], [folder, true]);
+  // 同一個資料夾（重新檢查）照常。
+  assert.equal((await amy.linkDrive({ folder: folderUrl(folder) })).sheetUrl, done.sheetUrl);
+
+  // 解除連結後可以改綁任意資料夾：在新資料夾建試算表與原圖資料夾，舊資料夾的檔案不動也不沿用。
+  await amy.unlinkDrive();
+  const moved = await amy.linkDrive({ code: b.googleCode({ verifier, account: 'amy-google' }), redirectUri: SITE, verifier, folder: folderUrl(other) });
+  const kidsOther = childrenOf(b, other);
+  assert.deepEqual(kidsOther.map((f) => f.name).sort(), [SHEET_NAME, '單品原圖', '實穿原圖', '靈感原圖']);
+  const newSheet = kidsOther.find((f) => f.name === SHEET_NAME);
+  assert.equal(moved.sheetUrl, `https://docs.google.com/spreadsheets/d/${newSheet.id}/edit`);
+  assert.notEqual(moved.sheetUrl, done.sheetUrl);
+  assert.equal(childrenOf(b, folder).length, 4);
+  const movedMeta = b.state.users['amy@outfit.local'].app_metadata;
+  assert.deepEqual([movedMeta.outfit_drive.root, movedMeta.outfit_sheet], [other, newSheet.id]);
+  assert.ok(Object.values((await amy.driveAccess()).folders).every((id) => b.state.google.files.get(id).parents.includes(other)));
+  assert.deepEqual((await amy.me()).drive, { linked: true, folderUrl: `https://drive.google.com/drive/folders/${other}`, ready: true });
+
+  // 再解除、改回原本的資料夾：接上那裡原本的試算表與原圖資料夾，不另建。
+  await amy.unlinkDrive();
+  const home = await amy.linkDrive({ code: b.googleCode({ verifier, account: 'amy-google' }), redirectUri: SITE, verifier, folder: folderUrl(folder) });
+  assert.equal(home.sheetUrl, done.sheetUrl);
+  assert.equal(childrenOf(b, folder).length, 4);
+});
+
+test('綁定的資料夾有問題時說清楚原因讓使用者排查（連結中不能換資料夾）；授權先留著，排查好按重新檢查；Frank 原本的試算表照用', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  const frank = session(await login('frank', 'correct-horse'));
+  assert.deepEqual([(await frank.me()).drive, (await frank.me()).googleClientId], [{ linked: false, folderUrl: '', ready: false }, 'client.test']);
+  assert.deepEqual(await frank.driveAccess(), { linked: false });
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const code = (over = {}) => b.googleCode({ verifier, ...over });
+  // 別人的資料夾，只分享「檢視」給 Frank 的 Google 帳號。
+  const shared = b.userFolder('boss-google', { name: '家人共用', viewers: ['frank-google'] });
+
+  // 授權碼、驗證碼或重新導向網址不對都不收；少勾權限不收，並撤銷那次授權。
+  await assert.rejects(frank.linkDrive({ code: code(), redirectUri: SITE, verifier: 'wrong', folder: shared }), { code: 'drive_auth' });
+  await assert.rejects(frank.linkDrive({ code: code(), redirectUri: 'https://evil.test/', verifier, folder: shared }), { code: 'drive_auth' });
+  await assert.rejects(frank.linkDrive({ code: code({ scope: DRIVE_SCOPES[1] }), redirectUri: SITE, verifier, folder: shared }), { code: 'drive_scope' });
+  assert.ok([...b.state.google.refresh.values()].every((r) => r.revoked));
+  await assert.rejects(frank.linkDrive({ code: code(), redirectUri: SITE, verifier }), { code: 'bad_request', message: /資料夾的網址/ });
+
+  // 只有檢視權限：授權和資料夾都存下來，回原因與排查方式；畫面顯示還沒設定好，資料夾裡什麼都沒建。
+  await assert.rejects(frank.linkDrive({ code: code(), redirectUri: SITE, verifier, folder: folderUrl(shared) }), {
+    code: 'drive_folder',
+    message: /只有檢視權限.*「編輯者」.*重新檢查/,
+  });
+  assert.deepEqual((await frank.me()).drive, { linked: true, folderUrl: `https://drive.google.com/drive/folders/${shared}`, ready: false });
+  await assert.rejects(frank.driveAccess(), { code: 'drive_folder', message: /只有檢視權限/ });
+  assert.equal(childrenOf(b, shared).length, 0);
+  // 連結中不能改貼別的資料夾來繞過。
+  const mine = b.userFolder('frank-google');
+  await assert.rejects(frank.linkDrive({ folder: folderUrl(mine) }), { code: 'drive_folder_locked' });
+  assert.equal(childrenOf(b, mine).length, 0);
+
+  // 擁有者把 Frank 改成編輯者後按「重新檢查」：不用再授權，原圖資料夾建在同一個資料夾、是 Frank 的檔案；原本的試算表沿用。
+  b.state.google.files.get(shared).editors = ['frank-google'];
+  const done = await frank.linkDrive({});
+  assert.deepEqual(childrenOf(b, shared).map((f) => [f.name, f.account]).sort(), [['單品原圖', 'frank-google'], ['實穿原圖', 'frank-google'], ['靈感原圖', 'frank-google']]);
+  assert.deepEqual([done.name, done.sheetUrl], ['Outfit-Frank', 'https://docs.google.com/spreadsheets/d/BOOK/edit']);
+  const meta = b.state.users['frank@outfit.local'].app_metadata;
+  assert.deepEqual([meta.outfit_sheet, meta.outfit_drive.sheet, meta.outfit_drive.root], ['BOOK', 'BOOK', shared]);
+  assert.equal((await frank.me()).drive.ready, true);
+
+  // 資料夾被丟進垃圾桶：說要從垃圾桶還原；還原後重新檢查就好。
+  b.state.google.files.get(shared).trashed = true;
+  await assert.rejects(frank.linkDrive({}), { code: 'drive_folder', message: /垃圾桶.*重新檢查/ });
+  b.state.google.files.get(shared).trashed = false;
+  assert.equal((await frank.linkDrive({})).sheetUrl, done.sheetUrl);
+
+  // 綁定的不是資料夾（建立帳號時貼了檔案的編號）：說清楚是網址的問題，請使用者解除連結後重新綁定。
+  const file = b.userFolder('amy-google');
+  b.state.google.files.get(file).mimeType = 'image/jpeg';
+  await register({ account: 'cara', password: 'secret1', name: 'Cara', folder: file });
+  const cara = session(await login('cara', 'secret1'));
+  await assert.rejects(cara.linkDrive({ code: b.googleCode({ account: 'amy-google' }), redirectUri: SITE, verifier: '' }), {
+    code: 'drive_folder',
+    message: /不是雲端硬碟的資料夾.*解除連結/,
+  });
+  const right = b.userFolder('amy-google', { name: 'Cara 的衣櫃' });
+  await assert.rejects(cara.linkDrive({ folder: folderUrl(right) }), { code: 'drive_folder_locked', message: /解除連結/ });
+  await cara.unlinkDrive();
+  await cara.linkDrive({ code: b.googleCode({ account: 'amy-google' }), redirectUri: SITE, verifier: '', folder: folderUrl(right) });
+  assert.deepEqual((await cara.me()).drive, { linked: true, folderUrl: `https://drive.google.com/drive/folders/${right}`, ready: true });
+
+  // 建立帳號時貼的資料夾也只是預填：第一次連結時可以改貼別的。
+  const first = b.userFolder('dan-google');
+  const better = b.userFolder('dan-google');
+  await register({ account: 'dan', password: 'secret1', name: 'Dan', folder: folderUrl(first) });
+  const dan = session(await login('dan', 'secret1'));
+  await dan.linkDrive({ code: b.googleCode({ account: 'dan-google' }), redirectUri: SITE, verifier: '', folder: folderUrl(better) });
+  assert.deepEqual([childrenOf(b, first).length, childrenOf(b, better).length], [0, 4]);
+});
+
+test('連結之後：原圖資料夾被丟掉會重建；使用者的資料夾不見了照片先等；撤銷授權要重新連結；解除連結停止同步，重連沿用原本的', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  const { api: frank, folder, access } = await linked(b);
+  assert.ok(access.token.startsWith('ya29.') && access.expiresIn > 0);
+  const saved = () => b.state.users['frank@outfit.local'].app_metadata.outfit_drive;
+  const first = { ...saved() };
+  assert.deepEqual(access.folders, { item: first.item, inspiration: first.inspiration, wear: first.wear });
+
+  // 使用者把「單品原圖」丟進垃圾桶：下次發憑證時在他的資料夾裡重建，並記住新的。
+  b.state.google.files.get(first.item).trashed = true;
+  const again = await frank.driveAccess();
+  assert.notEqual(again.folders.item, first.item);
+  assert.ok(b.state.google.files.get(again.folders.item).parents.includes(folder));
+  assert.equal(saved().item, again.folders.item);
+  // 使用者自己的資料夾被丟進垃圾桶：照片先等、跳出原因請使用者排查，授權保留。
+  b.state.google.files.get(folder).trashed = true;
+  await assert.rejects(frank.driveAccess(), { code: 'drive_folder' });
+  assert.equal((await frank.me()).drive.linked, true);
+  b.state.google.files.get(folder).trashed = false;
+  assert.equal((await frank.me()).drive.ready, true);
+
+  // 使用者在 Google 帳號移除了網站的存取權：要重新連結；資料夾編號留著，重新連結沿用同一組。
+  const refresh = [...b.state.google.refresh.keys()].at(-1);
+  b.state.google.refresh.get(refresh).revoked = true;
+  await assert.rejects(frank.driveAccess(), { code: 'drive_auth' });
+  assert.equal((await frank.me()).drive.linked, false);
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  await frank.linkDrive({ code: b.googleCode({ verifier }), redirectUri: SITE, verifier });
+  assert.deepEqual([saved().root, saved().item], [folder, again.folders.item]);
+
+  // 解除連結：撤銷授權、停止同步試算表；雲端硬碟的檔案不動。重新連結回到原本的試算表。
+  await frank.unlinkDrive();
+  const me = await frank.me();
+  assert.deepEqual([me.drive.linked, me.sheetUrl], [false, '']);
+  assert.ok([...b.state.google.refresh.values()].every((r) => r.revoked));
+  assert.equal(childrenOf(b, folder).length, 3);
+  const back = await frank.linkDrive({ code: b.googleCode({ verifier }), redirectUri: SITE, verifier });
+  assert.equal(back.sheetUrl, 'https://docs.google.com/spreadsheets/d/BOOK/edit');
+});
+
+test('連結時 Google 試算表暫時故障：不會當成沒有試算表而另建一份', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  const frank = session(await login('frank', 'correct-horse'));
+  const folder = b.userFolder('frank-google');
+  b.state.sheetsDown = true;
+  await assert.rejects(frank.linkDrive({ code: b.googleCode(), redirectUri: SITE, verifier: '', folder }));
+  assert.ok(!childrenOf(b, folder).some((f) => f.name === SHEET_NAME));
+  b.state.sheetsDown = false;
+  // 恢復後重新檢查（不用再授權）就接上原本那份。
+  assert.equal((await frank.linkDrive({ folder })).sheetUrl, 'https://docs.google.com/spreadsheets/d/BOOK/edit');
+});
+
+test('後端沒設定 Google 授權時說清楚缺什麼，不用假值繼續，也不清掉已連結的授權', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  const { api: frank, folder } = await linked(b);
+  const key = b.env.OUTFIT_TOKEN_KEY;
+  delete b.env.OUTFIT_TOKEN_KEY;
+  await assert.rejects(frank.driveAccess(), { code: 'not_ready', message: /OUTFIT_TOKEN_KEY/ });
+  await assert.rejects(frank.linkDrive({ code: b.googleCode(), redirectUri: SITE, verifier: '', folder }), { code: 'not_ready', message: /OUTFIT_TOKEN_KEY/ });
+  b.env.OUTFIT_TOKEN_KEY = key;
+  assert.equal((await frank.driveAccess()).linked, true);
+  // 金鑰換了（舊授權解不開）才算授權失效，要重新連結。
+  b.env.OUTFIT_TOKEN_KEY = crypto.randomBytes(32).toString('base64');
+  await assert.rejects(frank.driveAccess(), { code: 'drive_auth' });
+  assert.equal((await frank.me()).drive.linked, false);
+  b.env.GOOGLE_OAUTH_CLIENT_ID = '';
+  assert.equal((await frank.me()).googleClientId, '');
+});
+
+test('前端：原圖以原本格式上傳到使用者的原圖資料夾、重傳不重複；預覽圖放 App 專屬空間；刪除移到垃圾桶；空間不足明講；帳號之間看不到', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  const { access } = await linked(b);
+  const original = new File([Buffer.from('heic-original-bytes')], 'IMG_0492.HEIC', { type: 'image/heic' });
+  const key = hex('c');
+  const file = { parent: access.folders.item, name: originalName('PH-0103', original, {}), blob: original, mimeType: original.type, key };
+  const id = await uploadFile(access, file);
+  assert.equal(await uploadFile(access, file), id);
+  const stored = b.state.google.files.get(id);
+  assert.deepEqual(
+    [stored.name, stored.parents, stored.mimeType, stored.data.toString(), stored.account],
+    ['PH-0103.heic', [access.folders.item], 'image/heic', 'heic-original-bytes', 'frank-google']
+  );
+
+  const preview = await uploadFile(access, { parent: PREVIEW_SPACE, name: `${key}.jpg`, blob: new Blob(['small-jpeg']), mimeType: 'image/jpeg', key });
+  assert.notEqual(preview, id);
+  assert.equal(await (await downloadFile(access, preview)).text(), 'small-jpeg');
+
+  await trashFile(access, id);
+  assert.equal(b.state.google.files.get(id).trashed, true);
+  await trashFile(access, 'gone');
+  // 重新上傳同一張（例如刪掉又加回來）會建立新檔，不沿用垃圾桶裡的。
+  assert.notEqual(await uploadFile(access, file), id);
+
+  // 使用者自己的雲端硬碟滿了：明講空間不足，不當成一般錯誤。
+  b.setQuota('frank-google', 1);
+  const big = { ...file, key: hex('d'), blob: new File([Buffer.alloc(64)], 'IMG_1.JPG', { type: 'image/jpeg' }) };
+  await assert.rejects(uploadFile(access, big), { code: 'drive_full', message: DRIVE_FULL });
+
+  // Amy 的 Google 帳號拿不到 Frank 的檔案。
+  b.addUser('amy@outfit.local', 'secret1', { outfit_access: 'member' });
+  const amy = await linked(b, 'amy', 'secret1', 'amy-google');
+  assert.equal(await downloadFile(amy.access, preview), null);
+  // 憑證過期時回 drive_expired，前端會換一張再試。
+  await assert.rejects(downloadFile({ ...access, token: 'expired' }, preview), { code: 'drive_expired' });
+});
+
+test('原圖檔名：照片編號加原本的副檔名', () => {
+  assert.equal(originalName('PH-0103', new File(['x'], 'IMG_0492.jpeg', { type: 'image/jpeg' }), {}), 'PH-0103.jpeg');
+  assert.equal(originalName('PH-0001', new Blob(['x'], { type: 'image/heic' }), {}), 'PH-0001.heic');
+  assert.equal(originalName('PH-0002', new Blob(['x'], { type: 'image/jpeg' }), {}), 'PH-0002.jpg');
+  assert.equal(originalName('PH-0003', new Blob(['x']), { name: 'ref.PNG' }), 'PH-0003.png');
+  assert.equal(originalName('PH-0004', new Blob(['x']), {}), 'PH-0004.jpg');
+});
+
+test('照片的雲端硬碟編號跟著同步（單品、靈感、實穿）；上傳後記到所有用同一張照片的地方', () => {
+  const key = hex('d');
+  const ws = {
+    ...closet(item(1, 'd'), item(2, 'e')),
+    wearLogs: [{ wearId: 'WEAR-1', date: '2026-12-02', occasion: '上班', comfort: '舒適', notes: '', itemIds: ['ITM-1'], photoUrl: `idb:${key}`, photoOriginalFilename: 'IMG_1.HEIC', photoMimeType: 'image/heic' }],
+  };
+  const done = withDriveFiles(ws, key, { driveFileId: 'D1', previewFileId: 'P1' });
+  assert.deepEqual([done.items[0].photos[0].driveFileId, done.items[0].photos[0].previewFileId], ['D1', 'P1']);
+  assert.equal(done.items[1].photos[0].driveFileId, undefined);
+  assert.deepEqual([done.wearLogs[0].photoDriveFileId, done.wearLogs[0].photoPreviewFileId], ['D1', 'P1']);
+  const rows = toRows(done);
+  assert.deepEqual(
+    [rows.Photos['PH-1'].drive_file_id, rows.Photos['PH-WEAR-1'].drive_file_id, rows.Photos['PH-WEAR-1'].original_filename, rows.Photos['PH-WEAR-1'].mime_type],
+    ['D1', 'D1', 'IMG_1.HEIC', 'image/heic']
+  );
+  const back = fromRows(rows, emptyWorkspace());
+  assert.ok(sameRows(toRows(back), rows));
+  assert.equal(back.wearLogs[0].photoPreviewFileId, 'P1');
+  // 沒有雲端硬碟編號的照片，轉回來不會多出空欄位。
+  assert.deepEqual(Object.keys(fromRows(toRows(closet(item(3, 'f'))), emptyWorkspace()).items[0].photos[0]).sort(),
+    ['entityId', 'entityType', 'mimeType', 'originalFilename', 'photoId', 'role', 'url']);
+
+  // 這台要留著原圖的：還沒上傳的照片與草稿；已上傳的不用留。
+  const draft = { ...emptyWorkspace(), intakeDraft: { id: 'D', mode: 'single', entries: [{ fields: {}, photos: [{ url: 'idb:draft-key', originalFilename: '', mimeType: '' }] }] } };
+  assert.deepEqual([...pendingOriginals([done, draft])].sort(), ['draft-key', hex('e')]);
+});
+
+test('試算表的 Photos 是舊版欄位時自動補上新欄位；那幾欄已有別的內容時停下來', async () => {
+  const b = await ready();
+  const pc = device(closet(item(1, 'a')));
+  await syncDevice(b, pc);
+  // 退回舊版：只有前 8 欄的標題與資料（每次寫入後分頁物件會換新，所以每次重新取）。
+  b.sheet('Photos').cells = b.sheet('Photos').cells.map((row) => row.slice(0, 8));
+  const pulled = await b.call('pull');
+  assert.equal(pulled.error, undefined, pulled.message);
+  assert.deepEqual(b.sheet('Photos').cells[0], TABLES.Photos);
+  assert.equal(pulled.tables.Photos[0].drive_file_id, '');
+  // 使用者在舊版第 9 欄寫了自己的備註：不覆蓋，請他往右移。
+  b.sheet('Photos').cells = b.sheet('Photos').cells.map((row) => row.slice(0, 8));
+  b.sheet('Photos').cells[1][8] = '我的備註';
+  const stopped = await b.call('pull');
+  assert.deepEqual([stopped.error, /往右移/.test(stopped.message)], ['header', true]);
+});
+
+test('還開著舊版網頁的裝置寫入時，它不認得的新欄位保留試算表上的值', async () => {
+  const b = await ready();
+  const pc = device(withDriveFiles(closet(item(1, 'a')), hex('a'), { driveFileId: 'D1', previewFileId: 'P1' }));
+  await syncDevice(b, pc);
+  const pulled = await b.call('pull');
+  const { drive_file_id: _d, preview_file_id: _p, ...old } = pulled.tables.Photos[0];
+  const r = await b.call('push', { rev: pulled.rev, upserts: { Photos: [{ ...old, role: '細節' }] }, deletes: {} });
+  assert.equal(r.error, undefined, r.message);
+  const after = (await b.call('pull')).tables.Photos[0];
+  assert.deepEqual([after.role, after.drive_file_id, after.preview_file_id], ['細節', 'D1', 'P1']);
+});
+
+test('前端：連結雲端硬碟走 Google 授權畫面（PKCE），回到網站時核對 state 並清掉網址參數', async (t) => {
+  const store = new Map();
+  const loc = { origin: 'https://qwe953751.github.io', pathname: '/Outfit/index.html', search: '', hash: '' };
+  // Node 沒有這幾個瀏覽器物件，暫時放上假的，測完拿掉。
+  const fakes = {
+    location: loc,
+    sessionStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) },
+    history: { replaceState: (_s, _t, url) => { loc.search = new URL(url, loc.origin).search; } },
+  };
+  const before = Object.fromEntries(Object.keys(fakes).map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  for (const [k, v] of Object.entries(fakes)) Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
+  t.after(() => {
+    for (const [k, d] of Object.entries(before)) {
+      if (d) Object.defineProperty(globalThis, k, d);
+      else delete globalThis[k];
+    }
+  });
+  assert.equal(redirectUri(), 'https://qwe953751.github.io/Outfit/');
+  const owner = { profileId: 'USR-FRANK', loginId: 'L1', folder: 'https://drive.google.com/drive/folders/F1' };
+  const url = new URL(await startDriveLink('client.test', owner));
+  const q = url.searchParams;
+  assert.deepEqual(
+    [url.origin, q.get('client_id'), q.get('redirect_uri'), q.get('scope'), q.get('access_type'), q.get('code_challenge_method')],
+    ['https://accounts.google.com', 'client.test', 'https://qwe953751.github.io/Outfit/', DRIVE_SCOPES.join(' '), 'offline', 'S256']
+  );
+  const saved = JSON.parse(store.get('outfit-drive-link'));
+  assert.equal(q.get('code_challenge'), crypto.createHash('sha256').update(saved.verifier).digest('base64url'));
+
+  loc.search = `?notesTab=x&code=4%2Fabc&state=${q.get('state')}&scope=s`;
+  assert.deepEqual(takeDriveReturn(), { kind: 'code', code: '4/abc', verifier: saved.verifier, ...owner });
+  assert.equal(loc.search, '?notesTab=x');
+  assert.deepEqual(takeDriveReturn(), { kind: 'none' });
+  // 別人偽造的回應（state 不符）不理會；按取消回來說取消了。
+  await startDriveLink('client.test', owner);
+  loc.search = '?code=evil&state=forged';
+  assert.deepEqual(takeDriveReturn(), { kind: 'none' });
+  const state = new URL(await startDriveLink('client.test', owner)).searchParams.get('state');
+  loc.search = `?error=access_denied&state=${state}`;
+  assert.deepEqual(takeDriveReturn(), { kind: 'cancelled' });
 });

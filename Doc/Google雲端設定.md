@@ -8,9 +8,17 @@
 | 登入 | 網站用 Supabase 的 publishable key 直接登入 Supabase Auth。每台記得上次登入的帳號，開站自動登入；切換到別的帳號要輸入那個帳號的密碼，原本的登出 |
 | 呼叫後端 | 帶 `Authorization: Bearer <登入憑證>` 呼叫 Edge Function `outfit-sync`；憑證到期用 refresh token 換新。refresh token 只能用一次，同一瀏覽器用 Web Locks 讓多個分頁一次只換一處 |
 | 權限 | 函式向 `/auth/v1/user` 查驗身分，`app_metadata.outfit_access` 必須是 `owner`（最高權限，只有 Frank）或 `member`（網站建立的帳號）。只有 owner 能看全部帳號、重設別人的密碼、刪除別人的帳號；owner 帳號不能刪 |
-| Google | 函式用 service account 金鑰（Edge Function secrets）讀寫試算表。每個帳號各自一份：存在 `app_metadata.outfit_sheet`（使用者在網站綁定時寫入，空字串＝解除）；Frank 沒設定過時用 secret `OUTFIT_SPREADSHEET_ID` |
-| 照片 | 私人 bucket `outfit-photos`：Frank 的放最上層（沿用原本位置），其他帳號各自放在「帳號 id/」資料夾，刪帳號時一起刪 |
+| 連結 Google | 每個帳號用**自己的** Google 雲端硬碟（2026-12-12 起，見下方「儲存原則」）。使用者貼上自己雲端硬碟裡一個能編輯的資料夾網址（建立帳號時填，或登入後在「Google 雲端（試算表與原圖）」填），按「連結 Google」授權一次（Google OAuth，權限 `drive`、`drive.appdata`）。連結中不能更換資料夾，出問題時跳出原因讓使用者排查；要換得先「解除連結」，再貼任意資料夾重新綁定（使用者 2026-12-13 指定）。函式用這份授權在那個資料夾裡建立試算表「Outfit 衣櫃資料」和 `單品原圖／`、`靈感原圖／`、`實穿原圖／`，檔案都屬於使用者本人、佔本人的空間；再把試算表分享給 service account（編輯者、不寄通知信），綁定到帳號 |
+| Google 試算表 | 函式用 service account 金鑰（Edge Function secrets）讀寫試算表。每個帳號各自一份：存在 `app_metadata.outfit_sheet`；Frank 沒設定過時用 secret `OUTFIT_SPREADSHEET_ID`。已經綁定、打得開的試算表（例如 Frank 的 `Outfit-Frank`）連結時沿用，不另建 |
+| 照片 | 函式把授權加密存在帳號設定，同步時發一張約一小時的存取憑證給登入中的網站，網站直接把原圖傳到使用者的原圖資料夾，不經過 Supabase。使用者的雲端硬碟滿了時，網站跳出「空間不足」提醒，原圖先留在拍照的裝置，清出空間後下次同步再傳 |
 | 維運 | 部署與帳號權限走 GitHub Actions（`deploy-supabase.yml`）；token 是 Outfit repo 的 secret `SUPABASE_ACCESS_TOKEN`，只能管理 PersionProjects，不和 Investment 共用 |
+
+### 儲存原則（使用者 2026-12-12 重申，依 v1.6 規劃）
+
+- **原圖存 Google 雲端硬碟**，資料存 Google 試算表。原圖保留原本的檔名格式與內容，不拿縮小版充當原圖。
+- **每位使用者用自己的**：試算表和原圖都在使用者本人的 Google 雲端硬碟（本人貼上的資料夾裡），用本人的空間；網站不管容量，放不進去就跳提醒。
+- **Supabase 只做權限控管與暫存**：帳號、角色、試算表編號、雲端硬碟資料夾編號與加密的授權。不存照片、不存衣櫃資料。
+- 2026-12-11 的版本把縮小照片放在 Supabase bucket `outfit-photos`，和上面兩條不符，2026-12-12 改掉；bucket 等使用者確認後刪除。
 
 函式部署在 Supabase 專案 [PersionProjects](https://supabase.com/dashboard/project/nnypwnvxpktylkptdnzu)。service account 是 Outfit 自己的 `outfit-sync@outfit-sheet-sync.iam.gserviceaccount.com`（Google Cloud 專案 `outfit-sheet-sync`，已啟用 Sheets API），不和 Investment 共用。publishable key 和 Investment 一樣直接寫在前端（`src/cloud/client.ts`），它本來就是公開的。
 
@@ -26,14 +34,23 @@
 | 6 | 使用者 | 把 token 存成 GitHub repo `qwe953751/Outfit` 的 Actions secret `SUPABASE_ACCESS_TOKEN` | 2026-12-11 完成 |
 | 7 | 維護者 | 執行 workflow `Deploy Outfit Backend`，需使用者當次同意 | 2026-12-11 完成 |
 | 8 | 使用者 | 右上角「切換使用者」→ 點 Frank → 輸入密碼；手機也做一次，之後兩邊都自動登入 | 電腦 2026-12-11 已驗證正式站登入並雙向同步；2026-12-12 新版帳號流程發布後每台要重新輸入一次密碼，手機待驗收 |
+| 9 | 使用者 | Google Cloud 專案 `outfit-sheet-sync` → API 和服務 → 程式庫 → 啟用 **Google Drive API** | 待做 |
+| 10 | 使用者 | 同專案 → Google Auth Platform（OAuth 同意畫面）：使用者類型「外部」、應用程式名稱 `Outfit`；資料存取加入 `https://www.googleapis.com/auth/drive` 與 `https://www.googleapis.com/auth/drive.appdata`；目標對象按「發布應用程式」改成**正式版**（停在「測試」時 Google 給的授權 7 天就失效）。`drive` 是 Google 列為受限的權限，沒經過 Google 驗證時：授權畫面會顯示「Google 尚未驗證這個應用程式」，要按「進階」→「前往 Outfit」；整個專案一輩子最多 100 個 Google 帳號授權（不能重設）。Outfit 最多 10 個帳號，用得完的機會很低，不申請驗證 | 待做 |
+| 11 | 使用者 | 同專案 → 用戶端 → 建立用戶端 → 網頁應用程式；已授權的重新導向 URI 填 `https://qwe953751.github.io/Outfit/`（本機開發再加 `http://localhost:5188/`） | 待做 |
+| 12 | 使用者 | 在 PersionProjects → Edge Functions → Secrets 新增：`GOOGLE_OAUTH_CLIENT_ID`、`GOOGLE_OAUTH_CLIENT_SECRET`（上一步的用戶端 ID 與密鑰）、`OUTFIT_TOKEN_KEY`（在自己的終端機執行 `openssl rand -base64 32` 產生，直接貼進 Secrets，不要留在別處） | 待做 |
+| 13 | 維護者 | 執行 workflow `Deploy Outfit Backend`（會先確認 6 個 secret 都在），需使用者當次同意；成功後才發布網站 | 待做 |
+| 14 | 使用者 | 在自己的 Google 雲端硬碟建一個資料夾（例如「Outfit」），複製它的網址。登入後「切換使用者」→「Google 雲端（試算表與原圖）」貼上網址、按「連結 Google」，在 Google 畫面勾選全部項目。Frank 已綁定的 `Outfit-Frank` 會沿用，資料夾裡只建三個原圖資料夾。每個帳號做一次即可，各裝置共用 | 待做 |
+| 15 | 使用者 | 舊的測試單品「11111」只有縮小版，沒有原圖：刪掉後用手機重新上傳。確認沒問題後，再決定刪除 Supabase bucket `outfit-photos` | 待做 |
 
-金鑰、密碼與 token 都不要貼進對話或 repo；試算表編號只放 Supabase（Frank 的在 secret，其他帳號的在各自的 `app_metadata`）。
+金鑰、密碼與 token 都不要貼進對話或 repo；試算表編號只放 Supabase（Frank 的在 secret，其他帳號的在各自的 `app_metadata`）。`OUTFIT_TOKEN_KEY` 換掉或遺失時，所有帳號要重新連結一次雲端硬碟（舊授權解不開），雲端硬碟裡的檔案不受影響。
 
 ## 其他人要用
 
-1. 在網站右上角「切換使用者」→「新增使用者」：填顯示名稱、帳號、密碼（至少 6 個字），建立後那台會切到新帳號。Frank 登入時建立的不會切換，請對方用新帳號登入。
-2. 要在手機和電腦共用：在自己的 Google 雲端硬碟建一份空白試算表，分享給 `outfit-sync@outfit-sheet-sync.iam.gserviceaccount.com`（編輯者），把網址貼在建立帳號的欄位，或登入後在「Google 試算表同步」綁定。網站會先確認打得開才存。
-3. 忘記密碼：請 Frank 在「帳號管理」重設。早期設的 secret `OUTFIT_LOGIN_EMAIL` 已不使用，留著無害，可在 Secrets 頁刪除。
+1. 在自己的 Google 雲端硬碟建一個資料夾（自己的，或別人分享給你、你有「編輯者」權限的都可以），複製網址。
+2. 在網站右上角「切換使用者」→「新增使用者」：填顯示名稱、帳號、密碼（至少 6 個字）和資料夾網址。建立後那台切到新帳號，接著到 Google 授權（「進階」→「前往」，全部勾選），回到網站時試算表「Outfit 衣櫃資料」和三個原圖資料夾就建好了，手機和電腦共用。
+3. Frank 登入時幫別人建立的帳號不會切換，也不會跑授權：請對方用新帳號登入後，在「Google 雲端（試算表與原圖）」按「連結 Google」，用**對方自己的** Google 帳號授權。
+4. 資料夾可以之後再填；沒連結前衣櫃只存在登入的那台。授權後網站拿得到整個雲端硬碟的權限（Google 沒有「只限這個資料夾」的權限可選），但只在你貼的資料夾裡建立和讀寫檔案。
+5. 忘記密碼：請 Frank 在「帳號管理」重設。早期設的 secret `OUTFIT_LOGIN_EMAIL` 已不使用，留著無害，可在 Secrets 頁刪除。
 
 ## 部署
 
@@ -41,28 +58,37 @@
 gh workflow run deploy-supabase.yml --repo qwe953751/Outfit --ref main -f reason="部署 outfit-sync"
 ```
 
-workflow 依序做：測試 → 確認三個 secret 都在 → 部署 `outfit-sync` → 給 `frank@outfit.local` 寫入 `app_metadata.outfit_access = owner` → 核對函式 ACTIVE、`verify_jwt=false`，且沒登入呼叫回 401。帳號還沒建立時會停在第四步。網站建立的帳號由函式寫入 `member`，workflow 不動它們。
+workflow 依序做：測試 → 確認六個 secret 都在 → 部署 `outfit-sync` → 給 `frank@outfit.local` 寫入 `app_metadata.outfit_access = owner` → 核對函式 ACTIVE、`verify_jwt=false`，且沒登入呼叫回 401。帳號還沒建立時會停在第四步。網站建立的帳號由函式寫入 `member`，workflow 不動它們。
 
 ## 會存成什麼
 
 | 位置 | 內容 |
 |---|---|
-| 各帳號自己的 Google 試算表 | Items、Inspirations、Photos、Outfits、WearLogs、Preferences 分頁，自動建立；原有的分頁不動 |
-| Supabase 私人 bucket `outfit-photos` | 縮小後的照片（長邊 1200 px），每個帳號分開放。第一次上傳時自動建立 |
-| Supabase Auth 的帳號設定 | 角色（`outfit_access`）、綁定的試算表編號（`outfit_sheet`）、顯示名稱（`user_metadata.outfit_name`） |
+| 使用者貼上的資料夾裡的試算表「Outfit 衣櫃資料」 | Items、Inspirations、Photos、Outfits、WearLogs、Preferences 分頁，自動建立；原有的分頁不動。Photos 每張照片一列，`drive_file_id` 是原圖、`preview_file_id` 是預覽圖在雲端硬碟的檔案編號。已綁定的舊試算表（例如 `Outfit-Frank`）沿用，不另建 |
+| 使用者貼上的資料夾裡的 `單品原圖／`、`靈感原圖／`、`實穿原圖／` | 原圖，檔名是照片編號加原本的副檔名（例如 `PH-0103.jpeg`）。網站認編號不認名稱；原圖資料夾被丟進垃圾桶時下次同步在原處重建 |
+| 同一個雲端硬碟的 App 專屬空間（`appDataFolder`） | 長邊 1200 px 的預覽圖，給其他裝置顯示用。使用者在雲端硬碟裡看不到，佔用自己的雲端硬碟容量 |
+| Supabase Auth 的帳號設定 | 角色（`outfit_access`）、綁定的試算表編號（`outfit_sheet`）、雲端硬碟資料夾編號與加密的授權（`outfit_drive`）、顯示名稱（`user_metadata.outfit_name`） |
+| 拍照的裝置（IndexedDB） | 預覽圖當作顯示快取；原圖只在還沒傳上雲端硬碟前暫存，傳完就刪。訪客沒有雲端硬碟，只存預覽圖 |
 
-- 原始照片不會上傳：service account 沒有 Drive 儲存空間，不能把檔案放進個人雲端硬碟。
-- 可以直接在試算表改內容，網站下次同步會跟上。不要改第 1 列和編號欄；自己的備註請加在最右邊。
+- 上傳的是選照片時拿到的檔案。iPhone 從網頁選照片時，Safari 通常會先把 HEIC 轉成 JPEG，網站收到的就是那份 JPEG。
+- 刪掉單品、靈感或實穿紀錄後，同步時原圖和預覽圖會移到雲端硬碟的垃圾桶（30 天內可以救回）。刪帳號或解除連結不會刪雲端硬碟裡的檔案。
+- 可以直接在試算表改內容，網站下次同步會跟上。不要改第 1 列和編號欄；自己的備註請加在最右邊。舊試算表的 Photos 少了新欄位時會自動補上；那幾欄已經有自己加的內容時會停下來，請把內容往右移。
 
 ## 常見狀況
 
 | 狀況 | 處理 |
 |---|---|
 | 忘記密碼、手機遺失 | 其他帳號：Frank 在網站「帳號管理」重設。Frank 自己的：PersionProjects 的 Users 裡重設 `frank@outfit.local` 的密碼，並登出它的所有 session |
-| 後端打不開試算表 | 確認那份試算表還分享給 service account，權限是「編輯者」 |
+| 後端打不開試算表 | 確認那份試算表還分享給 `outfit-sync@outfit-sheet-sync.iam.gserviceaccount.com`，權限是「編輯者」（網站建立的試算表會自動分享；被取消分享時請重新分享） |
+| 跳出「只有檢視權限」「打不開綁定的雲端硬碟資料夾」「不是雲端硬碟的資料夾」 | **連結中不能更換資料夾**（使用者 2026-12-13 指定），網站跳出原因，請使用者自己排查：只有檢視權限→請擁有者在「共用」改成「編輯者」；打不開→從垃圾桶還原、確認授權時選的 Google 帳號、確認沒被取消分享。處理好後在面板按「重新檢查」，Google 授權已存著，不用再授權。綁定的根本不是資料夾（貼錯網址），或真的要改用別的資料夾：按「解除連結」，再貼正確的資料夾網址重新綁定；新資料夾會重建試算表與原圖資料夾，舊資料夾的檔案不搬不刪 |
+| 跳出「你的 Google 雲端硬碟空間不足」 | 使用者自己的雲端硬碟滿了。原圖先留在拍照的裝置（不要清除瀏覽資料），文字照常同步；清出空間或升級容量後，下次同步自動補傳 |
 | 新增使用者顯示「已經有 10 個帳號」 | 已達自行註冊上限，請 Frank 登入後新增，或先刪掉不用的帳號 |
 | 網站顯示「同步暫停」 | 雲端突然少了很多資料。不是你刪的就選「補回雲端」 |
 | 一直顯示「連不到雲端」 | 免費方案約 7 天沒使用會暫停專案。到 Dashboard 按恢復；這段期間的改動留在裝置上，恢復後自動補傳 |
 | 網站顯示「沒有 Outfit 的使用權限」 | 帳號的 `app_metadata.outfit_access` 不是 `owner` 或 `member`。Frank 的重跑「給帳號 Outfit 權限」；其他帳號請在網站重新建立 |
 | 打開網站又出現登入畫面 | 只有這台記得的帳號登入真的失效才會出現（改了密碼、被登出、帳號被刪、權限被移除），畫面會寫是哪個帳號與原因，可以重新輸入密碼或改用訪客；斷線或伺服器問題不會要你重新登入 |
+| 頁首顯示「照片待處理」 | 資料已同步，只有照片要處理。把滑鼠移上去（手機在「切換使用者」裡）會寫原因：還沒連結 Google、資料夾還沒設定好、雲端硬碟空間不足、有原圖還在這台等上傳，或有照片的原圖不在任何地方（2026-12-11 版本上傳的只有縮小版） |
+| 「Google 雲端硬碟授權已失效，請重新連結」 | 在 Google 帳號移除了網站的存取權、改了密碼，或 `OUTFIT_TOKEN_KEY` 被換掉。重新按「連結 Google」，資料夾和試算表沿用原本的 |
+| 連結時顯示「請在 Google 授權畫面勾選所有項目」 | Google 授權畫面有項目沒勾。重新連結並全部勾選 |
+| 連結時 Google 顯示 `redirect_uri_mismatch` | 用戶端的「已授權的重新導向 URI」少了目前網址，照第一次設定第 11 步補上（結尾的 `/` 要一樣） |
 | 每次重新整理都要登入 | 這個瀏覽器沒有保留網站資料：無痕視窗、關閉視窗就清除網站資料的設定，或 iPhone Safari 多天沒開。改用一般視窗，或把網站加入主畫面 |

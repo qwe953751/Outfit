@@ -14,7 +14,7 @@ import type {
 export const COLUMNS = {
   Items: ['item_id', 'name', 'category', 'color', 'color_hex', 'fit', 'brand', 'size', 'material', 'location', 'ownership_status', 'wear_status', 'main_photo_id', 'tags', 'wear_count', 'last_worn', 'feedback_json'],
   Inspirations: ['inspiration_id', 'title', 'source_name', 'source_url', 'tags', 'notes', 'main_photo_id', 'created_at', 'linked_outfit_count', 'occasion'],
-  Photos: ['photo_id', 'entity_type', 'entity_id', 'photo_key', 'role', 'sort', 'original_filename', 'mime_type'],
+  Photos: ['photo_id', 'entity_type', 'entity_id', 'photo_key', 'role', 'sort', 'original_filename', 'mime_type', 'drive_file_id', 'preview_file_id'],
   Outfits: ['outfit_id', 'title', 'occasion', 'created_at', 'source_group', 'inspiration_id', 'notes', 'wear_count', 'slots_json', 'feedback_json'],
   WearLogs: ['wear_id', 'outfit_id', 'date', 'occasion', 'comfort', 'notes', 'item_ids', 'item_names_json', 'inspiration_id', 'outfit_title', 'unlisted_items_json'],
   Preferences: ['preference_id', 'rule', 'occasion', 'source', 'enabled', 'updated_at'],
@@ -82,6 +82,47 @@ export function indexRows(tables: Partial<Record<TableName, Row[]>>): RowSet {
 const photoKey = (url: string) => url.replace(/^idb:/, '').replace(/^\.\//, '');
 const photoUrl = (key: string) => (/^[0-9a-f]{64}$/.test(key) ? `idb:${key}` : key);
 export const isStoredPhoto = (key: string) => /^[0-9a-f]{64}$/.test(key);
+/** 沒有的欄位不放進物件，轉回來的資料才和原本完全一樣。 */
+const driveFiles = (p: Row): Pick<PhotoRecord, 'driveFileId' | 'previewFileId'> => ({
+  ...(p.drive_file_id ? { driveFileId: p.drive_file_id } : {}),
+  ...(p.preview_file_id ? { previewFileId: p.preview_file_id } : {}),
+});
+
+/** 這台還要留著原圖的照片：還沒上傳到雲端硬碟的（含還沒換成內容編號的），以及入庫草稿裡的。 */
+export function pendingOriginals(workspaces: Workspace[]): Set<string> {
+  const keep = new Set<string>();
+  for (const ws of workspaces) {
+    for (const p of Object.values(toRows(ws).Photos)) if (!p.drive_file_id) keep.add(p.photo_key);
+    for (const entry of ws.intakeDraft?.entries ?? []) {
+      for (const photo of entry.photos) if (photo.url.startsWith('idb:')) keep.add(photo.url.slice(4));
+    }
+  }
+  return keep;
+}
+
+/** 上傳完原圖或預覽圖後，把雲端硬碟的檔案編號記到所有用這張照片（同一個內容編號）的地方。 */
+export function withDriveFiles(
+  ws: Workspace,
+  key: string,
+  files: Pick<PhotoRecord, 'driveFileId' | 'previewFileId'>
+): Workspace {
+  const url = photoUrl(key);
+  const set = (p: PhotoRecord) => (p.url === url ? { ...p, ...files } : p);
+  return {
+    ...ws,
+    items: ws.items.map((i) => (i.photos.some((p) => p.url === url) ? { ...i, photos: i.photos.map(set) } : i)),
+    inspirations: ws.inspirations.map((i) => (i.photos.some((p) => p.url === url) ? { ...i, photos: i.photos.map(set) } : i)),
+    wearLogs: ws.wearLogs.map((l) =>
+      l.photoUrl === url
+        ? {
+            ...l,
+            ...(files.driveFileId ? { photoDriveFileId: files.driveFileId } : {}),
+            ...(files.previewFileId ? { photoPreviewFileId: files.previewFileId } : {}),
+          }
+        : l
+    ),
+  };
+}
 
 export function toRows(ws: Workspace): RowSet {
   const tables: Record<TableName, Record<string, unknown>[]> = {
@@ -103,6 +144,8 @@ export function toRows(ws: Workspace): RowSet {
         sort: i,
         original_filename: p.originalFilename,
         mime_type: p.mimeType,
+        drive_file_id: p.driveFileId,
+        preview_file_id: p.previewFileId,
       })
     );
 
@@ -179,6 +222,10 @@ export function toRows(ws: Workspace): RowSet {
         photo_key: photoKey(l.photoUrl),
         role: '實穿',
         sort: 0,
+        original_filename: l.photoOriginalFilename,
+        mime_type: l.photoMimeType,
+        drive_file_id: l.photoDriveFileId,
+        preview_file_id: l.photoPreviewFileId,
       });
     }
   }
@@ -212,6 +259,7 @@ export function fromRows(rows: RowSet, prev: Workspace): Workspace {
         originalFilename: p.original_filename,
         mimeType: p.mime_type,
         role: oneOf<PhotoRecord['role']>(p.role, ROLES, '細節'),
+        ...driveFiles(p),
       },
     ]);
   }
@@ -258,6 +306,7 @@ export function fromRows(rows: RowSet, prev: Workspace): Workspace {
     })
   );
   const kept = new Set(items.map((i) => i.itemId));
+  const wearPhotos = new Map(Object.values(rows.WearLogs).map((r) => [r.wear_id, photosOf.get(`wear/${r.wear_id}`)?.[0]]));
   return {
     ...prev,
     items,
@@ -275,22 +324,27 @@ export function fromRows(rows: RowSet, prev: Workspace): Workspace {
       feedback: parseFeedback(r.feedback_json),
     })),
     wearLogs: newest('WearLogs')
-      .map(
-        (r): WearLog => ({
+      .map((r): WearLog => {
+        const photo = wearPhotos.get(r.wear_id);
+        return {
           wearId: r.wear_id,
           outfitId: r.outfit_id || undefined,
           date: r.date,
           occasion: r.occasion,
           comfort: oneOf<WearLog['comfort']>(r.comfort, COMFORTS, '普通'),
           notes: r.notes,
-          photoUrl: photosOf.get(`wear/${r.wear_id}`)?.[0]?.url,
+          photoUrl: photo?.url,
+          ...(photo?.originalFilename ? { photoOriginalFilename: photo.originalFilename } : {}),
+          ...(photo?.mimeType ? { photoMimeType: photo.mimeType } : {}),
+          ...(photo?.driveFileId ? { photoDriveFileId: photo.driveFileId } : {}),
+          ...(photo?.previewFileId ? { photoPreviewFileId: photo.previewFileId } : {}),
           itemIds: split(r.item_ids),
           itemNames: parse<Record<string, string>>(r.item_names_json, {}),
           inspirationId: r.inspiration_id || undefined,
           outfitTitle: r.outfit_title || undefined,
           unlistedItems: parse<string[]>(r.unlisted_items_json, []).map(String).filter(Boolean),
-        })
-      )
+        };
+      })
       .sort((a, b) => b.date.localeCompare(a.date)),
     preferences: newest('Preferences').map((r) => ({
       preferenceId: r.preference_id,

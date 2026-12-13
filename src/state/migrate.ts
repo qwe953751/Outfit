@@ -151,6 +151,10 @@ function toLink(raw: Loose, legacy: boolean): CloudLink {
     sheetUrl: text(raw.sheetUrl),
     base: isObject(raw.base) ? (raw.base as unknown as CloudLink['base']) : emptyRows(),
     lastSyncAt: text(raw.lastSyncAt) || undefined,
+    // 雲端硬碟連結狀態以後端為準，這裡只是畫面用的快取；格式不對就當作不知道，等下次向後端確認。
+    ...(isObject(raw.drive) && typeof raw.drive.linked === 'boolean'
+      ? { drive: { linked: raw.drive.linked, folderUrl: text(raw.drive.folderUrl), ready: raw.drive.ready === true } }
+      : {}),
   };
 }
 

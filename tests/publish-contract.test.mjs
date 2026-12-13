@@ -33,7 +33,8 @@ test('src/ 不可寫死根路徑 /images/，須透過 assetUrl() 解析', () => 
 });
 
 test('src/ 不可出現假的雲端狀態、示範密碼或虛構欄位', () => {
-  const fake = /passwordDemo|driveFileId|trendCitation|matchScore|寫入 Sheets|Drive ID|已同步 Drive|AI 辨識完成/;
+  // driveFileId 在 2026-12-12 起是真的欄位：原圖實際上傳到使用者的 Google 雲端硬碟後才會有值。
+  const fake = /passwordDemo|trendCitation|matchScore|寫入 Sheets|Drive ID|已同步 Drive|AI 辨識完成/;
   const offenders = collectSourceFiles(path.join(root, 'src'))
     .filter((file) => fake.test(fs.readFileSync(file, 'utf8')))
     .map((file) => path.relative(root, file));

@@ -3,6 +3,7 @@ import { Download, Lock, LogOut, RotateCcw, Trash2, Upload, X } from 'lucide-rea
 import type { AppData, UserProfile, Workspace } from '../types';
 import { ACCOUNT_PATTERN, MIN_PASSWORD, type DirectoryEntry, type NewAccount } from '../cloud/client';
 import { switcherRows } from '../cloud/account';
+import { folderIdFrom } from '../cloud/drive';
 import { isGuest } from '../state/workspace';
 import { CloudPanel, type CloudPanelProps } from './CloudPanel';
 import { AdminPanel, type AdminPanelProps } from './AdminPanel';
@@ -115,7 +116,7 @@ export const AccountModal: React.FC<{
   const [directory, setDirectory] = useState<DirectoryEntry[] | null>(null);
   const [listState, setListState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [signIn, setSignIn] = useState({ account: '', password: '' });
-  const [form, setForm] = useState({ name: '', account: '', password: '', sheet: '' });
+  const [form, setForm] = useState({ name: '', account: '', password: '', folder: '' });
   const [deletePassword, setDeletePassword] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const signInForm = useSubmit();
@@ -265,8 +266,10 @@ export const AccountModal: React.FC<{
             onSubmit={(e) => {
               e.preventDefault();
               void registerForm.run(async () => {
-                await onRegister({ name: form.name.trim(), account, password: form.password, sheet: form.sheet.trim() || undefined });
-                setForm({ name: '', account: '', password: '', sheet: '' });
+                const folder = form.folder.trim();
+                if (folder && !folderIdFrom(folder)) throw new Error('請貼上 Google 雲端硬碟資料夾的網址（https://drive.google.com/drive/folders/…）');
+                await onRegister({ name: form.name.trim(), account, password: form.password, folder: folder || undefined });
+                setForm({ name: '', account: '', password: '', folder: '' });
               });
             }}
           >
@@ -304,18 +307,19 @@ export const AccountModal: React.FC<{
               />
               <input
                 type="url"
-                value={form.sheet}
-                onChange={(e) => setForm({ ...form, sheet: e.target.value })}
-                placeholder="Google 試算表網址（選填）"
-                aria-label="新使用者的 Google 試算表網址（選填）"
+                value={form.folder}
+                onChange={(e) => setForm({ ...form, folder: e.target.value })}
+                placeholder="Google 雲端硬碟資料夾網址（選填）"
+                aria-label="新使用者的 Google 雲端硬碟資料夾網址（選填）"
                 className={FIELD}
               />
             </div>
             <p className={HINT}>
-              帳號用 3～20 個英文字母或數字，建立在雲端，之後在任何裝置用帳號和密碼登入。試算表可以現在填或之後再綁定；沒綁定時衣櫃只存在登入的那台，從示範資料開始。
+              帳號用 3～20 個英文字母或數字，建立在雲端，之後在任何裝置用帳號和密碼登入。
+              資料夾填新使用者本人 Google 雲端硬碟裡、自己能編輯的資料夾（連結中不能更換，要換得先解除連結）：本人授權一次後，網站會在裡面建立試算表「Outfit 衣櫃資料」和三個原圖資料夾，資料和原圖都存在本人的雲端硬碟。可以之後再填；沒連結時衣櫃只存在登入的那台，從示範資料開始。
               {isOwner
-                ? '你是管理者：建立後不會切換，請對方用新帳號登入。'
-                : '帳號未滿 10 個時任何人都能建立，滿了只有管理者 Frank 能新增；建立後這台會切換到新帳號。'}
+                ? '你是管理者：建立後不會切換，請對方登入後按「連結 Google」授權。'
+                : '帳號未滿 10 個時任何人都能建立，滿了只有管理者 Frank 能新增；建立後這台會切換到新帳號，有填資料夾就接著到 Google 授權。'}
             </p>
             <button
               type="submit"
@@ -359,7 +363,7 @@ export const AccountModal: React.FC<{
                 }}
               >
                 <p className="text-[11px] leading-relaxed text-[var(--warn)]">
-                  刪除後這個帳號不能再登入，雲端照片和這台上的衣櫃一起刪除，無法復原；你的 Google 試算表是你自己的檔案，不會刪。請輸入密碼確認。
+                  刪除後這個帳號不能再登入，這台上的衣櫃一起刪除，無法復原；Google 試算表和雲端硬碟裡的原圖是你自己的檔案，不會刪。請輸入密碼確認。
                 </p>
                 <div className="flex gap-2">
                   <input
@@ -395,13 +399,17 @@ export const AccountModal: React.FC<{
             {synced ? (
               <>
                 <li>對話、今日條件、提案、入庫草稿和筆記只留在這台；衣櫃、靈感、搭配、實穿和偏好會同步。</li>
-                <li>雲端只存縮小後的照片，原始照片請保留在手機或相簿。</li>
+                <li>試算表和原圖都在你自己的 Google 雲端硬碟（連結時貼的資料夾）；原圖上傳前先留在拍照的裝置，清除瀏覽資料會一起刪掉。</li>
               </>
             ) : (
               <>
-                <li>手機和電腦不會自動同步；換裝置請綁定試算表，或匯出備份再匯入。</li>
+                <li>手機和電腦不會自動同步；換裝置請在下面連結 Google，或匯出備份再匯入。</li>
                 <li>清除瀏覽資料會一起刪掉。iPhone 的 Safari 若連續多天沒開這個網站，也可能自動清除，請定期匯出。</li>
-                <li>網站只留縮小後的照片，原始照片請保留在手機或相簿。</li>
+                <li>
+                  {isGuest(currentUser.profileId)
+                    ? '訪客只留縮小後的照片，原始照片請保留在手機或相簿。'
+                    : '原圖先留在這台；連結 Google 後，同步時存進你的雲端硬碟。'}
+                </li>
               </>
             )}
             <li>備份只含目前這位使用者的衣櫃和這台的筆記；匯入會取代目前這位使用者的衣櫃。</li>

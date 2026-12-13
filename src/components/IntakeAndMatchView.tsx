@@ -350,7 +350,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
     const ok = await run(
       '入庫中',
       () => onAddItems([toDraft(form, photos)], draft?.mode === 'single' ? draftId : undefined, link),
-      `「${form.name.trim()}」已入庫，照片已一併儲存。`
+      `「${form.name.trim()}」已入庫，照片已存在這台裝置。`
     );
     if (ok) {
       setPhotos([]);
@@ -415,7 +415,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
           </h1>
           <p className="mt-1 text-xs text-[var(--text-secondary)]">
             {cloudLinked
-              ? '入庫後，縮小的照片會存到私人雲端空間；原始照片請留在手機或相簿。'
+              ? '入庫後，原圖在同步時存進你連結的 Google 雲端硬碟；還沒連結雲端硬碟前，原圖先留在這台。'
               : '照片只在這台裝置處理與保存，不會上傳。'}
           </p>
         </div>

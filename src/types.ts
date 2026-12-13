@@ -30,6 +30,10 @@ export interface PhotoRecord {
   originalFilename: string;
   mimeType: string;
   role: '主圖' | '細節' | '背面' | '實穿' | '參考主圖';
+  /** 原圖在使用者 Google 雲端硬碟的檔案編號；空的表示還在拍照那台、還沒上傳。 */
+  driveFileId?: string;
+  /** 給其他裝置顯示用的預覽圖（存在雲端硬碟的 App 專屬空間）。 */
+  previewFileId?: string;
 }
 
 export type PhotoSource = Pick<PhotoRecord, 'url' | 'originalFilename' | 'mimeType'>;
@@ -180,6 +184,11 @@ export interface WearLog {
   comfort: '非常舒適' | '舒適' | '普通' | '偏累';
   notes: string;
   photoUrl?: string;
+  /** 實穿照片的原檔資訊與雲端硬碟檔案編號，和 PhotoRecord 同義。 */
+  photoOriginalFilename?: string;
+  photoMimeType?: string;
+  photoDriveFileId?: string;
+  photoPreviewFileId?: string;
   itemIds: string[];
   /** 當次單品名稱快照：之後改名、封存或刪除單品，舊紀錄仍看得懂。 */
   itemNames?: Record<string, string>;
@@ -259,6 +268,8 @@ export interface CloudLink {
   /** 上次同步完的內容，用來分辨是哪一邊改的。 */
   base: import('./cloud/rows').RowSet;
   lastSyncAt?: string;
+  /** 這個帳號有沒有連結本人的 Google 雲端硬碟（原圖存放處），以後端為準。 */
+  drive?: { linked: boolean; folderUrl: string; ready: boolean };
 }
 
 export interface AppData {
