@@ -6,6 +6,7 @@ import { switcherRows } from '../cloud/account';
 import { folderIdFrom } from '../cloud/drive';
 import { isGuest } from '../state/workspace';
 import { CloudPanel, type CloudPanelProps } from './CloudPanel';
+import { GOOGLE_WARNING, LINK_REQUIREMENT, ModeCards, type FolderMode } from './FolderChoice';
 import { AdminPanel, type AdminPanelProps } from './AdminPanel';
 
 const FIELD =
@@ -13,6 +14,7 @@ const FIELD =
 const ACTION =
   'ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium hover:border-[var(--accent)]';
 const HINT = 'text-[11px] leading-relaxed text-[var(--text-muted)]';
+const LABEL = 'mb-1 block text-[11px] font-semibold text-[var(--text-secondary)]';
 
 /** 送出表單：忙碌中鎖住按鈕，失敗時顯示後端或登入給的原因。 */
 function useSubmit() {
@@ -116,7 +118,8 @@ export const AccountModal: React.FC<{
   const [directory, setDirectory] = useState<DirectoryEntry[] | null>(null);
   const [listState, setListState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [signIn, setSignIn] = useState({ account: '', password: '' });
-  const [form, setForm] = useState({ name: '', account: '', password: '', folder: '' });
+  const [form, setForm] = useState({ account: '', password: '', folder: '' });
+  const [mode, setMode] = useState<FolderMode>('link');
   const [deletePassword, setDeletePassword] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const signInForm = useSubmit();
@@ -268,66 +271,61 @@ export const AccountModal: React.FC<{
               void registerForm.run(async () => {
                 const folder = form.folder.trim();
                 if (folder && !folderIdFrom(folder)) throw new Error('請貼上 Google 雲端硬碟資料夾的網址（https://drive.google.com/drive/folders/…）');
-                await onRegister({ name: form.name.trim(), account, password: form.password, folder: folder || undefined });
-                setForm({ name: '', account: '', password: '', folder: '' });
+                await onRegister({ account, password: form.password, ...(folder ? { folder, mode } : {}) });
+                setForm({ account: '', password: '', folder: '' });
+                setMode('link');
               });
             }}
           >
-            <div className="flex gap-2">
-              <input
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder="顯示名稱"
-                aria-label="新使用者的顯示名稱"
-                maxLength={20}
-                className={FIELD}
-              />
+            <label className="block">
+              <span className={LABEL}>帳號（也是顯示的名字）</span>
               <input
                 name="username"
                 value={form.account}
                 onChange={(e) => setForm({ ...form, account: e.target.value })}
-                placeholder="帳號（英文或數字）"
-                aria-label="新使用者的帳號"
+                placeholder="英文字母或數字"
                 autoComplete="off"
                 autoCapitalize="none"
                 aria-invalid={Boolean(form.account) && !accountOk}
                 className={FIELD}
               />
-            </div>
-            <div className="flex gap-2">
+            </label>
+            <label className="block">
+              <span className={LABEL}>密碼</span>
               <input
                 type="password"
                 name="new-password"
                 value={form.password}
                 onChange={(e) => setForm({ ...form, password: e.target.value })}
-                placeholder={`密碼（至少 ${MIN_PASSWORD} 個字）`}
-                aria-label="新使用者的密碼"
+                placeholder={`至少 ${MIN_PASSWORD} 個字`}
                 autoComplete="new-password"
                 className={FIELD}
               />
+            </label>
+            <label className="block">
+              <span className={LABEL}>Google 雲端硬碟資料夾網址</span>
               <input
                 type="url"
                 value={form.folder}
                 onChange={(e) => setForm({ ...form, folder: e.target.value })}
-                placeholder="Google 雲端硬碟資料夾網址（選填）"
-                aria-label="新使用者的 Google 雲端硬碟資料夾網址（選填）"
+                placeholder="https://drive.google.com/drive/folders/…"
                 className={FIELD}
               />
-            </div>
+            </label>
             <p className={HINT}>
-              帳號用 3～20 個英文字母或數字，建立在雲端，之後在任何裝置用帳號和密碼登入。
-              資料夾填新使用者本人 Google 雲端硬碟裡、自己能編輯的資料夾（連結中不能更換，要換得先解除連結）：本人授權一次後，網站會在裡面建立試算表「Outfit 衣櫃資料」和三個原圖資料夾，資料和原圖都存在本人的雲端硬碟。可以之後再填；沒連結時衣櫃只存在登入的那台，從示範資料開始。
-              {isOwner
-                ? '你是管理者：建立後不會切換，請對方登入後按「連結 Google」授權。'
-                : '帳號未滿 10 個時任何人都能建立，滿了只有管理者 Frank 能新增；建立後這台會切換到新帳號，有填資料夾就接著到 Google 授權。'}
+              帳號用 3～20 個英文字母或數字，切換使用者時就顯示這個名字；密碼至少 {MIN_PASSWORD} 個字。資料夾可以之後再填，沒填時衣櫃只存在登入的那台。
             </p>
+            <p className={`${HINT} border-l-2 border-[var(--border-strong)] pl-2`}>{LINK_REQUIREMENT}</p>
+            <ModeCards value={mode} onChange={setMode} label="資料夾的連結方式" />
             <button
               type="submit"
               disabled={registerForm.busy || !accountOk || form.password.length < MIN_PASSWORD}
               className="ui-accent-btn px-3.5 py-2 font-semibold disabled:opacity-50"
             >
-              {registerForm.busy ? '建立中…' : '建立帳號'}
+              {registerForm.busy ? '建立中…' : mode === 'oauth' && form.folder.trim() && !isOwner ? '建立並前往 Google 授權' : '建立帳號'}
             </button>
+            {mode === 'oauth' && <p className={HINT}>{isOwner ? '你是管理者：建立後不會切換，請對方用自己的帳號登入後，在「Google 雲端」按「授權 Google」。' : GOOGLE_WARNING}</p>}
+            {!isOwner && <p className={HINT}>帳號未滿 10 個時任何人都能建立，滿了只有管理者 Frank 能新增；建立後這台會切換到新帳號。</p>}
             <ErrorLine text={registerForm.error} />
           </form>
         </details>

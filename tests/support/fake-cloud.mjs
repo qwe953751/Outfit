@@ -4,7 +4,9 @@
  * （帳號 frank 是最高權限、amy 是一般使用者，密碼都是 outfit-local-test；分享給後端的試算表有 BOOK 和 AMYBOOK，其他編號都打不開；
  * Google 授權畫面一律當作 Google 帳號 frank-google 按了同意，它的雲端硬碟有空資料夾 folder-frank-closet，
  * 給新使用者用的空資料夾 folder-newuser-closet，另有一個別人分享給它、只能檢視的 folder-readonly-closet；
- * /quota?account=frank-google&bytes=1 讓它的雲端硬碟變成滿的），
+ * /quota?account=frank-google&bytes=1 讓它的雲端硬碟變成滿的；
+ * 只用連結：Google 帳號 amy-google 的 folder-link-closet 開了「知道連結的任何人＝編輯者」，folder-link-viewonly 只開「檢視者」，
+ * /anyone?file=folder-link-viewonly&role=writer 改連結權限，/sa-create?on=1 讓 service account 能自己建檔（預設不能，同正式 Google）），
  * 網站用下面的指令連它（Google 授權畫面會直接同意並導回網站）：
  *   VITE_SUPABASE_URL=http://localhost:5199 VITE_GOOGLE_API_URL=http://localhost:5199/google \
  *   VITE_GOOGLE_AUTH_URL=http://localhost:5199/google-auth npm run dev
@@ -48,6 +50,10 @@ export function createBackend({ password = 'correct-horse' } = {}) {
      * 權限沿著上層資料夾繼承；appDataFolder 只有擁有者看得到）、每個帳號的容量上限（bytes，沒設就是不限）。
      */
     google: { codes: new Map(), refresh: new Map(), access: new Map(), files: new Map(), uploads: new Map(), quota: new Map() },
+    /** service account 能不能自己建檔：正式 Google 不能（它沒有雲端硬碟空間）。 */
+    serviceAccountCanCreate: false,
+    /** 測試用：Google Cloud 專案還沒啟用 Drive API。 */
+    driveApiOff: false,
     /** 前端看到的 Google API 網址（本機伺服器模式會改成 http://localhost:5199/google）。 */
     googleBase: 'https://www.googleapis.com',
     sessions: [],
@@ -97,6 +103,9 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       const i = draft.named.findIndex((n) => n.namedRangeId === r.namedRangeId);
       if (i < 0) bad('no range');
       draft.named.splice(i, 1);
+    } else if (type === 'updateSpreadsheetProperties') {
+      if (r.fields !== 'title') bad('only title');
+      draft.title = r.properties.title;
     } else if (type !== 'setDataValidation') bad(`unknown ${type}`);
   };
 
@@ -158,19 +167,27 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       if (state.sheetsDown) return json({}, 503);
       if (bearer !== 'google-token') return json({}, 401);
       const id = /^\/v4\/spreadsheets\/([^/:?]+)/.exec(url.pathname)?.[1];
+      // 沒有直接分享給 service account、但它靠連結（或資料夾繼承）能編輯的試算表也打得開。
+      const file = state.google.files.get(id);
+      if (!state.books[id] && file?.mimeType === SPREADSHEET) {
+        const r = roleOf(file, SERVICE_ACCOUNT);
+        if (r === 'reader') return json({ error: { code: 403, message: 'The caller does not have permission' } }, 403);
+        if (r) state.books[id] = newBook(file.name);
+      }
       const book = state.books[id];
       if (!book) return json({}, 404);
       if (url.pathname.endsWith(':batchUpdate')) {
         const hook = state.beforeWrite;
         state.beforeWrite = null;
         await hook?.();
-        const draft = structuredClone({ sheets: book.sheets, named: book.named });
+        const draft = structuredClone({ sheets: book.sheets, named: book.named, title: book.title });
         try {
           body.requests.forEach((r) => apply(draft, r));
         } catch (e) {
           return json({ error: { message: e.message } }, 400);
         }
         Object.assign(book, draft);
+        if (file) file.name = book.title;
         state.sheetWrites++;
         return json({});
       }
@@ -256,8 +273,10 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     if (f.parents?.includes('appDataFolder')) return f.account === account ? 'owner' : '';
     if (f.account === account) return 'owner';
     if (f.editors?.includes(account)) return 'writer';
+    // 「知道連結的任何人」：任何登入的 Google 身分（含 service account）拿檔案編號就能用。
+    if (f.anyone === 'writer') return 'writer';
     const inherited = (f.parents ?? []).map((p) => roleOf(state.google.files.get(p), account, depth + 1)).find(Boolean);
-    return inherited || (f.viewers?.includes(account) ? 'reader' : '');
+    return inherited || (f.viewers?.includes(account) || f.anyone === 'reader' ? 'reader' : '');
   }
   const used = (account) => [...state.google.files.values()].filter((f) => f.account === account).reduce((n, f) => n + (f.data?.length ?? 0), 0);
 
@@ -282,8 +301,15 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       return json({ id });
     }
     const refresh = g.access.get(bearer);
-    const account = refresh && !g.refresh.get(refresh)?.revoked ? g.refresh.get(refresh).account : null;
+    const robot = bearer === 'google-token';
+    if (robot && state.driveApiOff) return error(403, 'Google Drive API has not been used in project 1 before or it is disabled.', 'accessNotConfigured');
+    const account = robot ? SERVICE_ACCOUNT : refresh && !g.refresh.get(refresh)?.revoked ? g.refresh.get(refresh).account : null;
     if (!account) return error(401, 'Invalid Credentials');
+    // 正式 Google：service account 沒有雲端硬碟空間，建立的檔案會算它的，所以建不了。
+    const noSpace = () =>
+      robot && !state.serviceAccountCanCreate
+        ? error(403, 'Service Accounts do not have storage quota. Leverage shared drives, or use OAuth delegation instead.', 'storageQuotaExceeded')
+        : null;
     const role = (f) => roleOf(f, account);
     const canEdit = (f) => ['owner', 'writer'].includes(role(f));
     const parentsOk = (parents = []) => {
@@ -298,14 +324,14 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     if (path === '/upload/drive/v3/files' && method === 'POST') {
       if (url.searchParams.get('uploadType') !== 'resumable') return error(400, 'only resumable');
       const meta = typeof body === 'object' ? body : JSON.parse(body);
-      const bad = parentsOk(meta.parents);
+      const bad = parentsOk(meta.parents) ?? noSpace();
       if (bad) return bad;
       const id = crypto.randomUUID();
       g.uploads.set(id, { ...meta, account, parents: meta.parents ?? ['root'] });
       return new Response(null, { status: 200, headers: { Location: `${state.googleBase}/upload/drive/v3/files?uploadType=resumable&upload_id=${id}` } });
     }
     if (path === '/drive/v3/files' && method === 'POST') {
-      const bad = parentsOk(body.parents);
+      const bad = parentsOk(body.parents) ?? noSpace();
       if (bad) return bad;
       const id = `${body.mimeType === FOLDER ? 'folder' : body.mimeType === SPREADSHEET ? 'sheet' : 'file'}-${crypto.randomUUID()}`;
       g.files.set(id, { ...body, id, account, parents: body.parents ?? ['root'], trashed: false });
@@ -413,10 +439,16 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     /** 某個 Google 帳號在雲端硬碟裡擁有的檔案（含資料夾）。 */
     driveFiles: (account = 'frank-google') => [...state.google.files.values()].filter((f) => f.account === account),
     /** 使用者自己在雲端硬碟建的資料夾（不是網站建的），回傳編號；editors／viewers 是分享對象。 */
-    userFolder: (account = 'frank-google', { name = '我的衣櫃', parent = 'root', editors = [], viewers = [], id } = {}) => {
+    userFolder: (account = 'frank-google', { name = '我的衣櫃', parent = 'root', editors = [], viewers = [], id, anyone } = {}) => {
       const folderId = id ?? `folder-${crypto.randomUUID()}`;
-      state.google.files.set(folderId, { id: folderId, name, mimeType: FOLDER, account, parents: [parent], editors, viewers, trashed: false });
+      state.google.files.set(folderId, { id: folderId, name, mimeType: FOLDER, account, parents: [parent], editors, viewers, anyone, trashed: false });
       return folderId;
+    },
+    /** 使用者自己在資料夾裡新增的試算表（不是網站建的），回傳編號。 */
+    userSheet: (account, parent, name = '未命名的試算表') => {
+      const id = `sheet-${crypto.randomUUID()}`;
+      state.google.files.set(id, { id, name, mimeType: SPREADSHEET, account, parents: [parent], trashed: false });
+      return id;
     },
     /** 這個 Google 帳號的雲端硬碟容量上限（bytes）。 */
     setQuota: (account, bytes) => state.google.quota.set(account, bytes),
@@ -436,6 +468,11 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()
   backend.userFolder('frank-google', { name: '只能檢視的資料夾', id: 'folder-readonly-closet' });
   backend.state.google.files.get('folder-readonly-closet').account = 'someone-else';
   backend.state.google.files.get('folder-readonly-closet').viewers = ['frank-google'];
+  // 只用連結：別的 Google 帳號的資料夾，開了「知道連結的任何人」。
+  backend.userFolder('amy-google', { name: 'Amy 的衣櫃', id: 'folder-link-closet' });
+  backend.state.google.files.get('folder-link-closet').anyone = 'writer';
+  backend.userFolder('amy-google', { name: '只開檢視的連結', id: 'folder-link-viewonly' });
+  backend.state.google.files.get('folder-link-viewonly').anyone = 'reader';
   backend.state.users['amy@outfit.local'] = newUser('outfit-local-test', { outfit_access: 'member', outfit_sheet: 'AMYBOOK' }, { outfit_name: 'Amy' });
   http
     .createServer(async (req, res) => {
@@ -474,6 +511,16 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()
         const file = backend.state.google.files.get(q.get('file'));
         if (file) (file.editors ??= []).push(q.get('editor'));
         return res.end(String(Boolean(file)));
+      }
+      // 改資料夾的「知道連結的任何人」權限：/anyone?file=folder-link-viewonly&role=writer（role 空白＝關掉）
+      if (req.url.startsWith('/anyone?')) {
+        const q = new URL(req.url, 'http://localhost').searchParams;
+        const file = backend.state.google.files.get(q.get('file'));
+        if (file) file.anyone = q.get('role') || undefined;
+        return res.end(String(Boolean(file)));
+      }
+      if (req.url.startsWith('/sa-create?')) {
+        return res.end(String((backend.state.serviceAccountCanCreate = new URL(req.url, 'http://localhost').searchParams.get('on') === '1')));
       }
       // 讓某個 Google 帳號的雲端硬碟只剩這麼多空間，測「空間不足」：/quota?account=frank-google&bytes=1
       if (req.url.startsWith('/quota?')) {

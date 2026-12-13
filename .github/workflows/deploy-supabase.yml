@@ -50,9 +50,19 @@ jobs:
         run: |
           names=$(curl -sSf -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
             "https://api.supabase.com/v1/projects/$PROJECT_REF/secrets" | jq -r '.[].name')
-          for n in GOOGLE_SHEETS_CLIENT_EMAIL GOOGLE_SHEETS_PRIVATE_KEY OUTFIT_SPREADSHEET_ID GOOGLE_OAUTH_CLIENT_ID GOOGLE_OAUTH_CLIENT_SECRET OUTFIT_TOKEN_KEY; do
+          for n in GOOGLE_SHEETS_CLIENT_EMAIL GOOGLE_SHEETS_PRIVATE_KEY OUTFIT_SPREADSHEET_ID; do
             grep -qx "$n" <<<"$names" || { echo "::error::PersionProjects 缺少 secret $n"; exit 1; }
           done
+          # 授權 Google 用的三個要一起設；都沒設時只能用「只用連結」（網站的授權選項會停用）。
+          oauth=0
+          for n in GOOGLE_OAUTH_CLIENT_ID GOOGLE_OAUTH_CLIENT_SECRET OUTFIT_TOKEN_KEY; do
+            grep -qx "$n" <<<"$names" && oauth=$((oauth + 1))
+          done
+          if [ "$oauth" = 0 ]; then
+            echo "::warning::還沒設定授權 Google 的 secret，網站只能用「只用連結」"
+          elif [ "$oauth" != 3 ]; then
+            echo "::error::GOOGLE_OAUTH_CLIENT_ID、GOOGLE_OAUTH_CLIENT_SECRET、OUTFIT_TOKEN_KEY 要三個一起設定"; exit 1
+          fi
 
       - uses: supabase/setup-cli@v1
         with:

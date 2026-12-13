@@ -813,25 +813,35 @@ export function App() {
     setAccountOpen(false);
     showToast('已切換到訪客模式');
   };
-  /** 新增使用者＝在雲端建立帳號。管理者建立後不切換；其他人建立後這台切換到新帳號。 */
+  /**
+   * 新增使用者＝在雲端建立帳號。管理者建立後不切換；其他人建立後這台切換到新帳號。
+   * 只用連結：後端建立時就接好資料夾裡的試算表（資料夾不能編輯時帳號照樣建立，跳出原因）；
+   * 授權 Google：自己建立的人接著到 Google 授權，回到網站再建檔。
+   */
   const registerAccount = async (form: NewAccount) => {
-    if (loggedIn && account?.role === 'owner') {
-      await cloud.api().register(form);
+    const owner = loggedIn && account?.role === 'owner';
+    const created = owner ? await cloud.api().register(form) : await register(form);
+    const linkNote = created.link
+      ? 'error' in created.link
+        ? `資料夾還沒接好：${created.link.error}`
+        : '資料用連結同步到資料夾裡的試算表，原圖留在拍照的裝置'
+      : '';
+    if (owner) {
       showToast(
-        form.folder
-          ? `已建立帳號 ${form.account}；對方登入後按「連結 Google」授權一次，就會在資料夾裡建好試算表和原圖資料夾`
-          : `已建立帳號 ${form.account}，請對方用這個帳號登入`
+        created.mode === 'oauth'
+          ? `已建立帳號 ${created.account}；請對方登入後在「Google 雲端」按「授權 Google」`
+          : `已建立帳號 ${created.account}${linkNote ? `；${linkNote}` : '，請對方用這個帳號登入'}`
       );
       return;
     }
-    const created = await register(form);
     await signInAccount(form.account, form.password);
-    // 有填資料夾：馬上到 Google 授權一次，回到網站就在資料夾裡建好試算表與原圖資料夾。
     const now = getData();
     const loginId = now.cloud?.[now.currentUserId]?.loginId;
-    if (form.folder && created.googleClientId && loginId) {
+    if (created.mode === 'oauth' && form.folder && created.googleClientId && loginId) {
       window.location.assign(await startDriveLink(created.googleClientId, { profileId: now.currentUserId, loginId, folder: form.folder }));
+      return;
     }
+    if (linkNote) showToast(`已建立並登入 ${created.account}；${linkNote}`);
   };
   const deleteOwnAccount = async (password: string) => {
     await cloud.api().deleteAccount(password);
@@ -1137,9 +1147,18 @@ export function App() {
             // 還沒授權時已經整頁導到 Google，不會走到這裡。
             if (before?.drive?.linked) showToast('資料夾檢查通過，試算表和原圖資料夾都建好了，開始同步');
           },
+          onLinkFolder: async (folder) => {
+            try {
+              await cloud.linkFolder(folder);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : '連結資料夾失敗');
+              throw err;
+            }
+            showToast('資料夾已接好，資料開始同步到裡面的試算表；原圖留在拍照的裝置');
+          },
           onUnlinkDrive: async () => {
             await cloud.unlinkDrive();
-            showToast('已解除 Google 連結，衣櫃只存在這台');
+            showToast('已解除連結，衣櫃只存在這台');
           },
         } : undefined}
         admin={account && loggedIn && account.role === 'owner' ? {

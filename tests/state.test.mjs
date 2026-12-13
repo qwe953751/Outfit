@@ -207,6 +207,12 @@ test('雲端硬碟連結狀態每次讀資料都保留；格式不對就丟掉�
   // 舊格式沒有 ready：當成還沒設定好，開站問過後端再更新。
   const older = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: { linked: true, folderUrl: '' } } } };
   assert.deepEqual(normalizeSnapshot(json(older)).cloud['USR-FRANK'].drive, { linked: true, folderUrl: '', ready: false });
+  // 只用連結的帳號：連結方式要留著，重新整理後面板才知道是哪一種。
+  const linkOnly = { linked: false, mode: 'link', folderUrl: 'https://drive.google.com/drive/folders/F2', ready: true };
+  const withMode = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: linkOnly } } };
+  assert.deepEqual(normalizeSnapshot(json(withMode)).cloud['USR-FRANK'].drive, linkOnly);
+  const odd = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: { ...linkOnly, mode: 'weird' } } } };
+  assert.equal('mode' in normalizeSnapshot(json(odd)).cloud['USR-FRANK'].drive, false);
   const broken = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: 'yes' } } };
   assert.equal('drive' in normalizeSnapshot(json(broken)).cloud['USR-FRANK'], false);
 });

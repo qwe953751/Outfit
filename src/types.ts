@@ -269,7 +269,7 @@ export interface CloudLink {
   base: import('./cloud/rows').RowSet;
   lastSyncAt?: string;
   /** 這個帳號有沒有連結本人的 Google 雲端硬碟（原圖存放處），以後端為準。 */
-  drive?: { linked: boolean; folderUrl: string; ready: boolean };
+  drive?: import('./cloud/client').DriveStatus;
 }
 
 export interface AppData {

@@ -12,8 +12,11 @@ import { fromRows, indexRows, isStoredPhoto, pendingOriginals, sameRows, toRows,
 export type CloudState =
   /** guest＝訪客；local＝已登入但沒綁定試算表，只存在這台。 */
   | { kind: 'guest' | 'local' | 'pending' }
-  /** 已同步。note：照片有要使用者知道的事（原圖還沒上傳、缺原圖、雲端硬碟授權失效）。 */
-  | { kind: 'idle'; note?: string }
+  /**
+   * 已同步。note：照片有要使用者知道的事（原圖還沒上傳、缺原圖、雲端硬碟授權失效）。
+   * held：只用連結時留在這台的原圖張數（使用者選的，不算待處理）。
+   */
+  | { kind: 'idle'; note?: string; held?: number }
   /** 自動登入已失效，要重新輸入密碼；reason 是這次開站才知道的原因。 */
   | { kind: 'login'; reason?: string }
   | { kind: 'syncing'; text: string }
@@ -93,6 +96,8 @@ export function useCloudSync(
 
       /* 使用者本人的 Google 雲端硬碟：這次同步要用到才向後端拿憑證；沒連結是 null。 */
       let access: DriveAccess | null | undefined;
+      /** 只用連結（使用者 2026-12-13 指定）：試算表照常同步，原圖留在拍照的裝置，不算待處理。 */
+      let linkOnly = false;
       let driveNote = '';
       let folderProblem = '';
       const drive = async (fresh = false): Promise<DriveAccess | null> => {
@@ -103,6 +108,7 @@ export function useCloudSync(
           const grant = await api.driveAccess();
           access = grant.linked ? { ...grant, expiresAt: Date.now() + grant.expiresIn * 1000 } : null;
           authorized = grant.linked;
+          linkOnly = !grant.linked && grant.mode === 'link';
         } catch (e) {
           // 授權失效或資料夾打不開：照片先等，試算表照常同步。
           if (!(e instanceof CloudError && (e.code === 'drive_auth' || e.code === 'drive_folder'))) throw e;
@@ -113,9 +119,9 @@ export function useCloudSync(
         }
         still();
         const known = getData().cloud?.[profileId]?.drive;
-        if (authorized !== Boolean(known?.linked) || Boolean(access) !== Boolean(known?.ready)) {
+        if (!linkOnly && (authorized !== Boolean(known?.linked) || Boolean(access) !== Boolean(known?.ready))) {
           const folderUrl = access?.folderUrl ?? known?.folderUrl ?? '';
-          await commit((prev) => setDrive(prev, profileId, { linked: authorized, folderUrl, ready: Boolean(access) }));
+          await commit((prev) => setDrive(prev, profileId, { linked: authorized, mode: authorized ? 'oauth' : '', folderUrl, ready: Boolean(access) }));
         }
         return access;
       };
@@ -163,7 +169,15 @@ export function useCloudSync(
       let waiting = 0;
       let uploadError = '';
       let full = false;
-      for (const [n, { key, row, original, preview }] of todo.entries()) {
+      // 只用連結：沒有地方放原圖，留在這台，不顯示「上傳原圖」。
+      if (todo.length) {
+        // 這裡只是先問是哪一種；暫時的錯誤留給下面上傳時再試、記成「原圖上傳失敗」。
+        await drive().catch((e) => {
+          if (isStop(e)) throw e;
+        });
+      }
+      if (linkOnly) waiting = todo.filter((t) => t.original).length;
+      for (const [n, { key, row, original, preview }] of linkOnly ? [] : todo.entries()) {
         setState({ kind: 'syncing', text: `上傳原圖 ${n + 1}／${todo.length}` });
         try {
           const files = await onDrive(async (a) => {
@@ -281,7 +295,7 @@ export function useCloudSync(
       const keys = new Map(Object.values(toRows(snapshot()).Photos).filter((p) => isStoredPhoto(p.photo_key)).map((p) => [p.photo_key, p]));
       let absent = 0;
       for (const [key, p] of keys) if (!p.drive_file_id && !(await readOriginal(key))) absent++;
-      const unlinked = access === null && (waiting > 0 || missing.length > 0);
+      const unlinked = access === null && !linkOnly && (waiting > 0 || missing.length > 0);
       // 雲端硬碟滿了要主動跳提醒（使用者 2026-12-12 指定），同一件事不重複跳。
       // 綁定的資料夾打不開也要跳出原因，讓使用者自己排查（使用者 2026-12-13 指定）。
       const alert = full ? uploadError : folderProblem;
@@ -293,10 +307,10 @@ export function useCloudSync(
         failed ? `${failed} 張照片下載失敗` : '',
         driveNote,
         unlinked && !driveNote ? '照片要連結 Google 才會上傳與下載' : '',
-        waiting ? `${waiting} 張原圖還在這台，等待上傳` : '',
-        absent ? `${absent} 張照片的原圖不在雲端硬碟（拍照的裝置連上後會上傳；找不到原圖請重新上傳）` : '',
+        waiting && !linkOnly ? `${waiting} 張原圖還在這台，等待上傳` : '',
+        absent && !linkOnly ? `${absent} 張照片的原圖不在雲端硬碟（拍照的裝置連上後會上傳；找不到原圖請重新上傳）` : '',
       ].filter(Boolean).join('；');
-      setState(note ? { kind: 'idle', note } : { kind: 'idle' });
+      setState({ kind: 'idle', ...(note ? { note } : {}), ...(linkOnly ? { held: waiting } : {}) });
     },
     [getData, patch, profileId, connection, commit, notify]
   );
@@ -431,7 +445,7 @@ export function useCloudSync(
       if (link.drive?.linked) {
         const done = await connection().api.linkDrive({});
         await commit((prev) =>
-          setDrive(setSheet(prev, profileId, { name: done.name, sheetUrl: done.sheetUrl }), profileId, { linked: true, folderUrl: done.folderUrl, ready: true })
+          setDrive(setSheet(prev, profileId, { name: done.name, sheetUrl: done.sheetUrl }), profileId, { linked: true, mode: 'oauth', folderUrl: done.folderUrl, ready: true })
         );
         void sync();
         return;
@@ -443,12 +457,34 @@ export function useCloudSync(
     [getData, profileId, googleClientId, connection, commit, sync]
   );
 
+  /**
+   * 只用連結（使用者 2026-12-13 指定）：資料夾開「知道連結的任何人＝編輯者」，不授權 Google。
+   * 帶網址＝綁定（解除連結後可以改貼別的）；不帶＝「重新檢查」同一個資料夾。出問題時丟出原因讓使用者排查。
+   */
+  const linkFolder = useCallback(
+    async (folder?: string) => {
+      if (folder && !folderIdFrom(folder)) throw new Error('請貼上 Google 雲端硬碟資料夾的網址（https://drive.google.com/drive/folders/…）');
+      const done = await connection().api.linkFolder(folder);
+      await commit((prev) =>
+        setDrive(setSheet(prev, profileId, { name: done.name, sheetUrl: done.sheetUrl }), profileId, {
+          linked: false,
+          mode: 'link',
+          folderUrl: done.folderUrl,
+          ready: true,
+        })
+      );
+      void sync();
+    },
+    [connection, commit, profileId, sync]
+  );
+
   /** 解除連結：撤銷 Google 授權、停止同步試算表，之後衣櫃只存在這台；雲端硬碟裡的檔案不動。 */
   const unlinkDrive = useCallback(async () => {
     await connection().api.unlinkDrive();
     await commit((prev) =>
       setDrive(setSheet(prev, profileId, { name: '', sheetUrl: '' }), profileId, {
         linked: false,
+        mode: '',
         folderUrl: prev.cloud?.[profileId]?.drive?.folderUrl ?? '',
         ready: false,
       })
@@ -478,6 +514,7 @@ export function useCloudSync(
     bindSheet,
     unbindSheet,
     linkDrive,
+    linkFolder,
     unlinkDrive,
     signOutAll,
     /** 目前登入中帳號的後端呼叫（刪帳號、管理帳號）。 */

@@ -153,7 +153,15 @@ function toLink(raw: Loose, legacy: boolean): CloudLink {
     lastSyncAt: text(raw.lastSyncAt) || undefined,
     // 雲端硬碟連結狀態以後端為準，這裡只是畫面用的快取；格式不對就當作不知道，等下次向後端確認。
     ...(isObject(raw.drive) && typeof raw.drive.linked === 'boolean'
-      ? { drive: { linked: raw.drive.linked, folderUrl: text(raw.drive.folderUrl), ready: raw.drive.ready === true } }
+      ? {
+          drive: {
+            linked: raw.drive.linked,
+            // 只用連結（2026-12-13 起）；舊資料沒有這欄，下次問後端時補上。
+            ...(raw.drive.mode === 'link' || raw.drive.mode === 'oauth' ? { mode: raw.drive.mode } : {}),
+            folderUrl: text(raw.drive.folderUrl),
+            ready: raw.drive.ready === true,
+          },
+        }
       : {}),
   };
 }

@@ -11,6 +11,10 @@
  * service account 不能擁有個人雲端硬碟的檔案（沒有儲存空間），所以檔案一律用使用者本人的授權建立；
  * 試算表建好後分享給 service account，之後照舊由它讀寫。
  * 這裡只換授權碼、建檔、發短效的存取憑證給已登入的瀏覽器；原圖由瀏覽器直接上傳到 Google，不經過 Supabase。
+ *
+ * 另一種「只用連結」（使用者 2026-12-13 指定）：不授權 Google，使用者把資料夾的一般存取權設成
+ * 「知道連結的任何人＋編輯者」再貼連結，service account 就靠這個連結讀寫資料夾裡的試算表。
+ * service account 沒有雲端硬碟空間，放不了原圖，原圖留在拍照的裝置；之後隨時可以再授權 Google。
  */
 export const TABLES = {
   Items: ['item_id', 'name', 'category', 'color', 'color_hex', 'fit', 'brand', 'size', 'material', 'location', 'ownership_status', 'wear_status', 'main_photo_id', 'tags', 'wear_count', 'last_worn', 'feedback_json'],
@@ -37,8 +41,14 @@ const SHEET_TYPE = 'application/vnd.google-apps.spreadsheet';
 export const DRIVE_FOLDERS = { item: '單品原圖', inspiration: '靈感原圖', wear: '實穿原圖' };
 /** v1.8 04C：和三個原圖資料夾放在使用者資料夾的同一層。 */
 export const SHEET_NAME = 'Outfit 衣櫃資料';
-/** 存在帳號設定 outfit_drive 裡的編號（另有加密的 token）。root 是使用者貼上的資料夾。 */
+/**
+ * 存在帳號設定 outfit_drive 裡的編號。root 是使用者貼上的資料夾；
+ * 另有加密的 token（授權 Google）或 mode: 'link'（只用連結），兩者在解除連結時都拿掉。
+ */
 const SAVED_KEYS = ['root', ...Object.keys(DRIVE_FOLDERS), 'sheet'];
+/** 只用連結時，使用者自己在資料夾裡新增、還沒改名的空白試算表也接受（改名成 SHEET_NAME）。 */
+const BLANK_SHEETS = ['未命名的試算表', 'Untitled spreadsheet'];
+const LINK_HELP = '請在雲端硬碟對這個資料夾按「共用」，把「一般存取權」改成「知道連結的任何人」、角色選「編輯者」，再按「重新檢查」';
 
 /** 使用者貼上的雲端硬碟資料夾網址（或編號）→ 資料夾編號。 */
 export function folderIdFrom(text) {
@@ -189,7 +199,8 @@ export function createHandler(env, request = fetch) {
     const now = Math.floor(Date.now() / 1000);
     const claim = {
       iss: need('GOOGLE_SHEETS_CLIENT_EMAIL'),
-      scope: 'https://www.googleapis.com/auth/spreadsheets',
+      // drive：只用連結時要在使用者的資料夾裡找試算表（要在 Google Cloud 專案啟用 Drive API）。
+      scope: 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive',
       aud: 'https://oauth2.googleapis.com/token',
       iat: now,
       exp: now + 3600,
@@ -356,10 +367,16 @@ export function createHandler(env, request = fetch) {
    */
   const driveStatus = (user, sheet) => {
     const d = driveOf(user);
+    // mode：oauth＝授權了 Google；link＝只用連結（試算表靠連結同步，原圖留在拍照的裝置）；''＝都沒有。
+    const mode = d.token ? 'oauth' : d.mode === 'link' ? 'link' : '';
     return {
       linked: Boolean(d.token),
+      mode,
       folderUrl: folderLink(d.root),
-      ready: Boolean(d.token && d.root && d.item && d.inspiration && d.wear && sheet),
+      ready:
+        mode === 'oauth'
+          ? Boolean(d.root && d.item && d.inspiration && d.wear && sheet)
+          : mode === 'link' && Boolean(d.root && d.sheet && d.sheet === sheet),
     };
   };
   const folderLink = (id) => (id ? `https://drive.google.com/drive/folders/${id}` : '');
@@ -398,7 +415,11 @@ export function createHandler(env, request = fetch) {
     if (res.status === 404) return null;
     if (res.status === 401) throw new Fail('drive_auth', 'Google 雲端硬碟授權已失效，請重新連結');
     if (res.status === 429 || res.status >= 500) throw new Fail('busy', 'Google 雲端硬碟忙碌中，稍後會再試');
-    const reason = (await res.json().catch(() => ({})))?.error?.errors?.[0]?.reason;
+    const detail = await res.json().catch(() => ({}));
+    const reason = detail?.error?.errors?.[0]?.reason;
+    if (/accessNotConfigured|SERVICE_DISABLED/.test(JSON.stringify(detail))) {
+      throw new Fail('not_ready', '後端的 Google Cloud 專案還沒啟用 Google Drive API，請管理者依「Google雲端設定」啟用');
+    }
     if (reason === 'storageQuotaExceeded') throw new Fail('drive_full', '你的 Google 雲端硬碟空間不足，請清出空間後再試');
     throw new Fail('drive', `Google 雲端硬碟錯誤（HTTP ${res.status}）`);
   }
@@ -476,6 +497,80 @@ export function createHandler(env, request = fetch) {
     }
   }
 
+  /* ---------- 只用連結：service account 靠「知道連結的任何人＝編輯者」讀寫 ---------- */
+
+  /**
+   * 資料夾裡的試算表：已綁定或記得的（candidates）還打得開就沿用；否則用「Outfit 衣櫃資料」，
+   * 或使用者自己新增、還沒改名的空白試算表（改名後使用）。都沒有才試著自己建；
+   * service account 沒有雲端硬碟空間，多半建不了，就請使用者在資料夾裡新增一份空白試算表。
+   */
+  async function linkSheet(root, candidates) {
+    const token = await accessToken();
+    const meta = await drive(token, `/files/${encodeURIComponent(root)}?fields=id,mimeType,trashed,capabilities(canAddChildren)&supportsAllDrives=true`);
+    if (!meta || meta.trashed) throw new Fail('drive_folder', `網站打不開這個資料夾（可能沒開連結共用，或資料夾在垃圾桶）。${LINK_HELP}`);
+    if (meta.mimeType !== FOLDER_TYPE) throw new Fail('drive_folder', '綁定的網址不是雲端硬碟的資料夾（可能是檔案）。請按「解除連結」，再貼資料夾的網址（https://drive.google.com/drive/folders/…）');
+    if (meta.capabilities?.canAddChildren === false) throw new Fail('drive_folder', `這個資料夾的連結只能檢視，網站沒辦法寫入。${LINK_HELP}`);
+    for (const id of new Set(candidates.filter(Boolean))) {
+      try {
+        return { id, book: await openBook(id) };
+      } catch (e) {
+        if (e.status !== 403 && e.status !== 404) throw e;
+      }
+    }
+    let id = await childOf(token, root, SHEET_NAME, SHEET_TYPE);
+    let blank = false;
+    for (const name of BLANK_SHEETS) {
+      if (id) break;
+      id = await childOf(token, root, name, SHEET_TYPE);
+      blank = Boolean(id);
+    }
+    if (!id) {
+      id = await createIn(token, root, SHEET_NAME, SHEET_TYPE).catch((e) => {
+        if (e.code === 'busy' || e.code === 'not_ready') throw e;
+        return '';
+      });
+    }
+    if (!id) {
+      throw new Fail('drive_sheet', '網站沒辦法自己在這個資料夾裡建立試算表。請打開資料夾，按「新增」→「Google 試算表」建一份空白的（不用改名），再按「重新檢查」');
+    }
+    let book;
+    try {
+      book = await openBook(id);
+    } catch (e) {
+      if (e.status === 403 || e.status === 404) throw new Fail('drive_folder', `網站不能編輯資料夾裡的試算表。${LINK_HELP}`);
+      throw e;
+    }
+    if (blank) {
+      // 改名失敗不影響使用，只是名字沒換。
+      await batch(id, [{ updateSpreadsheetProperties: { properties: { title: SHEET_NAME }, fields: 'title' } }]).then(
+        () => (book.title = SHEET_NAME),
+        () => undefined
+      );
+    }
+    return { id, book };
+  }
+
+  /**
+   * 只用連結：記下資料夾（之後出問題按「重新檢查」就好），找好試算表後綁定。
+   * 和授權 Google 一樣，連結中不能換資料夾；解除連結後可以改綁任意資料夾。已授權 Google 的帳號不用這條。
+   */
+  async function linkFolderOf(user, folder) {
+    const saved = driveOf(user);
+    if (saved.token) throw new Fail('drive_folder_locked', '這個帳號已經授權 Google，資料和原圖都存在雲端硬碟，不用再只用連結');
+    const asked = folder ? folderIdFrom(folder) : '';
+    if (saved.mode === 'link' && saved.root && asked && asked !== saved.root) {
+      throw new Fail('drive_folder_locked', '連結中不能更換資料夾。資料夾有問題時請依提示排查後按「重新檢查」；要改用別的資料夾，請先「解除連結」再重新綁定');
+    }
+    const root = asked || saved.root;
+    if (!root) throw new Fail('bad_request', '請貼上 Google 雲端硬碟資料夾的網址');
+    const moved = Boolean(saved.root) && root !== saved.root;
+    const kept = moved ? {} : foldersOf(saved);
+    if (saved.mode !== 'link' || moved) await setMeta(user, { outfit_drive: { ...kept, root, mode: 'link' } });
+    const sheet = await linkSheet(root, moved ? [] : [sheetOf(user), kept.sheet]);
+    await setMeta(user, { outfit_sheet: sheet.id, outfit_drive: { ...kept, root, mode: 'link', sheet: sheet.id } });
+    return { mode: 'link', folderUrl: folderLink(root), name: sheet.book.title, sheetUrl: sheet.book.url };
+  }
+
   /** 刪帳號：撤銷這個帳號的 Google 授權。雲端硬碟裡的原圖與試算表是使用者自己的檔案，不刪。 */
   async function removeUser(user) {
     await revoke(driveOf(user).token);
@@ -504,11 +599,13 @@ export function createHandler(env, request = fetch) {
 
   const actions = {
     /**
-     * 建立帳號。不用登入；帳號已滿上限時只有 owner 能建。
-     * 有填雲端硬碟資料夾時先記下來，等本人登入後授權一次，再在裡面建試算表與原圖資料夾。
+     * 建立帳號。不用登入；帳號已滿上限時只有 owner 能建。帳號就是顯示的名字（使用者 2026-12-13 指定，不另填名稱）。
+     * 有填雲端硬碟資料夾時看 mode：
+     * - link（預設，只用連結）：馬上用 service account 在資料夾裡找好試算表並綁定；資料夾還不能編輯時帳號照樣建立，回傳原因。
+     * - oauth（授權 Google）：先記下資料夾，等本人登入後授權一次，再在裡面建試算表與原圖資料夾。後端還沒設定授權時改走 link。
      * 舊版網頁會送試算表網址（sheet），照舊先確認打得開才建立。
      */
-    async register({ account, password, name, sheet, folder }, ctx) {
+    async register({ account, password, name, sheet, folder, mode }, ctx) {
       const id = String(account ?? '').trim().toLowerCase();
       if (!ACCOUNT.test(id)) throw new Fail('bad_request', '帳號請用 3～20 個英文字母或數字');
       checkPassword(password);
@@ -518,6 +615,7 @@ export function createHandler(env, request = fetch) {
         }
       }
       const folderId = folder ? folderIdFrom(folder) : '';
+      const oauth = mode === 'oauth' && Boolean(env('GOOGLE_OAUTH_CLIENT_ID'));
       const sheetId = sheet ? sheetIdFrom(sheet) : '';
       if (sheetId) await openBook(sheetId);
       const email = `${id}@${ACCOUNT_DOMAIN}`;
@@ -528,7 +626,7 @@ export function createHandler(env, request = fetch) {
         app_metadata: {
           outfit_access: 'member',
           ...(sheetId ? { outfit_sheet: sheetId } : {}),
-          ...(folderId ? { outfit_drive: { root: folderId } } : {}),
+          ...(folderId ? { outfit_drive: { root: folderId, ...(oauth ? {} : { mode: 'link' }) } } : {}),
         },
         user_metadata: { outfit_name: String(name ?? '').trim().slice(0, 20) || id },
       });
@@ -536,8 +634,23 @@ export function createHandler(env, request = fetch) {
       if (!res.ok && /email_exists|already/i.test(code)) throw new Fail('taken', '這個帳號已經有人用了');
       if (!res.ok && /weak_password|password/i.test(code)) throw new Fail('bad_request', '密碼太簡單，請換一個');
       if (!res.ok) throw new Fail('server', `建立帳號失敗（HTTP ${res.status}）`);
-      // 自己註冊的人建立後馬上要到 Google 授權，那時還沒問過 me。
-      return { account: id, email, googleClientId: env('GOOGLE_OAUTH_CLIENT_ID') ?? '' };
+      let link;
+      if (folderId && !oauth) {
+        try {
+          link = await linkFolderOf(data, '');
+        } catch (e) {
+          if (!(e instanceof Fail)) console.error(e);
+          link = { error: e instanceof Fail ? e.message : '連結資料夾時發生錯誤，請登入後在「Google 雲端」按「重新檢查」' };
+        }
+      }
+      // 自己註冊的人選了授權 Google，建立後馬上要到 Google，那時還沒問過 me。
+      return {
+        account: id,
+        email,
+        googleClientId: env('GOOGLE_OAUTH_CLIENT_ID') ?? '',
+        mode: folderId ? (oauth ? 'oauth' : 'link') : '',
+        ...(link ? { link } : {}),
+      };
     },
 
     /** 切換使用者畫面要列出能登入的帳號：不用登入，所以只給顯示名稱、帳號與角色，不給試算表、編號或時間。 */
@@ -572,7 +685,8 @@ export function createHandler(env, request = fetch) {
     async linkDrive({ code, redirectUri, verifier, folder }, { user }) {
       const saved = driveOf(user);
       const asked = folder ? folderIdFrom(folder) : '';
-      if (saved.token && asked && asked !== saved.root) {
+      // 只用連結的帳號改授權 Google 時也一樣：用原本的資料夾，試算表沿用。
+      if ((saved.token || saved.mode === 'link') && saved.root && asked && asked !== saved.root) {
         throw new Fail('drive_folder_locked', '連結中不能更換資料夾。資料夾有問題時請依提示排查後按「重新檢查」；要改用別的資料夾，請先「解除連結」再重新綁定');
       }
       const root = asked || saved.root;
@@ -611,8 +725,13 @@ export function createHandler(env, request = fetch) {
       return { linked: true, folderUrl: folderLink(root), name: sheet.book.title, sheetUrl: sheet.book.url };
     },
 
+    /** 只用連結（不授權 Google）：帶資料夾＝第一次綁定或解除後改綁；不帶＝「重新檢查」同一個資料夾。 */
+    async linkFolder({ folder }, { user }) {
+      return linkFolderOf(user, folder);
+    },
+
     /**
-     * 解除連結：撤銷 Google 授權、停止同步試算表，之後衣櫃只存在這台。
+     * 解除連結（授權 Google 或只用連結都一樣）：撤銷 Google 授權、停止同步試算表，之後衣櫃只存在這台。
      * 資料夾與試算表編號留著，重新連結同一個資料夾時沿用；改綁別的資料夾也可以。雲端硬碟裡的檔案不動。
      */
     async unlinkDrive(_, { user }) {
@@ -628,7 +747,7 @@ export function createHandler(env, request = fetch) {
      */
     async driveAccess(_, { user }) {
       const saved = driveOf(user);
-      if (!saved.token) return { linked: false };
+      if (!saved.token) return { linked: false, mode: saved.mode === 'link' ? 'link' : '' };
       if (!saved.root) throw new Fail('drive_folder', '還沒設定雲端硬碟資料夾，請貼上資料夾的網址');
       const grant = await refreshAccess(user);
       const folders = await ensureFolders(grant.access_token, saved.root, saved);

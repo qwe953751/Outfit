@@ -54,15 +54,28 @@ export interface Me {
   sheetUrl: string;
   /** 綁定試算表時要分享給的 Google service account。 */
   serviceAccount: string;
-  /** 本人的 Google：linked＝已授權；ready＝資料夾、原圖資料夾和試算表都設定好了。 */
-  drive: { linked: boolean; folderUrl: string; ready: boolean };
+  /** 本人的 Google 雲端硬碟資料夾，見 DriveStatus。 */
+  drive: DriveStatus;
   /** 連結雲端硬碟用的 Google OAuth 用戶端編號（公開的）；後端沒設定時是空字串。 */
   googleClientId: string;
 }
 
-/** 後端發的 Google 存取憑證：這個使用者本人的，約一小時後過期。 */
+/**
+ * 連結資料夾的方式：oauth＝授權 Google（資料和原圖都存雲端硬碟）；
+ * link＝只用連結（資料夾開「知道連結的任何人＝編輯者」，試算表同步，原圖留在拍照的裝置）；''＝還沒連結。
+ * linked＝已授權 Google；ready＝該模式要的東西都設定好了，才算真的在存。
+ */
+export type DriveMode = 'oauth' | 'link' | '';
+export interface DriveStatus {
+  linked: boolean;
+  mode?: DriveMode;
+  folderUrl: string;
+  ready: boolean;
+}
+
+/** 後端發的 Google 存取憑證：這個使用者本人的，約一小時後過期。只用連結的帳號沒有（mode: 'link'）。 */
 export type DriveGrant =
-  | { linked: false }
+  | { linked: false; mode?: DriveMode }
   | {
       linked: true;
       token: string;
@@ -83,13 +96,26 @@ export interface AccountSummary {
 }
 
 export interface NewAccount {
+  /** 帳號就是顯示的名字（使用者 2026-12-13 指定，不另填名稱）。 */
   account: string;
   password: string;
-  name: string;
+  /** 舊版網頁才送；沒送時後端用帳號當名字。 */
+  name?: string;
   /** 選填：舊版網頁用的試算表網址（新版改填雲端硬碟資料夾）。 */
   sheet?: string;
-  /** 選填：這個使用者自己能編輯的 Google 雲端硬碟資料夾網址；授權後在裡面建試算表與原圖資料夾。 */
+  /** 選填：這個使用者自己能編輯的 Google 雲端硬碟資料夾網址。 */
   folder?: string;
+  /** 有填資料夾時：只用連結（預設，建立時就接好試算表）或授權 Google（建立後到 Google 授權）。 */
+  mode?: 'link' | 'oauth';
+}
+
+/** 建立帳號的結果。link：只用連結時接資料夾的結果（失敗時 error 是原因，帳號照樣建立）。 */
+export interface Registered {
+  account: string;
+  email: string;
+  googleClientId?: string;
+  mode?: DriveMode;
+  link?: { error: string } | { mode: 'link'; folderUrl: string; name: string; sheetUrl: string };
 }
 
 async function grant(type: 'password' | 'refresh_token', body: Record<string, string>): Promise<Tokens> {
@@ -149,8 +175,7 @@ export interface DirectoryEntry {
 export const directory = async () => (await callFunction<{ users: DirectoryEntry[] }>('', 'directory', {})).users;
 
 /** 訪客自己註冊（帳號未滿上限時）；已登入的管理者呼叫時改用 session().register。 */
-export const register = (account: NewAccount) =>
-  callFunction<{ account: string; email: string; googleClientId?: string }>('', 'register', { ...account });
+export const register = (account: NewAccount) => callFunction<Registered>('', 'register', { ...account });
 
 /** 自動登入已作廢、要使用者重新輸入密碼時，回傳原因；網路或伺服器的暫時問題回 undefined，之後自動重試。 */
 export function lostLogin(e: unknown): string | undefined {
@@ -214,7 +239,7 @@ export function session(tokens: Tokens, store: TokenStore = NO_STORE) {
     /** 刪除自己的帳號，要再輸入一次密碼。 */
     deleteAccount: (password: string) => send<{ ok: true }>('deleteAccount', { password }),
     /** 以下只有管理者能用。 */
-    register: (account: NewAccount) => send<{ account: string; email: string; googleClientId?: string }>('register', { ...account }),
+    register: (account: NewAccount) => send<Registered>('register', { ...account }),
     listUsers: () => send<{ users: AccountSummary[]; limit: number }>('listUsers'),
     setPassword: (userId: string, password: string) => send<{ ok: true }>('setPassword', { userId, password }),
     deleteUser: (userId: string) => send<{ ok: true }>('deleteUser', { userId }),
@@ -224,6 +249,9 @@ export function session(tokens: Tokens, store: TokenStore = NO_STORE) {
     /** 帶授權碼＝第一次連結（或重新授權）；不帶＝已授權時重新檢查綁定的資料夾。連結中不能換資料夾，解除連結後可以帶別的。 */
     linkDrive: (body: { code?: string; redirectUri?: string; verifier?: string; folder?: string }) =>
       send<{ linked: true; folderUrl: string; name: string; sheetUrl: string }>('linkDrive', body),
+    /** 只用連結：帶資料夾＝綁定（解除後可以改綁別的）；不帶＝重新檢查同一個資料夾。 */
+    linkFolder: (folder?: string) =>
+      send<{ mode: 'link'; folderUrl: string; name: string; sheetUrl: string }>('linkFolder', folder ? { folder } : {}),
     unlinkDrive: () => send<{ linked: false }>('unlinkDrive'),
     driveAccess: () => send<DriveGrant>('driveAccess'),
     /** 只登出這台裝置。 */
