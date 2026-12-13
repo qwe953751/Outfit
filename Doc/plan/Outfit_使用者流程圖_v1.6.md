@@ -1,6 +1,8 @@
-# 私人衣櫃與 AI 穿搭網站｜使用者流程圖 v1.5
+# 私人衣櫃與 AI 穿搭網站｜使用者流程圖 v1.6
 
-2026-12-06
+2026-12-13
+
+本版補記左側聊天、GPT 首選、雙模型共識及 Worker 派工流程。
 
 綠色代表使用者操作，灰色代表系統或 AI，橘色代表需要確認或處理。
 
@@ -14,8 +16,8 @@ flowchart TD
     N2["私人衣櫃<br/>新增單品 F02／按類別選衣"]:::user
     N3["拍照找衣服 F02<br/>看候選 → 本人確認"]:::user
     N4["靈感收藏 F05<br/>新增靈感／選已有參考圖"]:::user
-    N5["今日搭配工作台 F03<br/>問一次，同頁顯示兩組"]:::user
-    N6["AI 讀取完整圖片庫<br/>提出 OOTD，可續聊與回饋 F07"]:::system
+    N5["今日搭配工作台 F03<br/>從左側聊天問「今天怎麼穿」"]:::user
+    N6["同頁看 GPT 今日首選、風格候選與共識<br/>選卡後可從聊天續聊 F07"]:::system
     N7["儲存我的搭配<br/>保留單品、靈感與條件"]:::user
     N8["穿著後補實穿照<br/>確認所穿單品、記下心得<br/>回饋下次推薦"]:::user
     N1 --> N2
@@ -35,6 +37,8 @@ flowchart TD
 ```
 
 原圖存入 Drive，資料寫入 Sheets。兩個入口的共用存檔與查回方式見 F06。
+
+F03 與 F07 描述啟用訂閱 Worker 後的流程。正式狀態見 [TODO](../TODO.md#2-視覺-ai-模型全圖推薦與拍照找衣實測串接)。
 
 ## F02 私人衣櫃・單品入庫與辨認
 
@@ -70,33 +74,58 @@ flowchart TD
 
 從「拍照找衣」確認同件後也可直接選衣。確認補照或新增時，才執行存檔。
 
-## F03 問一次，同頁看兩組 OOTD
+## F03 問一次，同頁看 GPT 首選與雙模型共識
 
-兩組搭配直接出現在同一個結果頁。選你喜歡的一套即可。
+桌面在左側問、右側挑搭配卡。手機在同一頁上下瀏覽。選填場合、體感或手動溫度、必穿、候選、疊穿或靈感，也能直接提問。
 
 ```mermaid
 flowchart TD
-    N1["問「今天怎麼穿？」<br/>場合與必穿單品可選填"]:::user
-    N2["依同一次提問準備兩組搭配<br/>帶入當前衣櫃、偏好與完整圖片"]:::system
-    N3["AI 最佳 OOTD｜3-5 套<br/>依場合與風格推薦理想搭法<br/>可含衣櫃外單品"]:::user
-    N4["依我的衣櫃｜3 套<br/>使用已入庫、目前可穿的單品<br/>可查看實拍衣物"]:::user
-    N5["你自己挑一套<br/>想儲存或調整時再操作（F07）"]:::user
-    N1 --> N2
-    N2 --> N3
-    N2 --> N4
-    N3 --> N5
-    N4 --> N5
+    Ask["左側問「今天怎麼穿？」<br/>或按「依新條件重配」"]:::user
+    Enabled{"Worker 已啟用<br/>並登入及綁定試算表？"}:::decision
+    Rules["顯示規則引擎的搭配"]:::system
+    Synced{"衣櫃已同步<br/>照片清單完整？"}:::decision
+    Fix["提示同步或補齊照片<br/>完成後再次送出"]:::warn
+    Queue["以同一輪條件與完整照片<br/>建立 GPT 與 Gemini 任務"]:::system
+    GPT["GPT‑6.2 Sol High｜Windows 優先<br/>離線或失敗由私人 Mac 接手"]:::system
+    Gemini["Gemini 4 Hydrogen High｜私人 Mac<br/>獨立分析同一輪資料"]:::system
+    Primary["GPT 成功就先顯示<br/>今日首選與風格候選"]:::system
+    Compare["兩個結果都有效時<br/>依單品編號與部位比對"]:::system
+    Shared["達門檻才補上共識<br/>保留 GPT 首選與目前卡片"]:::system
+    Choose["看實拍、選卡、儲存<br/>或針對這套續聊 F07"]:::user
+    Ask --> Enabled
+    Enabled -->|否| Rules
+    Enabled -->|是| Synced
+    Synced -->|否| Fix
+    Fix -.-> Ask
+    Synced -->|是| Queue
+    Queue --> GPT
+    Queue --> Gemini
+    GPT -->|成功| Primary
+    Primary --> Choose
+    Primary --> Compare
+    Gemini -->|成功| Compare
+    Compare -->|有共識| Shared
+    Shared --> Choose
     classDef user fill:#E8F2EB,stroke:#246A60,color:#193A35
     classDef system fill:#EFF2F2,stroke:#D7E1DB,color:#193A35
     classDef warn fill:#FFF1D8,stroke:#D8B87B,color:#193A35
     classDef decision fill:#FFF1D8,stroke:#D8B87B,color:#193A35
 ```
 
-衣櫃不足 3 套時，顯示實際套數和原因。挑選後想用未入庫衣物，可參考 F03A。
+| 左側聊天出現的狀況 | 你可以怎麼做 |
+| --- | --- |
+| 派工或處理中 | 程式顯示正在確認裝置，或由哪台處理 GPT。可繼續瀏覽既有卡片。 |
+| GPT 已回覆，等 Gemini 比對 | 先看今日首選、各候選名稱與穿法。送出訂閱任務期間，下一則訊息等本輪結束再送。 |
+| 共識已補上 | 可另外選共識卡。原本選中的卡與 GPT 回覆都保留。 |
+| 兩個模型完成，沒有高度重疊 | 繼續從 GPT 首選和候選挑。 |
+| Gemini 無法完成 | 畫面提示共識暫缺。GPT 已完成的結果可使用。 |
+| 兩台都無法完成 GPT 或輸入核對失敗 | 畫面提示失敗原因，可重新送出。 |
+
+共識使用同一套候選的上衣與下身及其他部位來比對。至少兩個由模型自行選的部位相同，且相同部位占可比較部位至少三分之二，才顯示為共識。門檻、模型及派工細節見 [專案計劃 05](Outfit_專案計劃與驗收_v1.6.md#05-ai-推薦的行為約定)。
 
 ## F03A 有衣服但還沒入庫，怎麼補進 OOTD
 
-看完兩組搭配後，有需要再從方案卡處理待確認單品。
+若規則引擎的理想搭配或既有草稿有待補部位，可從卡片處理。想讓補件出現在後續 Worker 推薦，先正式入庫並同步。
 
 ```mermaid
 flowchart TD
@@ -104,7 +133,7 @@ flowchart TD
     N2{"你有這件<br/>或可替代的嗎？"}:::decision
     N3["有，選衣櫃的相近單品<br/>用該單品卡替換"]:::user
     N4["有，還沒入庫<br/>說款式與顏色，可附照片"]:::user
-    N5["沒有或先略過<br/>請 AI 找已有的替代品"]:::user
+    N5["沒有或先略過<br/>從衣櫃找替代品"]:::user
     N6["沿用已入庫單品<br/>讀取原卡和照片"]:::system
     N7["確認已擁有並本次暫用<br/>想正式建檔可進 F02"]:::system
     N8["有合用替代就換入<br/>仍缺件就保留草稿"]:::system
@@ -227,43 +256,42 @@ flowchart TD
 
 ## F07 穿搭對話、改版與回饋
 
-生成或重配時帶入完整圖片集合。簡單點評、實穿紀錄與存偏好使用對應資料。
+左側聊天上方會顯示目前選中的搭配和版本。欄內保留近來的問題、GPT 回覆及共識摘要。選好卡片後，可直接針對它問或調整。
 
 ```mermaid
 flowchart TD
-    N1["開始或重開穿搭主題<br/>說場合，選必穿或靈感"]:::user
-    N2["取得條件與所選版本<br/>帶入衣櫃、適用的偏好"]:::system
-    N3["Agent 提案與解釋<br/>網站核對單品與限制"]:::system
-    N4["查看兩組並挑選搭配卡<br/>可點原單品或確認待補件"]:::user
-    N5{"你接下來<br/>想怎麼做？"}:::decision
-    N6["續聊並調整這套<br/>例如「只換鞋」"]:::user
-    N7["點喜歡或不適合<br/>可以補充原因"]:::user
-    N8["儲存搭配或回報實穿<br/>選擇這版，留下心得"]:::user
-    N9["選「記為我的偏好」<br/>確認規則與適用場合"]:::user
-    N10["以這版為基礎重配<br/>可回看原版"]:::system
-    N11["評價連到該版本<br/>回看時顯示原因"]:::system
-    N12["保存搭配或實穿<br/>保留單品與心得"]:::system
-    N13["下次符合情境時<br/>帶入已確認偏好"]:::system
-    N1 --> N2
-    N2 --> N3
-    N3 --> N4
-    N4 --> N5
-    N5 --> N6
-    N6 --> N10
-    N5 --> N7
-    N7 --> N11
-    N5 --> N8
-    N8 --> N12
-    N5 --> N9
-    N9 --> N13
-    N10 -.-> N1
+    Pick["從首選、候選或共識選一張卡<br/>左側聊天顯示卡片與目前版本"]:::user
+    Action{"下一步要做什麼？"}:::decision
+    Ask["問「這套下雨能穿嗎？」<br/>或「只換鞋」"]:::user
+    Context["帶入所選版本、當次條件、近期對話<br/>及同步完成的完整照片，交給 GPT"]:::system
+    Result{"GPT 有回傳<br/>通過核對的單品改動？"}:::decision
+    Reply["顯示回覆<br/>保留原版"]:::system
+    Version["「只換鞋」只變更鞋履<br/>原版本仍有效才建立新版"]:::system
+    New["改問新場合或按重配<br/>啟動新一輪 F03"]:::user
+    Rate["對目前版本評價或儲存<br/>也可記錄實穿"]:::user
+    Preference["需要沿用時確認為偏好<br/>之後推薦可帶入"]:::user
+    Pick --> Action
+    Action --> Ask
+    Action --> New
+    Action --> Rate
+    Ask --> Context
+    Context --> Result
+    Result -->|僅回答或無可套用改動| Reply
+    Result -->|有| Version
+    Version --> Pick
+    Rate --> Preference
     classDef user fill:#E8F2EB,stroke:#246A60,color:#193A35
     classDef system fill:#EFF2F2,stroke:#D7E1DB,color:#193A35
     classDef warn fill:#FFF1D8,stroke:#D8B87B,color:#193A35
     classDef decision fill:#FFF1D8,stroke:#D8B87B,color:#193A35
 ```
 
-可以回看之前的搭配版本。當次意見跟著這段對話，跨次使用的偏好由你確認。
+1. **只問看法。** GPT 在左側答覆，卡片保留原版本。模型無法滿足固定限制時，保留回覆供你決定下一步。
+2. **只換鞋。** 網站先核對鞋款與其他部位，再更新同一套的版本。等待回覆時若原目標已變，回覆仍可查看，改動不套到另一版。
+3. **等候中離開分頁。** Worker 繼續處理。用同一分頁與登入狀態返回或重整，可接續看本輪進度。
+4. **儲存、評價或記錄實穿。** 直接更新對應資料。需要跨次沿用的偏好由你確認。
+
+Outfit 使用本機衣櫃的站內對話續聊。多個聊天主題與跨裝置對話同步列為後續項目。[專案計劃 05A–05C](Outfit_專案計劃與驗收_v1.6.md#05a-圍繞一套穿搭來回聊)
 
 ## F08 密碼登入與使用者切換
 
@@ -279,13 +307,14 @@ flowchart TD
     N6["查看新衣櫃與個人資料<br/>靈感、搭配、對話和偏好"]:::user
     N7["新的搭配與儲存<br/>歸到目前使用者"]:::user
     N8["顯示無法開啟<br/>保留目前衣櫃"]:::warn
-    N9["已送出的 AI 任務留在原衣櫃<br/>查詢、圖片快取、回覆與回寫皆按使用者分開"]:::system
+    N9["已送出的 Worker 任務與結果歸原帳號<br/>新帳號只查看自己的工作台"]:::system
     N1 --> N2
     N2 --> N3
     N3 --> N4
     N4 -->|驗證成功| N5
     N4 -->|驗證失敗| N8
     N5 --> N6
+    N5 -.-> N9
     N6 --> N7
     classDef user fill:#E8F2EB,stroke:#246A60,color:#193A35
     classDef system fill:#EFF2F2,stroke:#D7E1DB,color:#193A35
@@ -316,7 +345,7 @@ Google Sheets 分頁與主要欄位
 | Inspirations | 一筆穿搭靈感 | inspiration_id、標題、來源、備註、main_photo_id |
 | Photos | 一張原始照片 | photo_id、entity_type、entity_id、原檔名、mime_type、drive_file_id |
 | Outfits／OutfitItems／WearLogs | 一套搭配／一個部位／一次實穿 | 搭配與單品 ID、未入庫單品的文字快照、日期與實穿心得 |
-| ChatSessions／Messages／Runs | 一段對話／一則訊息／一次生成 | 主題、訊息、方案版本、所選單品與查證來源 |
+| ChatSessions／Messages／Runs（後續規劃） | 一段對話／一則訊息／一次生成 | 主題、訊息、方案版本、所選單品與查證來源 |
 | Feedback／Preferences | 一次回饋／一條偏好 | 對應搭配與原因、已確認偏好及適用情境 |
 
 **查回範例**　單品 ITM-0001 → Photos 的 PH-0001 → 用 drive_file_id 取得原圖。
