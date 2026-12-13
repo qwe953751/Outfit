@@ -105,7 +105,7 @@ export async function trashFile(access: DriveAccess, id: string): Promise<void> 
   if (!res.ok && res.status !== 404) throw failed(res.status, '移到垃圾桶');
 }
 
-/** 原圖在雲端硬碟的檔名：照片編號加原本的副檔名（v1.6 F09，例如 PH-0103.heic）。 */
+/** 原圖在雲端硬碟的檔名：照片編號加原本的副檔名（v1.7 F09，例如 PH-0103.heic）。 */
 export function originalName(photoId: string, original: Blob, fallback: { name?: string; mimeType?: string }): string {
   const name = (original as File).name || fallback.name || '';
   const ext =

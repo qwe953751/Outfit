@@ -7,7 +7,7 @@
  *
  * 儲存原則（使用者 2026-12-12 定）：每個使用者的試算表與原圖都在他自己的 Google 雲端硬碟，佔他自己的容量；
  * Supabase 只做權限控管（帳號、角色、綁定與加密後的 Google 授權）與暫存，不存使用者的資料或照片。
- * 使用者貼上自己能編輯的資料夾連結、授權一次，這裡就在那個資料夾裡建好試算表「Outfit 衣櫃資料」與三個原圖資料夾（v1.6 F10／04C／04E）。
+ * 使用者貼上自己能編輯的資料夾連結、授權一次，這裡就在那個資料夾裡建好試算表「Outfit 衣櫃資料」與三個原圖資料夾（v1.7 F10／04C／04E）。
  * service account 不能擁有個人雲端硬碟的檔案（沒有儲存空間），所以檔案一律用使用者本人的授權建立；
  * 試算表建好後分享給 service account，之後照舊由它讀寫。
  * 這裡只換授權碼、建檔、發短效的存取憑證給已登入的瀏覽器；原圖由瀏覽器直接上傳到 Google，不經過 Supabase。
@@ -33,9 +33,9 @@ const CHOICES = {
 export const DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive', 'https://www.googleapis.com/auth/drive.appdata'];
 const FOLDER_TYPE = 'application/vnd.google-apps.folder';
 const SHEET_TYPE = 'application/vnd.google-apps.spreadsheet';
-/** 和 Photos 的 entity_type 對應（v1.6 F09）。 */
+/** 和 Photos 的 entity_type 對應（v1.7 F09）。 */
 export const DRIVE_FOLDERS = { item: '單品原圖', inspiration: '靈感原圖', wear: '實穿原圖' };
-/** v1.6 04C：和三個原圖資料夾放在使用者資料夾的同一層。 */
+/** v1.7 04C：和三個原圖資料夾放在使用者資料夾的同一層。 */
 export const SHEET_NAME = 'Outfit 衣櫃資料';
 /** 存在帳號設定 outfit_drive 裡的編號（另有加密的 token）。root 是使用者貼上的資料夾。 */
 const SAVED_KEYS = ['root', ...Object.keys(DRIVE_FOLDERS), 'sheet'];
