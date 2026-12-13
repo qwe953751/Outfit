@@ -1,8 +1,8 @@
-# 私人衣櫃與 AI 穿搭網站｜使用者流程圖 v1.7
+# 私人衣櫃與 AI 穿搭網站｜使用者流程圖 v1.8
 
 2026-12-13
 
-本版補記每位使用者用自己的雲端硬碟存檔、空間不足提醒（F06），以及資料夾綁定、排查與解除後改綁（F09、F10）。
+本版改寫 Worker 取得照片的方式（F03）：從使用者自己的雲端硬碟取得，Supabase 只發限時權限。雲端硬碟存檔與資料夾綁定（F06、F09、F10）沿用 v1.7。
 
 綠色代表使用者操作，灰色代表系統或 AI，橘色代表需要確認或處理。
 
@@ -81,11 +81,12 @@ flowchart TD
 ```mermaid
 flowchart TD
     Ask["左側問「今天怎麼穿？」<br/>或按「依新條件重配」"]:::user
-    Enabled{"Worker 已啟用<br/>並登入及綁定試算表？"}:::decision
+    Enabled{"Worker 已啟用<br/>並登入、已連結 Google？"}:::decision
     Rules["顯示規則引擎的搭配"]:::system
     Synced{"衣櫃已同步<br/>照片清單完整？"}:::decision
     Fix["提示同步或補齊照片<br/>完成後再次送出"]:::warn
-    Queue["以同一輪條件與完整照片<br/>建立 GPT 與 Gemini 任務"]:::system
+    Queue["以同一輪條件與完整照片清單<br/>建立 GPT 與 Gemini 任務"]:::system
+    Fetch["Worker 領件後憑限時權限<br/>從使用者的雲端硬碟下載照片<br/>逐張核對雜湊"]:::system
     GPT["GPT‑6.2 Sol High｜Windows 優先<br/>離線或失敗由私人 Mac 接手"]:::system
     Gemini["Gemini 4 Hydrogen High｜私人 Mac<br/>獨立分析同一輪資料"]:::system
     Primary["GPT 成功就先顯示<br/>今日首選與風格候選"]:::system
@@ -98,8 +99,9 @@ flowchart TD
     Synced -->|否| Fix
     Fix -.-> Ask
     Synced -->|是| Queue
-    Queue --> GPT
-    Queue --> Gemini
+    Queue --> Fetch
+    Fetch --> GPT
+    Fetch --> Gemini
     GPT -->|成功| Primary
     Primary --> Choose
     Primary --> Compare
@@ -112,6 +114,8 @@ flowchart TD
     classDef decision fill:#FFF1D8,stroke:#D8B87B,color:#193A35
 ```
 
+Worker 只拿到這輪照片的讀取權限（限 App 專屬空間、短時間有效），照片不經 Supabase。
+
 | 左側聊天出現的狀況 | 你可以怎麼做 |
 | --- | --- |
 | 派工或處理中 | 程式顯示正在確認裝置，或由哪台處理 GPT。可繼續瀏覽既有卡片。 |
@@ -121,7 +125,7 @@ flowchart TD
 | Gemini 無法完成 | 畫面提示共識暫缺。GPT 已完成的結果可使用。 |
 | 兩台都無法完成 GPT 或輸入核對失敗 | 畫面提示失敗原因，可重新送出。 |
 
-共識使用同一套候選的上衣與下身及其他部位來比對。至少兩個由模型自行選的部位相同，且相同部位占可比較部位至少三分之二，才顯示為共識。門檻、模型及派工細節見 [專案計劃 05](Outfit_專案計劃與驗收_v1.7.md#05-ai-推薦的行為約定)。
+共識使用同一套候選的上衣與下身及其他部位來比對。至少兩個由模型自行選的部位相同，且相同部位占可比較部位至少三分之二，才顯示為共識。門檻、模型及派工細節見 [專案計劃 05](Outfit_專案計劃與驗收_v1.8.md#05-ai-推薦的行為約定)。
 
 ## F03A 有衣服但還沒入庫，怎麼補進 OOTD
 
@@ -293,7 +297,7 @@ flowchart TD
 3. **等候中離開分頁。** Worker 繼續處理。用同一分頁與登入狀態返回或重整，可接續看本輪進度。
 4. **儲存、評價或記錄實穿。** 直接更新對應資料。需要跨次沿用的偏好由你確認。
 
-Outfit 使用本機衣櫃的站內對話續聊。多個聊天主題與跨裝置對話同步列為後續項目。[專案計劃 05A–05C](Outfit_專案計劃與驗收_v1.7.md#05a-圍繞一套穿搭來回聊)
+Outfit 使用本機衣櫃的站內對話續聊。多個聊天主題與跨裝置對話同步列為後續項目。[專案計劃 05A–05C](Outfit_專案計劃與驗收_v1.8.md#05a-圍繞一套穿搭來回聊)
 
 ## F08 密碼登入與使用者切換
 
