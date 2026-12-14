@@ -51,7 +51,7 @@
 
 ### 尚未討論的
 - Windows 的 GPT 與 Gemini 合成實圖驗證已通過。GPT‑6.2 Sol 由本機 ChatGPT 帳號拒絕，改用可用的預設 High；Gemini 4 Hydrogen High 通過。私人 Mac 的常駐服務待驗收。
-- 正式派工開關先維持關閉。待設定 Google OAuth、實測取得縮限的短效憑證，並 Review 純讀取方案。Google `drive.appdata` 本身有 App 空間寫入權，完整 `drive` 憑證不可交給 Worker。完成後再用實際裝置、Realtime、本人 Drive 圖片完成正式驗收。
+- 2026-12-14 已部署佇列與前後端程式，正式派工仍關閉。後端部署確認 Google OAuth 尚未設定。待設定 Google OAuth、實測取得縮限的短效憑證，並 Review 純讀取方案。Google `drive.appdata` 本身有 App 空間寫入權，完整 `drive` 憑證不可交給 Worker。完成後再用實際裝置、Realtime、本人 Drive 圖片完成正式驗收。
 - P1 實測 100／300／500 張圖片的耗時、費用與命中率（目標先訂 10 次至少 7 次願穿，待實測確認）。
 
 ---
