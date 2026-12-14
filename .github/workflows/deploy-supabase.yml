@@ -68,6 +68,15 @@ jobs:
         with:
           version: 2.116.0
 
+      - name: 套用 Outfit 聊天任務 migration
+        run: |
+          jq -Rs '{query: .}' supabase/migrations/20261214000000_outfit_chat_queue.sql > "${RUNNER_TEMP}/outfit-chat-migration.json"
+          curl --fail-with-body --silent --show-error -X POST \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary "@${RUNNER_TEMP}/outfit-chat-migration.json" \
+            "https://api.supabase.com/v1/projects/$PROJECT_REF/database/query"
+
       - name: 部署 outfit-sync
         run: supabase functions deploy outfit-sync --project-ref "$PROJECT_REF" --use-api
 

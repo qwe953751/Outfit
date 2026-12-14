@@ -136,7 +136,7 @@ export interface ProposalVersion {
 
 export interface OutfitProposal {
   proposalId: string;
-  group: 'ai_best' | 'my_wardrobe';
+  group: 'ai_best' | 'my_wardrobe' | 'gpt' | 'consensus';
   code: string;
   title: string;
   vibeTag: string;
@@ -151,6 +151,7 @@ export interface ChatMessage {
   text: string;
   timestamp: string;
   boundProposalCode?: string;
+  author?: 'gpt' | 'consensus' | 'status';
 }
 
 export interface PreferenceRule {
@@ -167,7 +168,7 @@ export interface SavedOutfit {
   title: string;
   occasion: string;
   createdAt: string;
-  sourceGroup: 'ai_best' | 'my_wardrobe';
+  sourceGroup: OutfitProposal['group'];
   inspirationId?: string;
   slots: OutfitSlot[];
   notes: string;
@@ -208,6 +209,8 @@ export interface RunInfo {
   inspirationId?: string | null;
   reopenedOutfitId?: string;
   prompt: string;
+  source?: 'worker';
+  workerId?: string;
   conditionKey: string;
   createdAt: string;
   closetNote?: string;
@@ -230,6 +233,7 @@ export interface Workspace {
   run?: RunInfo;
   manualTemperature?: number;
   intakeDraft?: IntakeDraft;
+  workerChat?: import('./cloud/chat').PendingChat;
 }
 
 export interface SavedCity {
@@ -258,6 +262,7 @@ export interface CloudLink {
   email: string;
   /** owner＝最高權限（Frank），member＝一般使用者。以後端為準，這裡只決定畫面上顯示什麼。 */
   role: 'owner' | 'member';
+  workerEnabled?: boolean;
   /** 這次登入的編號，換新憑證時不變。空字串＝已登出或登入失效，切換回來要再輸入密碼。 */
   loginId: string;
   access: string;
@@ -273,7 +278,7 @@ export interface CloudLink {
 }
 
 export interface AppData {
-  schemaVersion: 5;
+  schemaVersion: 6;
   savedAt: string;
   currentUserId: string;
   profiles: UserProfile[];

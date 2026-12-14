@@ -82,7 +82,7 @@ test('.agents/skills 所有 SKILL.md 符合 Antigravity / Codex frontmatter 與�
     const skillPath = path.join(agentsSkillsDir, dir, 'SKILL.md');
     assert.ok(fs.existsSync(skillPath), `缺少 ${dir}/SKILL.md`);
 
-    const content = fs.readFileSync(skillPath, 'utf8');
+    const content = fs.readFileSync(skillPath, 'utf8').replace(/\r\n/g, '\n');
     const { fields, body } = parseFrontmatter(content, `${dir}/SKILL.md`);
     assert.equal(fields.name, dir, `${dir}/SKILL.md 的 name 與目錄名不符`);
     assert.ok(fields.description && fields.description.length > 20, `${dir}/SKILL.md 的 description 過短或遺漏`);

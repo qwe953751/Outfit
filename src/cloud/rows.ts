@@ -316,7 +316,8 @@ export function fromRows(rows: RowSet, prev: Workspace): Workspace {
       title: r.title,
       occasion: r.occasion,
       createdAt: r.created_at,
-      sourceGroup: r.source_group === 'ai_best' ? 'ai_best' : 'my_wardrobe',
+      sourceGroup: r.source_group === 'ai_best' || r.source_group === 'gpt' || r.source_group === 'consensus'
+        ? r.source_group : 'my_wardrobe',
       inspirationId: r.inspiration_id || undefined,
       slots: parse<OutfitSlot[]>(r.slots_json, []),
       notes: r.notes,

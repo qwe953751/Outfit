@@ -85,7 +85,7 @@ test('舊衣櫃升級後保留原資料；共用筆記隨備份還原，拒絕�
   const original = initialAppData();
   const { notes: unusedNotes, ...previous } = original;
   const restored = normalizeSnapshot({ ...previous, schemaVersion: 3 });
-  assert.equal(restored.schemaVersion, 5);
+  assert.equal(restored.schemaVersion, 6);
   assert.deepEqual(restored.workspaces, original.workspaces);
   assert.deepEqual(restored.notes, []);
   const content = {
@@ -130,7 +130,7 @@ test('v2 評價移到當時顯示的搭配版本；再次匯入不會覆蓋各�
   const feedback = { sentiment: 'like', reasons: ['配色協調'], note: '穿搭留存' };
   workspace.proposals = [{ proposalId: 'P1', currentVersion: 2, versions: [{ version: 1 }, { version: 2 }], feedback }];
   const migrated = normalizeSnapshot(old);
-  assert.equal(migrated.schemaVersion, 5);
+  assert.equal(migrated.schemaVersion, 6);
   const proposal = migrated.workspaces[old.currentUserId].proposals[0];
   assert.equal(proposal.versions[0].feedback, undefined);
   assert.deepEqual(proposal.versions[1].feedback, feedback);
@@ -166,7 +166,7 @@ const v4 = (currentUserId, cloud) => ({
 test('v4 升級：登入中的 Frank 繼續登入；沒有帳號的使用者移除；之後每次讀都不變', () => {
   const link = { loginId: 'L1', access: 'a', refresh: 'r', name: 'Outfit-Frank', sheetUrl: 'u', base: {} };
   const migrated = normalizeSnapshot(v4('USR-FRANK', { 'USR-FRANK': link, 'USR-GONE': link }));
-  assert.equal(migrated.schemaVersion, 5);
+  assert.equal(migrated.schemaVersion, 6);
   assert.deepEqual(migrated.profiles.map((p) => p.profileId), ['USR-GUEST', 'USR-FRANK']);
   assert.deepEqual(Object.keys(migrated.cloud), ['USR-FRANK']);
   assert.equal(migrated.currentUserId, 'USR-FRANK');

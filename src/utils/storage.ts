@@ -330,7 +330,7 @@ export async function buildBackup(data: AppData): Promise<Blob> {
   const mine: AppData = {
     ...data,
     profiles: data.profiles.filter((p) => p.profileId === id),
-    workspaces: { [id]: data.workspaces[id] },
+    workspaces: { [id]: { ...data.workspaces[id], workerChat: undefined } },
   };
   const full = await mapPhotoUrls(mine, async (url) => {
     if (!url?.startsWith('idb:')) return url;

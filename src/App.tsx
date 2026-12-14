@@ -40,6 +40,8 @@ import type { ProcessedPhoto } from './utils/assets';
 import { buildBackup, pendingPhoto, readBackup, requestPersistentStorage } from './utils/storage';
 import { useAppData } from './state/useAppData';
 import { useCloudSync } from './cloud/useCloudSync';
+import { appendChatMessage, chatPhotos, MAX_CHAT_PROMPT, type PendingChat } from './cloud/chat';
+import { useWorkerChat } from './cloud/useWorkerChat';
 import { forget, needsLogin, profileOf, signIn, signOut } from './cloud/account';
 import { accountEmail, accountOf, directory, login, register, session, type NewAccount } from './cloud/client';
 import { emptyRows } from './cloud/rows';
@@ -347,15 +349,63 @@ export function App() {
   const currentKey = useMemo(() => conditionKey(ws, weather), [ws, weather]);
   const stale = ws.run?.conditionKey !== currentKey;
 
-  // 還沒調整過的提案跟著條件自動更新；調整過的留給使用者決定要不要重來。
+  const workerMode = Boolean(cloud.link?.workerEnabled && cloud.link.loginId && cloud.link.drive?.linked);
+  const workerProgress = useWorkerChat(ws.workerChat, cloud.link?.loginId, profileId, cloud.api, save, addVersion);
+  const startingChat = useRef(false);
+
+  // Worker 搭配等到使用者提問或重配才送出。
   useEffect(() => {
-    if (status !== 'ready' || weatherLoading || !stale || !untouched(ws)) return;
+    if (status !== 'ready' || weatherLoading || !stale || !untouched(ws) || workerMode ||
+        ws.workerChat || ws.run?.source === 'worker') return;
     update((w) => untouched(w) && w.run?.conditionKey !== conditionKey(w, weather)
       ? regenerate(w, weather, w.run?.prompt ?? '') : w);
-  }, [status, weatherLoading, stale, ws, weather, update]);
+  }, [status, weatherLoading, stale, ws, weather, update, workerMode]);
 
-  const handleSendPrompt = (prompt: string) => {
-    const target = ws.proposals.find((p) => p.proposalId === ws.selectedProposalId);
+  const handleSendPrompt = (prompt: string, targetId?: string, forceNew = false): boolean => {
+    const target = ws.proposals.find((p) => p.proposalId === (targetId ?? ws.selectedProposalId));
+    if (ws.workerChat || startingChat.current) return false;
+    if (workerMode) {
+      const photos = chatPhotos(ws);
+      if (!cloud.link?.drive?.ready || cloud.state.kind !== 'idle' || !cloud.link.lastSyncAt || !photos?.length) {
+        showToast('請先完成 Google 同步或補齊衣櫃照片，再送出穿搭問題。');
+        return false;
+      }
+      if (prompt.length > MAX_CHAT_PROMPT) {
+        showToast('穿搭問題最多 1,200 字。');
+        return false;
+      }
+
+      const pointingToCard = /這(?:套|身|件|雙)|(?:只|幫我|可以)(?:換|改|拿掉|加|調整)|拿掉|換(?:成|鞋|件)|加上|太(?:熱|冷|正式|休閒)|適合嗎/u.test(prompt);
+      const freshQuestion = /今天怎麼穿|穿什麼|怎麼搭|新條件|重配|再配|其他搭配/u.test(prompt) || detectOccasion(prompt, '') !== '';
+      const followup = !forceNew && target && (targetId || pointingToCard || (ws.run?.source === 'worker' && !freshQuestion));
+      const occasion = followup ? ws.occasion : detectOccasion(prompt, ws.occasion);
+      const source = { ...ws, occasion };
+      const version = followup ? visibleVersion(target) : undefined;
+      const pending: PendingChat = {
+        startedAt: new Date().toISOString(), originalRunAt: ws.run?.createdAt,
+        conditionKey: conditionKey(source, weather), targetId: followup ? target.proposalId : undefined,
+        input: {
+          id: crypto.randomUUID(), kind: version ? 'followup' : 'generate', prompt, photos,
+          context: {
+            occasion, temperature: ws.manualTemperature ?? weather.apparentTemp,
+            temperatureSource: ws.manualTemperature !== undefined ? '手動' : weather.source === 'fallback' ? '參考' : '目前體感',
+            precipProb: weather.precipProb, weather: weather.conditionLabel,
+            constraints: ws.constraints, inspirationId: ws.attachedInspirationId,
+            history: ws.messages.slice(-8).map(({ role, text }) => ({ role, text })),
+            target: version && target ? {
+              version: version.version, code: target.code,
+              slots: version.slots.map(({ slot, itemId }) => ({ slot, itemId: itemId ?? '' })),
+            } : undefined,
+          },
+        },
+      };
+      startingChat.current = true;
+      void save((w) => w.workerChat ? w : appendChatMessage({ ...w, occasion, workerChat: pending }, pending, 'user', prompt))
+        .catch(() => showToast('無法保存這次提問，請重試。'))
+        .finally(() => { startingChat.current = false; });
+      return true;
+    }
+
     const adjustment =
       target &&
       adjustProposal(prompt, target, ws.items, ws.constraints, styleContext(ws, weather, ws.run?.prompt ?? ''));
@@ -376,7 +426,7 @@ export function App() {
           message('agent', adjustment.reply, target.code),
         ],
       }));
-      return;
+      return true;
     }
 
     update((w) => {
@@ -389,6 +439,7 @@ export function App() {
           : `還不能配：${next.run?.notes.join(' ')}`;
       return { ...next, messages: [...w.messages, message('user', prompt), message('agent', reply)] };
     });
+    return true;
   };
 
   const replaceSlot = (proposalId: string, index: number, slot: OutfitSlot | null, note: string) =>
@@ -882,12 +933,18 @@ export function App() {
             preferences={ws.preferences}
             proposals={ws.proposals}
             run={ws.run}
-            stale={stale && !untouched(ws)}
+            stale={stale && (workerMode || ws.run?.source === 'worker' || !untouched(ws))}
+            workerMode={workerMode}
+            workerProgress={workerProgress}
+            workerNeedsGoogle={Boolean(cloud.link?.workerEnabled && !cloud.link.drive?.linked)}
             occasion={ws.occasion}
             manualTemperature={ws.manualTemperature}
             onChangeTemperature={(manualTemperature) => update((w) => ({ ...w, manualTemperature }))}
             onChangeOccasion={(occasion) => update((w) => ({ ...w, occasion }))}
-            onRegenerate={() => update((w) => regenerate(w, weather, w.run?.prompt ?? ''))}
+            onRegenerate={() => {
+              if (workerMode) handleSendPrompt('依新條件重配', undefined, true);
+              else update((w) => regenerate(w, weather, w.run?.prompt ?? ''));
+            }}
             selectedProposalId={ws.selectedProposalId}
             onSelectProposal={(id) => update((w) => ({ ...w, selectedProposalId: id }))}
             onSwitchProposalVersion={(pid, ver) =>

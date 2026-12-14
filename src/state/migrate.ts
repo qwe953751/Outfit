@@ -82,7 +82,7 @@ function fromV1(raw: Loose): AppData {
   const kept = profiles.filter((p) => workspaces[p.profileId]);
   const current = String(raw.currentUserId || '');
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     savedAt: String(raw.savedAt || ''),
     currentUserId: workspaces[current] ? current : DEFAULT_PROFILE.profileId,
     profiles: kept,
@@ -106,9 +106,14 @@ function fromWorkspaces(raw: Loose): AppData | null {
       workspaces[p.profileId] = base;
       continue;
     }
+    const { workerChat, ...stored } = ws;
+    const pending = raw.schemaVersion === 6 && isObject(workerChat) && isObject(workerChat.input) &&
+      typeof workerChat.input.id === 'string' && typeof workerChat.startedAt === 'string' &&
+      Array.isArray(workerChat.input.photos) && isObject(workerChat.input.context);
     workspaces[p.profileId] = {
       ...base,
-      ...(ws as Partial<Workspace>),
+      ...(stored as Partial<Workspace>),
+      ...(pending ? { workerChat: workerChat as unknown as Workspace['workerChat'] } : {}),
       items: list(ws.items),
       inspirations: list(ws.inspirations),
       constraints: list(ws.constraints),
@@ -127,7 +132,7 @@ function fromWorkspaces(raw: Loose): AppData | null {
   }
   const current = String(raw.currentUserId || '');
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     savedAt: String(raw.savedAt || ''),
     currentUserId: workspaces[current] ? current : profiles[0].profileId,
     profiles,
@@ -151,6 +156,7 @@ function toLink(raw: Loose, legacy: boolean): CloudLink {
     sheetUrl: text(raw.sheetUrl),
     base: isObject(raw.base) ? (raw.base as unknown as CloudLink['base']) : emptyRows(),
     lastSyncAt: text(raw.lastSyncAt) || undefined,
+    ...(typeof raw.workerEnabled === 'boolean' ? { workerEnabled: raw.workerEnabled } : {}),
     // 雲端硬碟連結狀態以後端為準，這裡只是畫面用的快取；格式不對就當作不知道，等下次向後端確認。
     ...(isObject(raw.drive) && typeof raw.drive.linked === 'boolean'
       ? {
@@ -210,7 +216,7 @@ function withAccounts(data: AppData, rawCloud: unknown, legacy: boolean): AppDat
 }
 
 const parse = (raw: Loose): AppData | null => {
-  if (raw.schemaVersion === 2 || raw.schemaVersion === 3 || raw.schemaVersion === 4 || raw.schemaVersion === 5) return fromWorkspaces(raw);
+  if (raw.schemaVersion === 2 || raw.schemaVersion === 3 || raw.schemaVersion === 4 || raw.schemaVersion === 5 || raw.schemaVersion === 6) return fromWorkspaces(raw);
   if (raw.schemaVersion === 1 && Array.isArray(raw.frankItems)) return fromV1(raw);
   return null;
 };
@@ -219,7 +225,7 @@ const parse = (raw: Loose): AppData | null => {
 export function normalizeSnapshot(raw: unknown): AppData | null {
   if (!isObject(raw)) return null;
   const data = parse(raw);
-  return data && withAccounts(data, raw.cloud, raw.schemaVersion !== 5);
+  return data && withAccounts(data, raw.cloud, raw.schemaVersion !== 5 && raw.schemaVersion !== 6);
 }
 
 /** 備份檔只還原一位使用者的衣櫃（舊版多人備份取當時使用中的那位）和筆記；帳號不跟著備份檔走。 */
@@ -227,5 +233,7 @@ export function backupContents(raw: unknown): { workspace: Workspace; notes: Sit
   if (!isObject(raw)) return null;
   const data = parse(raw);
   const workspace = data && (data.workspaces[data.currentUserId] ?? Object.values(data.workspaces)[0]);
-  return workspace ? { workspace, notes: data.notes } : null;
+  if (!workspace) return null;
+  const { workerChat: _pending, ...rest } = workspace;
+  return { workspace: rest, notes: data.notes };
 }

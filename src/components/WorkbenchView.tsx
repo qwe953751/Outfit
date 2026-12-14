@@ -58,6 +58,9 @@ interface WorkbenchViewProps {
   onChangeTemperature: (value?: number) => void;
   onChangeOccasion: (occasion: string) => void;
   onRegenerate: () => void;
+  workerMode: boolean;
+  workerProgress?: string;
+  workerNeedsGoogle: boolean;
   selectedProposalId?: string;
   onSelectProposal: (proposalId: string) => void;
   onSwitchProposalVersion: (proposalId: string, version: number) => void;
@@ -73,7 +76,7 @@ interface WorkbenchViewProps {
     lon: number;
     fallbackPreset?: CityPreset;
   }) => void;
-  onSendPrompt: (prompt: string) => void;
+  onSendPrompt: (prompt: string, targetId?: string) => boolean;
   onOpenItem: (item: WardrobeItem) => void;
   onOpenUnownedModal: (proposalId: string, slotIndex: number, slot: OutfitSlot) => void;
   onSaveProposal: (proposal: OutfitProposal) => Promise<boolean>;
@@ -105,6 +108,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   onChangeTemperature,
   onChangeOccasion,
   onRegenerate,
+  workerMode,
+  workerProgress,
+  workerNeedsGoogle,
   selectedProposalId,
   onSelectProposal,
   onSwitchProposalVersion,
@@ -124,16 +130,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   onGoInspirations,
 }) => {
   const [promptInput, setPromptInput] = useState('');
-  const [pendingPrompt, setPendingPrompt] = useState<{ id: string; text: string } | null>(null);
-
-  // 卡片上的「只換鞋」要等這張卡真的成為續聊目標後才送出，否則會改到別套。
-  useEffect(() => {
-    if (pendingPrompt && pendingPrompt.id === selectedProposalId) {
-      setPendingPrompt(null);
-      onSendPrompt(pendingPrompt.text);
-    }
-  }, [pendingPrompt, selectedProposalId, onSendPrompt]);
-  const [groupFilter, setGroupFilter] = useState<'all' | 'ai_best' | 'my_wardrobe'>('all');
+  const [groupFilter, setGroupFilter] = useState<'all' | 'first' | 'second'>('all');
   const [splitColumns, setSplitColumns] = useState(true);
   const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -154,14 +151,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     return map;
   }, [items]);
 
-  const aiProposals = useMemo(
-    () => proposals.filter((p) => p.group === 'ai_best'),
-    [proposals]
-  );
-  const closetProposals = useMemo(
-    () => proposals.filter((p) => p.group === 'my_wardrobe'),
-    [proposals]
-  );
+  const modelGroups = run?.source === 'worker';
+  const firstTitle = modelGroups ? 'GPT 首選與候選' : '理想搭配';
+  const secondTitle = modelGroups ? '共識搭配' : '依我的衣櫃';
+  const firstProposals = proposals.filter((p) => p.group === (modelGroups ? 'gpt' : 'ai_best'));
+  const secondProposals = proposals.filter((p) => p.group === (modelGroups ? 'consensus' : 'my_wardrobe'));
 
   const selectedProposal =
     proposals.find((p) => p.proposalId === selectedProposalId) || proposals[0];
@@ -169,9 +163,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   const handleSubmitPrompt = (text?: string) => {
     const finalText = (text ?? promptInput).trim();
-    if (!finalText) return;
-    onSendPrompt(finalText);
-    if (!text) setPromptInput('');
+    if (!finalText || workerProgress) return;
+    if (onSendPrompt(finalText) && !text) setPromptInput('');
   };
 
   const bag = items.find((i) => i.category === '包' && i.wearStatus === '可穿');
@@ -199,7 +192,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       proposal.versions.find((v) => v.version === proposal.currentVersion) ||
       proposal.versions[proposal.versions.length - 1];
     const isSelected = proposal.proposalId === selectedProposalId;
-    const isAi = proposal.group === 'ai_best';
+    const primary = proposal.group === 'ai_best' || proposal.group === 'gpt';
     const hasPendingUnowned = activeVer.slots.some((s) => s.status === 'unowned_pending');
     const isJustSaved = savedNoticeId === proposal.proposalId;
     const feedback = activeVer.feedback;
@@ -224,7 +217,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             <div className="flex flex-wrap items-center gap-1.5">
               <span
                 className={`ui-pill ui-mono px-2 py-0.5 text-[10px] font-semibold ${
-                  isAi ? 'ui-accent-soft' : 'ui-ok-soft'
+                  primary ? 'ui-accent-soft' : 'ui-ok-soft'
                 }`}
               >
                 {proposal.code}
@@ -402,9 +395,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         >
           <div className="flex flex-wrap items-center gap-1.5">
             <button
+              disabled={Boolean(workerProgress)}
               onClick={() => {
                 onSelectProposal(proposal.proposalId);
-                setPendingPrompt({ id: proposal.proposalId, text: `針對 ${proposal.code} 只換鞋` });
+                if (!workerProgress) onSendPrompt(`針對 ${proposal.code} 只換鞋`, proposal.proposalId);
               }}
               className="ui-pill flex items-center gap-1 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
             >
@@ -748,7 +742,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
           >
             {messages.length === 0 && (
               <p className="px-1 text-xs leading-relaxed text-[var(--text-muted)]">
-                先選場合，或直接打一句「明天開會穿什麼」。選中一套後可以說「只換鞋」「鞋換成白色」「太熱」「拿掉背心」「這套下雨能穿嗎」。目前由搭配規則回覆，還沒接上 AI 模型。
+                先選場合，或直接問「明天開會穿什麼」。選中一套可以問「這套下雨能穿嗎」或說「只換鞋」。
+                {!workerMode && ' 目前由搭配規則回覆。'}
               </p>
             )}
             {messages.map((msg) => (
@@ -768,11 +763,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                       ↳ 針對 {msg.boundProposalCode} 調整
                     </div>
                   )}
-                  <p>{msg.text}</p>
+                  <p className="whitespace-pre-line">{msg.text}</p>
                 </div>
                 <div className="mt-1 flex items-center gap-1.5 ui-mono text-[10px] text-[var(--text-muted)]">
                   <span>
-                    {msg.role === 'user' ? currentUser.displayName : '搭配助手'}
+                    {msg.role === 'user' ? currentUser.displayName :
+                      msg.author === 'gpt' ? 'GPT' : msg.author === 'consensus' ? '共識摘要' :
+                      msg.author === 'status' ? '任務狀態' : '搭配助手'}
                   </span>
                   <span>{msg.timestamp}</span>
                 </div>
@@ -780,12 +777,18 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             ))}
           </div>
 
+          {(workerProgress || workerNeedsGoogle) && (
+            <p role="status" className="shrink-0 px-3 py-1.5 text-[11px] text-[var(--text-muted)]">
+              {workerProgress || '授權 Google 並同步照片後即可使用 Worker。'}
+            </p>
+          )}
           {/* Pinned Bottom Quick Chips + Composer */}
           <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-2.5 space-y-2">
             <div className="flex flex-wrap gap-1">
               {quickPrompts.map((quick) => (
                 <button
                   key={quick}
+                  disabled={Boolean(workerProgress)}
                   onClick={() => handleSubmitPrompt(quick)}
                   className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
                 >
@@ -804,6 +807,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               <input
                 type="text"
                 value={promptInput}
+                maxLength={1200}
+                disabled={Boolean(workerProgress)}
                 onChange={(e) => setPromptInput(e.target.value)}
                 placeholder={
                   selectedProposal ? `對 ${selectedProposal.code} 說「只換鞋」，或問新場合` : '今天怎麼穿？'
@@ -814,6 +819,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 type="submit"
                 className="ui-accent-btn flex h-8 w-8 shrink-0 items-center justify-center"
                 aria-label="送出"
+                disabled={Boolean(workerProgress)}
               >
                 <Send className="h-3.5 w-3.5" />
               </button>
@@ -833,9 +839,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               <div className="flex items-center gap-1 bg-[var(--bg-subtle)] p-1">
                 {(
                   [
-                    { id: 'all', label: `同頁看兩組 (${aiProposals.length + closetProposals.length})` },
-                    { id: 'ai_best', label: `理想搭配 (${aiProposals.length})` },
-                    { id: 'my_wardrobe', label: `依我的衣櫃 (${closetProposals.length})` },
+                    { id: 'all', label: `全部 (${firstProposals.length + secondProposals.length})` },
+                    { id: 'first', label: `${firstTitle} (${firstProposals.length})` },
+                    { id: 'second', label: `${secondTitle} (${secondProposals.length})` },
                   ] as const
                 ).map((tab) => (
                   <button
@@ -888,6 +894,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-3 py-2 text-xs">
               <span>{run?.reopenedOutfitId ? '已重開儲存時的搭配，可續調或依目前條件重新產生。' : '場合、天氣或單品條件已變更，可保留目前版本或重新搭配。'}</span>
               <button
+                disabled={Boolean(workerProgress)}
                 onClick={onRegenerate}
                 className="ui-accent-btn flex items-center gap-1.5 px-3 py-1 text-[11px] font-semibold"
               >
@@ -914,36 +921,34 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 : 'grid-cols-1'
             }`}
           >
-            {/* Group A: 理想搭配（接上 AI 模型後改為 AI 最佳） */}
-            {(groupFilter === 'all' || groupFilter === 'ai_best') && (
+            {(groupFilter === 'all' || groupFilter === 'first') && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
                   <div className="flex items-center gap-2">
                     <Sparkles className="h-4 w-4 text-[var(--accent)]" />
                     <h2 className="ui-display text-xl font-semibold">
-                      理想搭配（{aiProposals.length} 套）
+                      {firstTitle}（{firstProposals.length} 套）
                     </h2>
                   </div>
                   <span className="text-[11px] text-[var(--text-muted)]">
-                    衣櫃之外再補一件會更好
+                    {modelGroups ? '依今日條件排序' : '衣櫃之外再補一件會更好'}
                   </span>
                 </div>
-                <div className="space-y-3">{aiProposals.map(renderProposalCard)}</div>
+                <div className="space-y-3">{firstProposals.map(renderProposalCard)}</div>
               </div>
             )}
 
-            {/* Group B: 依我的衣櫃 */}
-            {(groupFilter === 'all' || groupFilter === 'my_wardrobe') && (
+            {(groupFilter === 'all' || groupFilter === 'second') && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="h-4 w-4 text-[var(--ok)]" />
                     <h2 className="ui-display text-xl font-semibold">
-                      依我的衣櫃（{closetProposals.length} 套）
+                      {secondTitle}（{secondProposals.length} 套）
                     </h2>
                   </div>
                   <span className="text-[11px] text-[var(--text-muted)]">
-                    只用已入庫且可穿的單品
+                    {modelGroups ? (workerProgress ? '等候兩份結果比對' : '') : '只用已入庫且可穿的單品'}
                   </span>
                 </div>
 
@@ -953,7 +958,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   </div>
                 )}
 
-                <div className="space-y-3">{closetProposals.map(renderProposalCard)}</div>
+                <div className="space-y-3">{secondProposals.map(renderProposalCard)}</div>
               </div>
             )}
           </div>}

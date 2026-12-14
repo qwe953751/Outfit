@@ -735,7 +735,7 @@ export function generateProposals(
     ...scene.applied.map((r) => (r.length > 16 ? `${r.slice(0, 16)}…` : r)),
   ];
   const titles = { ai_best: new Set<string>(), my_wardrobe: new Set<string>() };
-  const build = (look: Look, group: OutfitProposal['group'], index: number): OutfitProposal => {
+  const build = (look: Look, group: 'ai_best' | 'my_wardrobe', index: number): OutfitProposal => {
     const add = look.slots.filter((s) => s.piece.suggestion).map((s) => s.piece);
     return {
       proposalId: `${group === 'ai_best' ? 'PROP-AI' : 'PROP-CL'}-${index + 1}`,

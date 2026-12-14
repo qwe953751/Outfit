@@ -1,6 +1,8 @@
 import type { CloudLink } from '../types';
 import type { Row, TableName } from './rows.ts';
 
+import type { ChatInput, ChatStatus } from './chat';
+
 /**
  * 和 Investment 相同的做法：瀏覽器用公開的 publishable key 直接登入 Supabase Auth，
  * 帶著登入憑證呼叫 Edge Function；Google 金鑰只在 Edge Function secrets。
@@ -58,6 +60,7 @@ export interface Me {
   drive: DriveStatus;
   /** 連結雲端硬碟用的 Google OAuth 用戶端編號（公開的）；後端沒設定時是空字串。 */
   googleClientId: string;
+  workerEnabled?: boolean;
 }
 
 /**
@@ -234,6 +237,8 @@ export function session(tokens: Tokens, store: TokenStore = NO_STORE) {
   };
   return {
     me: () => send<Me>('me'),
+    chatStart: (input: ChatInput) => send<ChatStatus>('chatStart', { ...input }),
+    chatStatus: (id: string) => send<ChatStatus>('chatStatus', { id }),
     bindSheet: (url: string) => send<{ name: string; sheetUrl: string }>('bindSheet', { url }),
     unbindSheet: () => send<{ ok: true }>('unbindSheet'),
     /** 刪除自己的帳號，要再輸入一次密碼。 */

@@ -16,6 +16,8 @@
  * 「知道連結的任何人＋編輯者」再貼連結，service account 就靠這個連結讀寫資料夾裡的試算表。
  * service account 沒有雲端硬碟空間，放不了原圖，原圖留在拍照的裝置；之後隨時可以再授權 Google。
  */
+import { createChatActions, isDeviceAction, workerEnabled } from './chat.mjs';
+
 export const TABLES = {
   Items: ['item_id', 'name', 'category', 'color', 'color_hex', 'fit', 'brand', 'size', 'material', 'location', 'ownership_status', 'wear_status', 'main_photo_id', 'tags', 'wear_count', 'last_worn', 'feedback_json'],
   Inspirations: ['inspiration_id', 'title', 'source_name', 'source_url', 'tags', 'notes', 'main_photo_id', 'created_at', 'linked_outfit_count', 'occasion'],
@@ -127,13 +129,16 @@ export function createHandler(env, request = fetch) {
   const supabaseJson = (path, body, options = {}) =>
     supabase(path, { ...options, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
-  async function currentUser(authorization) {
+  async function currentUser(authorization, worker = false) {
     if (!authorization.startsWith('Bearer ')) throw new Fail('auth', '請先登入');
     const res = await supabase('/auth/v1/user', { bearer: authorization.slice(7) });
     if (res.status >= 500 || res.status === 429) throw new Fail('server', '登入服務暫時無法使用');
     const user = res.ok ? await res.json() : null;
     if (!user) throw new Fail('auth', '登入已失效');
-    if (!ROLES.includes(user.app_metadata?.outfit_access)) throw new Fail('forbidden', '這個帳號沒有 Outfit 的使用權限');
+    const allowed = worker
+      ? ['windows', 'mac'].includes(user.app_metadata?.outfit_worker_device) && !ROLES.includes(user.app_metadata?.outfit_access)
+      : ROLES.includes(user.app_metadata?.outfit_access);
+    if (!allowed) throw new Fail('forbidden', '這個帳號沒有 Outfit 的使用權限');
     return user;
   }
 
@@ -598,6 +603,8 @@ export function createHandler(env, request = fetch) {
   };
 
   const actions = {
+    ...createChatActions({ env, supabase, supabaseJson, readBook, fail: (code, text) => new Fail(code, text),
+      driveOf, sheetOf, admin, googleGrant, unseal }),
     /**
      * 建立帳號。不用登入；帳號已滿上限時只有 owner 能建。帳號就是顯示的名字（使用者 2026-12-13 指定，不另填名稱）。
      * 有填雲端硬碟資料夾時看 mode：
@@ -673,6 +680,7 @@ export function createHandler(env, request = fetch) {
         drive: driveStatus(user, sheet),
         /** 用戶端編號本來就會出現在 Google 授權網址裡，不是秘密；沒設定時網站不顯示連結按鈕。 */
         googleClientId: env('GOOGLE_OAUTH_CLIENT_ID') ?? '',
+        workerEnabled: workerEnabled(env),
       };
     },
 
@@ -893,7 +901,7 @@ export function createHandler(env, request = fetch) {
       const authorization = req.headers.get('authorization') ?? '';
       const body = await req.json().catch(() => ({}));
       // 只有註冊和帳號清單不用登入；帶了憑證就一定要有效，owner 才不會被當成訪客。
-      const user = PUBLIC_ACTIONS.includes(body.action) && !authorization ? null : await currentUser(authorization);
+      const user = PUBLIC_ACTIONS.includes(body.action) && !authorization ? null : await currentUser(authorization, isDeviceAction(body.action));
       if (!Object.hasOwn(actions, body.action)) throw new Fail('bad_request', '不認得的要求');
       out = await actions[body.action](body, user ? { user, sheet: sheetOf(user) } : {});
     } catch (e) {

@@ -71,6 +71,7 @@ export function signIn(prev: AppData, result: LoginResult): AppData {
     ...(cloud[profileId] ?? blankLink(result.email, result.role)),
     email: result.email,
     role: result.role,
+    workerEnabled: result.workerEnabled === true,
     ...(result.drive ? { drive: result.drive } : {}),
     access: result.access,
     refresh: result.refresh,
@@ -83,7 +84,7 @@ export function signIn(prev: AppData, result: LoginResult): AppData {
 export function applyMe(prev: AppData, profileId: string, me: Me): AppData {
   const link = prev.cloud?.[profileId];
   if (!link) return prev;
-  return withSheet(prev, profileId, { ...link, role: me.role, ...(me.drive ? { drive: me.drive } : {}) }, { name: '', sheetUrl: me.sheetUrl });
+  return withSheet(prev, profileId, { ...link, role: me.role, workerEnabled: me.workerEnabled === true, ...(me.drive ? { drive: me.drive } : {}) }, { name: '', sheetUrl: me.sheetUrl });
 }
 
 /** 連結或解除這位使用者的 Google 雲端硬碟。 */
