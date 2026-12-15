@@ -6,7 +6,6 @@ import { switcherRows } from '../cloud/account';
 import { folderIdFrom } from '../cloud/drive';
 import { isGuest } from '../state/workspace';
 import { CloudPanel, type CloudPanelProps } from './CloudPanel';
-import { LINK_REQUIREMENT, ModeCards, type FolderMode } from './FolderChoice';
 import { AdminPanel, type AdminPanelProps } from './AdminPanel';
 
 const FIELD =
@@ -119,7 +118,6 @@ export const AccountModal: React.FC<{
   const [listState, setListState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [signIn, setSignIn] = useState({ account: '', password: '' });
   const [form, setForm] = useState({ account: '', password: '', folder: '' });
-  const [mode, setMode] = useState<FolderMode>('link');
   const [deletePassword, setDeletePassword] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const signInForm = useSubmit();
@@ -269,11 +267,10 @@ export const AccountModal: React.FC<{
             onSubmit={(e) => {
               e.preventDefault();
               void registerForm.run(async () => {
-                const folder = mode === 'link' ? form.folder.trim() : '';
+                const folder = form.folder.trim();
                 if (folder && !folderIdFrom(folder)) throw new Error('請貼上 Google 雲端硬碟資料夾的網址（https://drive.google.com/drive/folders/…）');
-                await onRegister({ account, password: form.password, mode, ...(folder ? { folder } : {}) });
+                await onRegister({ account, password: form.password, ...(folder ? { mode: 'workspace', folder } : {}) });
                 setForm({ account: '', password: '', folder: '' });
-                setMode('link');
               });
             }}
           >
@@ -302,24 +299,17 @@ export const AccountModal: React.FC<{
                 className={FIELD}
               />
             </label>
-            <ModeCards value={mode} onChange={setMode} label="資料夾的連結方式" />
-            {mode === 'link' ? (
-              <>
-                <label className="block">
-                  <span className={LABEL}>Google 雲端硬碟資料夾網址（選填）</span>
-                  <input
-                    type="url"
-                    value={form.folder}
-                    onChange={(e) => setForm({ ...form, folder: e.target.value })}
-                    placeholder="https://drive.google.com/drive/folders/…"
-                    className={FIELD}
-                  />
-                </label>
-                <p className={HINT}>{LINK_REQUIREMENT}</p>
-              </>
-            ) : (
-              <p className={HINT}>建立帳號後，由管理者設定專用工作區，再到「Google 雲端」連結。</p>
-            )}
+            <label className="block">
+              <span className={LABEL}>Google Drive 資料夾連結（選填）</span>
+              <input
+                type="url"
+                value={form.folder}
+                onChange={(e) => setForm({ ...form, folder: e.target.value })}
+                placeholder="https://drive.google.com/drive/folders/…"
+                className={FIELD}
+              />
+            </label>
+            <p className={HINT}>資料夾權限核對後會自動連結。未填時可先在這台使用。</p>
             <button
               type="submit"
               disabled={registerForm.busy || !accountOk || form.password.length < MIN_PASSWORD}

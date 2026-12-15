@@ -3,7 +3,6 @@ import { Cloud, RefreshCw, Unlink } from 'lucide-react';
 import type { CloudLink } from '../types';
 import type { CloudState } from '../cloud/useCloudSync';
 import type { GoogleWorkspace } from '../cloud/client';
-import { LINK_REQUIREMENT } from './FolderChoice';
 
 const FIELD =
   'ui-pill w-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs focus:border-[var(--accent)] focus:outline-none';
@@ -31,13 +30,16 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
   const legacySheet = drive?.mode === 'link';
   const legacyAuth = drive?.mode === 'legacy';
   const bound = drive?.folderUrl ?? '';
+  const approved = googleWorkspace?.folderUrl ?? '';
   const [folder, setFolder] = useState(bound);
+  const [target, setTarget] = useState(approved);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   useEffect(() => {
     setFolder(bound);
     setMessage(null);
   }, [bound, link.loginId]);
+  useEffect(() => setTarget(approved), [approved, link.loginId]);
 
   const act = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -121,20 +123,30 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
         {googleWorkspace ? (
           <p className={HINT}>
             {driveLink(googleWorkspace.folderUrl)}
+            {googleWorkspace.type === 'folder' && ' · 僅限這個共用資料夾'}
             {!connected && <> · 網站服務帳號 <span className="break-all">{googleWorkspace.writerEmail}</span></>}
           </p>
         ) : (
-          <p className={HINT}>{bound && connected ? driveLink(bound) : '管理者尚未指定 Outfit 工作區。'}</p>
+          <p className={HINT}>{bound && connected ? driveLink(bound) : bound && drive?.mode === 'workspace' ? '已收到資料夾連結，權限完成後會自動連結。' : '管理者尚未指定 Outfit 工作區。'}</p>
         )}
         {legacyAuth && <p className={HINT}>舊版個人 Google 授權已停用。確認既有資料遷入工作區後，再按「授權 Google」。</p>}
-        <button
-          type="button"
-          disabled={busy || !googleWorkspace}
-          onClick={() => void act(() => onLinkDrive(googleWorkspace?.folderUrl))}
-          className="ui-accent-btn px-3.5 py-2 font-semibold disabled:opacity-50"
-        >
-          {busy ? '檢查中…' : connected ? '重新檢查工作區' : '授權 Google'}
-        </button>
+        <form className="space-y-2" onSubmit={(event) => {
+          event.preventDefault();
+          void act(() => onLinkDrive(target.trim()));
+        }}>
+          {googleWorkspace && !connected && (
+            <label className="block">
+              <span className={HINT}>Google Drive 資料夾連結</span>
+              <input
+                type="url" required value={target} onChange={(event) => setTarget(event.target.value)} className={FIELD}
+              />
+            </label>
+          )}
+          <button type="submit" disabled={busy || !googleWorkspace || !target.trim()}
+            className="ui-accent-btn px-3.5 py-2 font-semibold disabled:opacity-50">
+            {busy ? '檢查中…' : connected ? '重新檢查工作區' : '授權 Google'}
+          </button>
+        </form>
       </div>
 
       {(connected || !googleWorkspace) && link.sheetUrl && (
@@ -172,14 +184,14 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
               className={FIELD}
             />
           </label>
-          <p className={HINT}>{LINK_REQUIREMENT}{serviceAccount && <> 帳號 <span className="break-all">{serviceAccount}</span></>}</p>
+          <p className={HINT}>將資料夾的編輯權限直接分享給 Outfit 服務帳號。{serviceAccount && <> 帳號 <span className="break-all">{serviceAccount}</span></>}</p>
           <button type="submit" disabled={busy || !folder.trim()} className={ACTION}>
             {legacySheet ? '重新檢查' : '連結試算表資料夾'}
           </button>
         </form>
       )}
 
-      {drive?.mode && bound && (
+      {(connected || legacySheet || legacyAuth) && bound && (
         <button type="button" disabled={busy} onClick={unlink} className={ACTION}>
           <Unlink className="h-3.5 w-3.5 text-[var(--accent)]" />
           <span>解除連結</span>

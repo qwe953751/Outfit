@@ -12,7 +12,7 @@ const driveId = 'synthetic_drive';
 const parent = 'synthetic_previews';
 const key = createHash('sha256').update(bytes).digest('hex');
 const signedRead = (changes = {}) => {
-  const ticket = JSON.stringify({ operation: 'read', id: previewId, key, driveId, parent, expires: Date.now() + 10_000, ...changes });
+  const ticket = JSON.stringify({ operation: 'read', id: previewId, key, rootId: driveId, driveId, parent, expires: Date.now() + 10_000, ...changes });
   return { ticket, proof: createHmac('sha256', secret).update('browser-photo-v1:' + ticket).digest('hex') };
 };
 
@@ -40,7 +40,7 @@ function setup({ allow = true, storedDrive = driveId, storedParents = [parent] }
       }
       if (url.includes('/functions/v1/')) {
         const ticket = JSON.parse(JSON.parse(options.payload).ticket);
-        return allow ? apiResult(200, { token: 'google-only', id: previewId, key: ticket.key, driveId, parent }) : apiResult(403);
+        return allow ? apiResult(200, { token: 'google-only', id: previewId, key: ticket.key, rootId: driveId, driveId: ticket.driveId, parent }) : apiResult(403);
       }
       if (url.includes('?fields=')) return apiResult(200, { id: previewId, size: bytes.length, driveId: storedDrive, parents: storedParents, mimeType: 'image/jpeg', trashed: false });
       return apiResult(200);
@@ -54,7 +54,7 @@ function setup({ allow = true, storedDrive = driveId, storedParents = [parent] }
 test('Google 讀取服務只接受簽名的瀏覽器操作，核對 Drive 位置後才傳回預覽', () => {
   const { relay, requests, version } = setup();
   const fixture = signedRead();
-  assert.equal(version.reader, 4);
+  assert.equal(version.reader, 5);
   assert.equal(relay({ ...fixture, proof: 'b'.repeat(64) }).error, 'denied');
   assert.equal(relay({ runId: 'retired-worker-lease' }).error, 'bad_request');
   assert.equal(requests.length, 0);

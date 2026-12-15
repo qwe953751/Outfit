@@ -29,9 +29,9 @@ export function workspaceReader(keys, request = fetch) {
   const tokens = new Map(keys.map((key) => [
     key.email, serviceAccountToken({ credentials: () => key, scope: DRIVE_READ, request }),
   ]));
-  return async ({ driveId, previewId, viewerEmail } = {}, signal) => {
+  return async ({ rootId, driveId, previewId, viewerEmail } = {}, signal) => {
     const getToken = tokens.get(viewerEmail);
-    if (!isDriveId(driveId) || !isDriveId(previewId) || !getToken) throw new WorkerError('drive_auth');
+    if (!isDriveId(rootId) || (driveId !== null && driveId !== rootId) || !isDriveId(previewId) || !getToken) throw new WorkerError('drive_auth');
     async function get(path, outer, code) {
       try {
         const token = await getToken();
@@ -47,17 +47,21 @@ export function workspaceReader(keys, request = fetch) {
     }
     const meta = (id, fields, outer, code) => get('/files/' + id + '?fields=' + fields + '&supportsAllDrives=true', outer, code)
       .then((res) => res.json());
-    const inside = (file, id, parent) => file?.id === id && file.driveId === driveId && file.trashed === false &&
+    const inside = (file, id, parent) => file?.id === id && (file.driveId ?? null) === driveId && file.trashed === false &&
       file.parents?.length === 1 && file.parents[0] === parent;
-    const [shared, folder] = await Promise.all([
-      get('/drives/' + driveId + '?fields=id,capabilities(canListChildren,canDownload,canEdit,canManageMembers),restrictions(driveMembersOnly)',
-        signal, 'drive_auth').then((res) => res.json()),
+    const rootMetadata = driveId
+      ? get('/drives/' + driveId + '?fields=id,capabilities(canListChildren,canDownload,canEdit,canManageMembers),restrictions(driveMembersOnly)',
+        signal, 'drive_auth').then((res) => res.json())
+      : meta(rootId, 'id,driveId,mimeType,trashed,capabilities(canListChildren,canEdit,canAddChildren)', signal, 'drive_auth');
+    const [root, folder] = await Promise.all([
+      rootMetadata,
       meta(previewId, 'id,driveId,parents,mimeType,trashed', signal, 'drive_auth'),
     ]);
-    if (shared.id !== driveId || shared.restrictions?.driveMembersOnly !== true ||
-        shared.capabilities?.canListChildren !== true || shared.capabilities?.canDownload !== true ||
-        shared.capabilities?.canEdit === true || shared.capabilities?.canManageMembers === true ||
-        !inside(folder, previewId, driveId) || folder.mimeType !== FOLDER) throw new WorkerError('drive_auth');
+    const scoped = driveId
+      ? root.restrictions?.driveMembersOnly === true && root.capabilities?.canDownload === true && root.capabilities?.canManageMembers !== true
+      : root.mimeType === FOLDER && !root.driveId && root.trashed === false && root.capabilities?.canAddChildren !== true;
+    if (root.id !== rootId || !scoped || root.capabilities?.canListChildren !== true || root.capabilities?.canEdit === true ||
+        !inside(folder, previewId, rootId) || folder.mimeType !== FOLDER) throw new WorkerError('drive_auth');
 
     return async ({ fileId }, outer) => {
       const file = await meta(fileId, 'id,driveId,parents,trashed,size,mimeType', outer, 'photo_invalid');
@@ -369,9 +373,10 @@ async function main() {
   const [command, argument] = process.argv.slice(2);
   if (command === '--verify' && ['gpt', 'gemini'].includes(argument)) return verify(argument);
   if (command === '--version') return report('協定版本 ' + WORKER_VERSION);
-  if (command === '--check-workspace') {
-    const [, driveId, previewId, viewerEmail] = process.argv.slice(2);
-    await workspaceReader(await workerKeys())({ driveId, previewId, viewerEmail }, AbortSignal.timeout(60_000));
+  if (command === '--check-workspace' || command === '--check-folder') {
+    const [, rootId, previewId, viewerEmail] = process.argv.slice(2);
+    const driveId = command === '--check-workspace' ? rootId : null;
+    await workspaceReader(await workerKeys())({ rootId, driveId, previewId, viewerEmail }, AbortSignal.timeout(60_000));
     return report('專用工作區檢視權限與預覽資料夾驗證通過');
   }
   const device = process.env.OUTFIT_WORKER_DEVICE;

@@ -1,4 +1,4 @@
-import { DRIVE_READ, DRIVE_WRITE, SHEETS_WRITE, isServiceEmail, serviceAccountToken } from './google-account.mjs';
+import { DRIVE_READ, DRIVE_WRITE, SHEETS_WRITE, isGoogleUserEmail, isServiceEmail, serviceAccountToken, uploadAccountToken } from './google-account.mjs';
 import { isDriveId } from './chat-contract.mjs';
 
 const FOLDER = 'application/vnd.google-apps.folder';
@@ -20,24 +20,36 @@ export function workspaceDirectory({ env, drive, request, fail }) {
     const distinctIdentities = new Set([env('GOOGLE_SHEETS_CLIENT_EMAIL')?.toLowerCase()]);
     try {
       for (const [ownerId, record] of Object.entries(JSON.parse(env('OUTFIT_WORKSPACES') || '{}'))) {
-        const { driveId, sheetId, writer, viewers = {} } = record;
+        const { mode = 'shared', sheetId, writer, viewers = {}, uploader } = record;
+        const personal = mode === 'folder';
+        const rootId = personal ? record.rootId : record.driveId;
+        const driveId = personal ? null : rootId;
         const folders = Object.fromEntries(FILE_KINDS.map((kind) => [kind, record.folders?.[kind]]));
-        const ids = [driveId, sheetId, ...FILE_KINDS.map((kind) => folders?.[kind])];
-        const identities = [writer?.email, ...Object.values(viewers)].map((email) => email?.toLowerCase());
-        if (!UUID.test(ownerId) || !ids.every(isId) || !allDifferent(ids) || distinctDrives.has(driveId) ||
-            !identities.every(isServiceEmail) || !allDifferent(identities) || identities.some((email) => distinctIdentities.has(email)) ||
+        const ids = [rootId, sheetId, ...Object.values(folders)];
+        const serviceEmails = [writer?.email, ...Object.values(viewers)];
+        const identities = [...serviceEmails, ...(personal ? [uploader?.email] : [])].map((email) => email?.toLowerCase());
+        const uploadReady = !personal || (isGoogleUserEmail(uploader?.email) &&
+          ['clientId', 'clientSecret', 'refreshToken'].every((key) => typeof uploader[key] === 'string' && uploader[key].trim()));
+        if (!['shared', 'folder'].includes(mode) || !uploadReady || !UUID.test(ownerId) ||
+            !ids.every(isId) || !allDifferent(ids) || distinctDrives.has(rootId) ||
+            !serviceEmails.every(isServiceEmail) || !allDifferent(identities) || identities.some((email) => distinctIdentities.has(email)) ||
             typeof writer.privateKey !== 'string' || !writer.privateKey.includes('PRIVATE KEY') ||
             Object.keys(viewers).some((key) => !['windows', 'mac'].includes(key))) throw new Error();
-        distinctDrives.add(driveId);
+        distinctDrives.add(rootId);
         identities.forEach((email) => distinctIdentities.add(email));
         const credentials = () => writer;
         const tokenFor = (scope) => serviceAccountToken({ credentials, scope, request });
         const safeToken = (getToken) => () => getToken().catch(() => {
           throw fail('drive_auth', 'Outfit 專用工作區的 Google 服務帳號暫時無法使用');
         });
+        const writeToken = safeToken(tokenFor(SHEETS_WRITE + ' ' + DRIVE_WRITE));
+        const uploadToken = personal
+          ? () => personalToken().catch(() => { throw fail('drive_auth', '請管理者重新授權 Outfit 專用上傳帳號'); })
+          : writeToken;
+        const personalToken = personal ? uploadAccountToken({ credentials: uploader, request }) : null;
         found.set(ownerId, {
-          driveId, sheetId, folders, viewers, writerEmail: writer.email,
-          writeToken: safeToken(tokenFor(SHEETS_WRITE + ' ' + DRIVE_WRITE)),
+          rootId, driveId, sheetId, folders, viewers, writerEmail: writer.email,
+          uploaderEmail: personal ? uploader.email : '', uploadToken, writeToken,
           readToken: safeToken(tokenFor(DRIVE_READ)),
         });
       }
@@ -53,7 +65,7 @@ export function workspaceDirectory({ env, drive, request, fail }) {
   const linked = (user) => {
     const workspace = forUser(user);
     const saved = registered(user);
-    return workspace && saved?.mode === 'workspace' && saved.root === workspace.driveId &&
+    return workspace && saved?.mode === 'workspace' && saved.root === workspace.rootId &&
       saved.sheet === workspace.sheetId && user.app_metadata.outfit_sheet === workspace.sheetId &&
       FILE_KINDS.every((kind) => saved[kind] === workspace.folders[kind]) ? workspace : undefined;
   };
@@ -64,33 +76,78 @@ export function workspaceDirectory({ env, drive, request, fail }) {
   };
   const metadata = (token, id) => drive(token, filePath(id) + '?fields=' + FIELDS + '&supportsAllDrives=true');
   const child = (file, id, parent, driveId, mimeType) =>
-    file?.id === id && file.driveId === driveId && file.trashed === false &&
+    file?.id === id && (file.driveId ?? null) === driveId && file.trashed === false &&
     file.parents?.length === 1 && file.parents[0] === parent && (!mimeType || file.mimeType === mimeType);
+
+  async function permissions(token, id) {
+    const out = [];
+    let pageToken = '';
+    do {
+      const query = new URLSearchParams({
+        fields: 'nextPageToken,permissions(type,role,emailAddress)', supportsAllDrives: 'true',
+        ...(pageToken ? { pageToken } : {}),
+      });
+      const page = await drive(token, filePath(id) + '/permissions?' + query);
+      if (!Array.isArray(page?.permissions) || page.permissions.length === 0) {
+        throw fail('drive_folder', '無法核對 Frank 資料夾的 Google 共用設定');
+      }
+      out.push(...page.permissions);
+      pageToken = page.nextPageToken;
+    } while (pageToken);
+    if (out.some((permission) => permission.type === 'anyone' || permission.type === 'domain')) {
+      throw fail('drive_folder', '請將指定資料夾及試算表的「一般存取權」改成「限制」');
+    }
+    return out;
+  }
+
+  async function checkPersonalFolder(workspace, token) {
+    const { rootId, writerEmail, uploaderEmail, viewers, sheetId, folders } = workspace;
+    const root = await metadata(token, rootId);
+    if (root?.id !== rootId || root.driveId || root.mimeType !== FOLDER || root.trashed !== false ||
+        root.capabilities?.canAddChildren !== true) throw fail('drive_folder', '請直接將指定的 Frank 資料夾分享給網站服務帳號');
+    const rootPermissions = await permissions(token, rootId);
+    const role = (email) => rootPermissions.find((entry) =>
+      entry.type === 'user' && entry.emailAddress?.toLowerCase() === email.toLowerCase())?.role;
+    if (role(writerEmail) !== 'writer' || role(uploaderEmail) !== 'writer' ||
+        Object.values(viewers).some((email) => role(email) !== 'reader')) {
+      throw fail('drive_folder', '請對 Frank 資料夾直接授予網站和專用上傳帳號編輯權，並授予 Worker 檢視權');
+    }
+    await Promise.all([sheetId, ...Object.values(folders)].map((id) => permissions(token, id)));
+    const uploadToken = await workspace.uploadToken();
+    const picked = await Promise.all(FILE_KINDS.map((kind) => metadata(uploadToken, folders[kind])));
+    if (picked.some((file, index) => !child(file, folders[FILE_KINDS[index]], rootId, null, FOLDER) ||
+        file.capabilities?.canAddChildren !== true)) {
+      throw fail('drive_auth', '請用 Outfit 專用上傳帳號授權四個指定照片資料夾');
+    }
+  }
 
   async function checkWorkspace(workspace) {
     const token = await workspace.writeToken();
-    const { driveId, folders, sheetId } = workspace;
-    const driveInfo = await drive(token, '/drives/' + encodeURIComponent(driveId) +
-      '?fields=id,capabilities(canAddChildren,canTrashChildren,canManageMembers),restrictions(driveMembersOnly)');
-    if (driveInfo?.id !== driveId || driveInfo.capabilities?.canAddChildren !== true ||
-        driveInfo.capabilities?.canTrashChildren !== true || driveInfo.capabilities?.canManageMembers === true || driveInfo.restrictions?.driveMembersOnly !== true) {
-      throw fail('drive_folder', '請將工作區限於共用雲端硬碟成員，並把 Outfit 服務帳號設為內容管理員');
+    const { rootId, driveId, folders, sheetId } = workspace;
+    if (driveId) {
+      const driveInfo = await drive(token, '/drives/' + encodeURIComponent(driveId) +
+        '?fields=id,capabilities(canAddChildren,canTrashChildren,canManageMembers),restrictions(driveMembersOnly)');
+      if (driveInfo?.id !== driveId || driveInfo.capabilities?.canAddChildren !== true ||
+          driveInfo.capabilities?.canTrashChildren !== true || driveInfo.capabilities?.canManageMembers === true ||
+          driveInfo.restrictions?.driveMembersOnly !== true) {
+        throw fail('drive_folder', '請將工作區限於共用雲端硬碟成員，並把 Outfit 服務帳號設為內容管理員');
+      }
     }
     const [book, ...directory] = await Promise.all([metadata(token, sheetId), ...FILE_KINDS.map((kind) => metadata(token, folders[kind]))]);
-    if (!child(book, sheetId, driveId, driveId, SHEET) || book.capabilities?.canEdit !== true) {
-      throw fail('drive_sheet', '請確認已指定的 Outfit 試算表在共用雲端硬碟根目錄，且網站可以編輯');
+    if (!child(book, sheetId, rootId, driveId, SHEET) || book.capabilities?.canEdit !== true) {
+      throw fail('drive_sheet', '請確認既有 Outfit 試算表位在指定工作區根目錄，且網站可以編輯');
     }
-    if (directory.some((file, index) => !child(file, folders[FILE_KINDS[index]], driveId, driveId, FOLDER) ||
+    if (directory.some((file, index) => !child(file, folders[FILE_KINDS[index]], rootId, driveId, FOLDER) ||
         file.capabilities?.canAddChildren !== true)) {
-      throw fail('drive_folder', '請確認三個原圖資料夾與預覽資料夾都在 Outfit 共用雲端硬碟根目錄');
+      throw fail('drive_folder', '請確認三個原圖資料夾與預覽資料夾都在指定的 Outfit 工作區根目錄');
     }
-    return token;
+    if (!driveId) await checkPersonalFolder(workspace, token);
   }
 
   async function checkedSheetToken(workspace) {
     const token = await workspace.writeToken();
-    const { driveId, sheetId } = workspace;
-    if (!child(await metadata(token, sheetId), sheetId, driveId, driveId, SHEET)) {
+    const { rootId, driveId, sheetId } = workspace;
+    if (!child(await metadata(token, sheetId), sheetId, rootId, driveId, SHEET)) {
       throw fail('drive_sheet', '綁定的試算表已移出 Outfit 工作區');
     }
     return token;
@@ -112,13 +169,14 @@ export function workspaceDirectory({ env, drive, request, fail }) {
       do {
         const query = new URLSearchParams({
           q: "'" + folders[kind] + "' in parents and trashed = false",
-          driveId, corpora: 'drive', includeItemsFromAllDrives: 'true', supportsAllDrives: 'true',
-          fields: 'nextPageToken,files(id,mimeType)', pageSize: '1000',
+          ...(driveId ? { driveId, corpora: 'drive' } : { corpora: 'user' }),
+          includeItemsFromAllDrives: 'true', supportsAllDrives: 'true',
+          fields: 'nextPageToken,files(id,mimeType,parents,driveId,trashed)', pageSize: '1000',
           ...(pageToken ? { pageToken } : {}),
         });
         const result = await drive(token, '/files?' + query);
         for (const photo of result?.files ?? []) {
-          if (allowedMime.test(photo.mimeType)) missing.delete(photo.id);
+          if (allowedMime.test(photo.mimeType) && child(photo, photo.id, folders[kind], driveId)) missing.delete(photo.id);
         }
         pageToken = result?.nextPageToken;
       } while (pageToken && missing.size);

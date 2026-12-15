@@ -65,6 +65,8 @@ export interface Me {
 export interface GoogleWorkspace {
   folderUrl: string;
   writerEmail: string;
+  type?: 'folder' | 'shared';
+  requested?: boolean;
 }
 
 export type DriveMode = 'workspace' | 'link' | 'legacy' | '';
