@@ -21,7 +21,7 @@ function fetchJson(url, options) {
 }
 
 function doGet() {
-  return json({ reader: 4 });
+  return json({ reader: 5 });
 }
 
 function doPost(event) {
@@ -53,7 +53,9 @@ function browserRead(body, command, secret) {
     payload: JSON.stringify({ action: 'drivePhotoReadGrant', ticket: body.ticket, proof: body.proof }),
   });
   if (!grant?.token || grant.id !== command.id || grant.key !== command.key ||
-      grant.driveId !== command.driveId || grant.parent !== command.parent || ![grant.id, grant.driveId, grant.parent].every((id) => DRIVE_ID.test(id))) {
+      grant.rootId !== command.rootId || grant.driveId !== command.driveId || grant.parent !== command.parent ||
+      ![grant.id, grant.rootId, grant.parent].every((id) => DRIVE_ID.test(id)) ||
+      (grant.driveId !== null && !DRIVE_ID.test(grant.driveId))) {
     return json({ error: 'denied' });
   }
   return readPreview(grant);
@@ -114,7 +116,7 @@ function readPreview({ id, token, key, driveId, parent }) {
   const auth = { Authorization: 'Bearer ' + token };
   const file = DRIVE + encodeURIComponent(id);
   const meta = fetchJson(file + '?fields=id,driveId,parents,trashed,size,mimeType&supportsAllDrives=true', { headers: auth });
-  if (meta?.id !== id || meta.driveId !== driveId || meta.parents?.length !== 1 || meta.parents[0] !== parent ||
+  if (meta?.id !== id || (meta.driveId ?? null) !== driveId || meta.parents?.length !== 1 || meta.parents[0] !== parent ||
       meta.trashed !== false ||
       !/^image\/(jpeg|png|webp)$/.test(meta.mimeType)) return json({ error: 'photo_invalid' });
   const size = Number(meta.size);

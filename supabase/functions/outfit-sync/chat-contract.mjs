@@ -1,4 +1,4 @@
-export const WORKER_VERSION = 3;
+export const WORKER_VERSION = 4;
 export const isReaderUrl = (url) => typeof url === 'string' && /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url);
 export const MAX_PHOTOS = 500;
 export const MAX_PROMPT = 1200;

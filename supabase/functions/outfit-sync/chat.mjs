@@ -120,7 +120,7 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
   const getJobs = (id) => rows('jobs', { run_id: eq(id) });
   const matchingWorkspace = (run, user) => {
     const workspace = workspaces.linked(user);
-    return run && workspace && workspace.driveId === run.drive_root && workspace.sheetId === run.sheet_id ? workspace : undefined;
+    return run && workspace && workspace.rootId === run.drive_root && workspace.sheetId === run.sheet_id ? workspace : undefined;
   };
   async function linkedWorkspace(run) {
     const { res, data: owner } = await admin('/users/' + encodeURIComponent(run.owner_id));
@@ -168,13 +168,13 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
       if (!workspace?.viewers.windows || !workspace.viewers.mac) {
         throw fail('worker_google', '請先連結 Outfit 工作區並請管理者設定兩台 Worker 的檢視者');
       }
-      const { sheetId, driveId } = workspace;
+      const { sheetId, rootId } = workspace;
       const id = requireId(body.id);
       const existing = await getRun(id);
       if (existing?.owner_id === user.id && matchingWorkspace(existing, user)) return status(existing);
       const book = await readBook(sheetId, () => workspaces.checkedSheetToken(workspace));
       const input = buildChatInput(body, book.tables, fail);
-      if (!(await rpc('enqueue', { p_id: id, p_owner: user.id, p_sheet: sheetId, p_root: driveId, p_input: input }))) {
+      if (!(await rpc('enqueue', { p_id: id, p_owner: user.id, p_sheet: sheetId, p_root: rootId, p_input: input }))) {
         throw fail('worker_busy', '此帳號已有一輪穿搭任務，請等它完成再送出');
       }
       return status(await getRun(id));
@@ -210,7 +210,7 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
         return { claim: {
           lease: job.lease,
           input: run.input,
-          workspace: { driveId: workspace.driveId, previewId: workspace.folders.preview, viewerEmail },
+          workspace: { rootId: workspace.rootId, driveId: workspace.driveId, previewId: workspace.folders.preview, viewerEmail },
         } };
       } catch (error) {
         await transition('finish', id, model, device, job.lease, {

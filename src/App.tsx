@@ -894,7 +894,7 @@ export function App() {
     }
     await signInAccount(form.account, form.password);
     if (created.mode === 'workspace') {
-      showToast('已建立帳號，請管理者設定專用工作區，再到「Google 雲端」連結');
+      showToast('已建立帳號，指定資料夾的權限核對後會自動連結');
       return;
     }
     if (linkNote) showToast(`已建立並登入 ${created.account}；${linkNote}`);

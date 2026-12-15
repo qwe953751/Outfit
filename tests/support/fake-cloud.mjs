@@ -3,7 +3,7 @@ import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 import crypto from 'node:crypto';
 import { createHandler } from '../../supabase/functions/outfit-sync/handler.js';
-import { DRIVE_READ, DRIVE_WRITE, SHEETS_WRITE } from '../../supabase/functions/outfit-sync/google-account.mjs';
+import { DRIVE_FILE, DRIVE_READ, DRIVE_WRITE, SHEETS_WRITE } from '../../supabase/functions/outfit-sync/google-account.mjs';
 import { SUPABASE } from '../../src/cloud/client.ts';
 
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
@@ -35,7 +35,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
   const state = {
     /** 已分享給 service account 的試算表；不在這裡的編號都打不開。BOOK 是 OUTFIT_SPREADSHEET_ID（Frank 的）。 */
     books: { BOOK: newBook('Outfit-Frank') },
-    google: { refresh: new Map(), grants: new Map(), drives: new Map(), files: new Map(), uploads: new Map(), quota: new Map() },
+    google: { refresh: new Map(), uploadGrants: new Map(), grants: new Map(), drives: new Map(), files: new Map(), uploads: new Map(), quota: new Map() },
     /** service account 能不能自己建檔：正式 Google 不能（它沒有雲端硬碟空間）。 */
     serviceAccountCanCreate: false,
     /** 測試用：Google Cloud 專案還沒啟用 Drive API。 */
@@ -116,6 +116,13 @@ export function createBackend({ password = 'correct-horse' } = {}) {
         const r = g.refresh.get(body.get('token'));
         if (r) r.revoked = true;
         return json({});
+      }
+      if (body.get('grant_type') === 'refresh_token') {
+        const grant = g.uploadGrants.get(body.get('refresh_token'));
+        if (!grant) return json({}, 400);
+        const token = crypto.randomUUID();
+        g.grants.set(token, { account: grant.account, scopes: [grant.scope], picked: grant.picked });
+        return json({ access_token: token, expires_in: 3599, scope: grant.scope });
       }
       if (body.get('grant_type') !== 'urn:ietf:params:oauth:grant-type:jwt-bearer') return json({}, 400);
       const [head, claim, signature] = body.get('assertion').split('.');
@@ -283,11 +290,15 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     const { account, scopes } = grant;
     const robot = account === SERVICE_ACCOUNT;
     if (robot && state.driveApiOff) return error(403, 'Google Drive API is disabled.', 'accessNotConfigured');
-    const canWrite = scopes.includes(DRIVE_WRITE);
+    if (path === '/drive/v3/about' && method === 'GET') return json({ user: { emailAddress: account } });
+    const canWrite = scopes.includes(DRIVE_WRITE) || scopes.includes(DRIVE_FILE);
     if (!canWrite && (!scopes.includes(DRIVE_READ) || method !== 'GET')) return error(403, 'insufficient OAuth scope');
     const noSpace = (parents) => robot && !state.serviceAccountCanCreate && !g.files.get(parents?.[0])?.driveId
       ? error(403, 'Service Accounts do not have storage quota.', 'storageQuotaExceeded') : null;
-    const role = (f) => roleOf(f, account);
+    const role = (f) => {
+      if (grant.picked && !(grant.picked.has(f?.id) || (f?.account === account && f?.appProperties?.outfit_key))) return '';
+      return roleOf(f, account);
+    };
     const canEdit = (f) => ['owner', 'writer'].includes(role(f));
     const driveId = /^\/drive\/v3\/drives\/([^/]+)$/.exec(path)?.[1];
     if (driveId) {
@@ -345,6 +356,18 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       return json({ files: files.map(({ id, mimeType, trashed, parents, driveId }) => ({ id, mimeType, trashed, parents, driveId })) });
     }
     const share = /^\/drive\/v3\/files\/([^/]+)\/permissions$/.exec(path)?.[1];
+    if (share && method === 'GET') {
+      const item = g.files.get(share);
+      if (!item || !role(item)) return error(404, 'File not found');
+      const describe = (file) => [
+        { type: 'user', role: 'owner', emailAddress: file.account },
+        ...(file.editors ?? []).map((emailAddress) => ({ type: 'user', role: 'writer', emailAddress })),
+        ...(file.viewers ?? []).map((emailAddress) => ({ type: 'user', role: 'reader', emailAddress })),
+        ...(file.anyone ? [{ type: 'anyone', role: file.anyone }] : []),
+        ...file.parents.flatMap((parent) => g.files.has(parent) ? describe(g.files.get(parent)) : []),
+      ];
+      return json({ permissions: describe(item) });
+    }
     if (share && method === 'POST') {
       const file = g.files.get(decodeURIComponent(share));
       if (!file || !role(file)) return error(404, 'File not found');
@@ -374,7 +397,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       driveId: file.driveId,
       appProperties: file.appProperties,
       size: file.data?.length,
-      capabilities: { canEdit: canEdit(file), canAddChildren: file.mimeType === FOLDER && canEdit(file) },
+      capabilities: { canEdit: canEdit(file), canAddChildren: file.mimeType === FOLDER && canEdit(file), canListChildren: file.mimeType === FOLDER },
     });
   }
 
@@ -421,7 +444,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     const result = await call({ action: 'drivePhotoReadGrant', ticket, proof }, env.OUTFIT_DRIVE_READER_KEY);
     if (!result.token) return json({ error: 'denied' });
     const file = state.google.files.get(result.id);
-    if (!file || file.trashed || file.driveId !== result.driveId || file.parents.length !== 1 ||
+    if (!file || !file.data || file.trashed || (file.driveId ?? null) !== result.driveId || file.parents.length !== 1 ||
         file.parents[0] !== result.parent || sha256(file.data) !== result.key) return json({ error: 'photo_invalid' });
     const media = await request('https://www.googleapis.com/drive/v3/files/' + result.id + '?alt=media&supportsAllDrives=true', {
       headers: { Authorization: 'Bearer ' + result.token },
@@ -457,10 +480,11 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     addUser: (email, pw, app_metadata = {}, user_metadata = {}) => (state.users[email] = newUser(pw, app_metadata, user_metadata)).id,
     /** 分享一份新的試算表給 service account。 */
     addBook: (id, title) => (state.books[id] = newBook(title)),
-    addWorkspace(email = OWNER) {
+    addWorkspace(email = OWNER, { personal = false } = {}) {
       const user = state.users[email];
       const account = email.split('@')[0];
-      const driveId = 'workspace-' + account;
+      const rootId = (personal ? 'personal-' : 'workspace-') + account;
+      const driveId = personal ? null : rootId;
       const sheetId = 'workspace-sheet-' + account;
       const writer = { email: account + '-writer@outfit-tests.iam.gserviceaccount.com', privateKey };
       const viewers = Object.fromEntries(['windows', 'mac'].map((device) =>
@@ -469,21 +493,29 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       const folders = Object.fromEntries(['item', 'inspiration', 'wear', 'preview'].map((kind) =>
         [kind, 'workspace-' + account + '-' + kind]));
       const rootOwner = account + '-workspace-admin';
-      state.google.drives.set(driveId, { membersOnly: true });
-      state.google.files.set(driveId, { id: driveId, driveId, mimeType: FOLDER, account: rootOwner,
-        parents: [], editors: [writer.email], viewers: Object.values(viewers), trashed: false });
+      const uploader = personal ? {
+        email: account + '-photos@example.test', clientId: 'test-client',
+        clientSecret: 'test-client-secret', refreshToken: 'test-refresh-' + account,
+      } : undefined;
+      if (uploader) state.google.uploadGrants.set(uploader.refreshToken, {
+        account: uploader.email, scope: DRIVE_FILE, picked: new Set(Object.values(folders)),
+      });
+      else state.google.drives.set(driveId, { membersOnly: true });
+      state.google.files.set(rootId, { id: rootId, driveId, mimeType: FOLDER, account: rootOwner,
+        parents: [], editors: [writer.email, ...(uploader ? [uploader.email] : [])], viewers: Object.values(viewers), trashed: false });
       for (const [name, id] of Object.entries(folders)) {
-        state.google.files.set(id, { id, driveId, name, mimeType: FOLDER, account: rootOwner, parents: [driveId], trashed: false });
+        state.google.files.set(id, { id, driveId, name, mimeType: FOLDER, account: rootOwner, parents: [rootId], trashed: false });
       }
       const previous = user.app_metadata.outfit_sheet || (email === OWNER ? env.OUTFIT_SPREADSHEET_ID : '');
       state.books[sheetId] = state.books[previous] ?? newBook('Outfit ' + account);
       if (email === OWNER) env.OUTFIT_SPREADSHEET_ID = sheetId;
       else if (previous) user.app_metadata.outfit_sheet = sheetId;
       state.google.files.set(sheetId, { id: sheetId, driveId, name: state.books[sheetId].title,
-        mimeType: SPREADSHEET, account: rootOwner, parents: [driveId], trashed: false });
-      const record = { driveId, sheetId, folders, writer, viewers };
+        mimeType: SPREADSHEET, account: rootOwner, parents: [rootId], trashed: false });
+      const location = personal ? { mode: 'folder', rootId, uploader } : { driveId };
+      const record = { ...location, sheetId, folders, writer, viewers };
       env.OUTFIT_WORKSPACES = JSON.stringify({ ...JSON.parse(env.OUTFIT_WORKSPACES ?? '{}'), [user.id]: record });
-      return { ...record, viewerKeys };
+      return { ...record, rootId, driveId, viewerKeys };
     },
     seedLegacyAuthorization(email, root) {
       const token = 'prior-refresh-' + crypto.randomUUID();
@@ -519,7 +551,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   // 一般使用者 amy，綁定自己的試算表 AMYBOOK；另外分享一份還沒人用的 SPAREBOOK，測綁定。
   backend.state.books.AMYBOOK = newBook('Outfit-Amy');
   backend.state.books.SPAREBOOK = newBook('Outfit-Spare');
-  backend.addWorkspace();
+  backend.addWorkspace(undefined, { personal: true });
   backend.userFolder('amy-google', { name: 'Amy 的衣櫃', id: 'folder-link-closet', editors: [SERVICE_ACCOUNT] });
   backend.state.users['amy@outfit.local'] = newUser('outfit-local-test', { outfit_access: 'member', outfit_sheet: 'AMYBOOK' }, { outfit_name: 'Amy' });
   http

@@ -108,7 +108,7 @@ test('GPT 和 Gemini 用各自的檢視者讀 Workspace 預覽，驗證檔案後
   b.state.google.files.set(file.id, file);
   input.photos = [{ id: 'photo1', entityType: 'item', entityId: 'top', role: '主圖', fileId, hash }];
   const claim = (device) => ({ input, workspace: {
-    driveId: workspace.driveId, previewId: workspace.folders.preview, viewerEmail: workspace.viewers[device],
+    rootId: workspace.rootId, driveId: workspace.driveId, previewId: workspace.folders.preview, viewerEmail: workspace.viewers[device],
   } });
   const fresh = () => new AbortController().signal;
   const requests = [];
@@ -222,7 +222,7 @@ test('後端依帳號與裝置派工，版本不符拒收，租約只附唯讀�
   const id = randomUUID();
   const owner = { id: randomUUID(), app_metadata: { outfit_access: 'member' } };
   const workspace = {
-    driveId: 'workspace-root', sheetId: 'workspace-sheet', folders: { preview: 'workspace-previews' },
+    rootId: 'workspace-root', driveId: 'workspace-root', sheetId: 'workspace-sheet', folders: { preview: 'workspace-previews' },
     viewers: { windows: 'windows-viewer', mac: 'mac-viewer' },
   };
   const run = { id, owner_id: owner.id, sheet_id: workspace.sheetId, drive_root: workspace.driveId,
@@ -252,7 +252,7 @@ test('後端依帳號與裝置派工，版本不符拒收，租約只附唯讀�
   const { claim } = await actions.chatDeviceClaim(body, { user: device });
   assert.deepEqual(claim, {
     lease, input: run.input,
-    workspace: { driveId: workspace.driveId, previewId: workspace.folders.preview, viewerEmail: workspace.viewers.windows },
+    workspace: { rootId: workspace.rootId, driveId: workspace.driveId, previewId: workspace.folders.preview, viewerEmail: workspace.viewers.windows },
   });
   assert.equal((await actions.chatDeviceClaim({ ...body, model: 'gemini' }, { user: mac })).claim.workspace.viewerEmail, workspace.viewers.mac);
   assert.equal(transitions.at(-1).p_device, 'mac');
@@ -260,4 +260,23 @@ test('後端依帳號與裝置派工，版本不符拒收，租約只附唯讀�
   stillLinked = false;
   assert.deepEqual(await actions.chatDeviceClaim(body, { user: device }), { claim: null });
   assert.equal(transitions.at(-1).p_action, 'finish');
+});
+
+test('個人 Frank 的兩個檢視者能讀原位置預覽，移出後停止讀取', async () => {
+  const b = createBackend();
+  const workspace = b.addWorkspace(undefined, { personal: true });
+  const { rootId, folders, viewers } = workspace;
+  const file = { id: 'personal-preview-fixture', driveId: null, parents: [folders.preview],
+    mimeType: 'image/jpeg', trashed: false, account: workspace.uploader.email, data: Buffer.from('ffd8ffAA', 'hex') };
+  b.state.google.files.set(file.id, file);
+  const open = workspaceReader(workspace.viewerKeys, b.request);
+  for (const device of ['windows', 'mac']) {
+    const signal = new AbortController().signal;
+    const reader = await open({ rootId, driveId: null, previewId: folders.preview, viewerEmail: viewers[device] }, signal);
+    assert.deepEqual(await reader({ fileId: file.id }, signal), file.data);
+    await assert.rejects(reader({ fileId: b.userFolder() }, signal), { code: 'photo_invalid' });
+  }
+  b.state.google.files.get(folders.preview).parents = [b.userFolder()];
+  await assert.rejects(open({ rootId, driveId: null, previewId: folders.preview, viewerEmail: viewers.windows },
+    new AbortController().signal), { code: 'drive_auth' });
 });

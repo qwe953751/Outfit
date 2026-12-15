@@ -557,6 +557,7 @@ test('授權 Google 只接受帳號的專用工作區，Sheets 按固定 ID 讀�
   assert.deepEqual(me.workspace, {
     folderUrl: 'https://drive.google.com/drive/folders/' + workspace.driveId,
     writerEmail: workspace.writer.email,
+    type: 'shared', requested: false,
   });
   assert.equal(me.drive.mode, 'legacy');
   assert.ok(!JSON.stringify(me).includes('PRIVATE KEY'));
@@ -881,10 +882,76 @@ test('選擇授權 Google 的新帳號等待核准工作區，保留本機使用
   const created = await register({ account: 'amy', password: 'secret1', folder: folderUrl(personal), mode: 'workspace' });
   assert.equal(created.mode, 'workspace');
   assert.equal(created.link, undefined);
-  assert.deepEqual(b.state.users['amy@outfit.local'].app_metadata.outfit_drive, { mode: 'workspace' });
+  assert.deepEqual(b.state.users['amy@outfit.local'].app_metadata.outfit_drive, { mode: 'workspace', requestedRoot: personal });
   const api = session(await login('amy', 'secret1'));
   const me = await api.me();
   assert.equal(me.sheetUrl, '');
   assert.equal(me.workspace, null);
   await assert.rejects(api.linkDrive(folderUrl(personal)), { code: 'drive_settings' });
+});
+
+test('沿用個人 Frank 資料夾時，只有核准的上傳帳號和子資料夾能建立原圖與預覽', async (t) => {
+  const b = createBackend();
+  const workspace = b.addWorkspace(undefined, { personal: true });
+  const root = b.state.google.files.get(workspace.rootId);
+  const book = b.state.google.files.get(workspace.sheetId);
+  const uploaderGrant = b.state.google.uploadGrants.get(workspace.uploader.refreshToken);
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  const frank = session(await login('frank', 'correct-horse'));
+  const previous = b.state.users['frank@outfit.local'].app_metadata;
+  assert.equal((await frank.me()).workspace.type, 'folder');
+  root.anyone = 'writer';
+  await assert.rejects(frank.linkDrive(folderUrl(workspace.rootId)), { code: 'drive_folder' });
+  delete root.anyone;
+  book.anyone = 'reader';
+  await assert.rejects(frank.linkDrive(folderUrl(workspace.rootId)), { code: 'drive_folder' });
+  delete book.anyone;
+  await assert.rejects(frank.linkDrive(folderUrl(b.userFolder())), { code: 'drive_folder_locked' });
+  uploaderGrant.account = 'original-owner@example.test';
+  await assert.rejects(frank.linkDrive(folderUrl(workspace.rootId)), { code: 'drive_auth' });
+  uploaderGrant.account = workspace.uploader.email;
+  uploaderGrant.scope = DRIVE_WRITE;
+  await assert.rejects(frank.linkDrive(folderUrl(workspace.rootId)), { code: 'drive_auth' });
+  uploaderGrant.scope = 'https://www.googleapis.com/auth/drive.file';
+  uploaderGrant.picked.delete(workspace.folders.preview);
+  await assert.rejects(frank.linkDrive(folderUrl(workspace.rootId)), { code: 'drive_auth' });
+  assert.deepEqual(b.state.users['frank@outfit.local'].app_metadata, previous);
+  uploaderGrant.picked.add(workspace.folders.preview);
+
+  const result = await frank.linkDrive(folderUrl(workspace.rootId));
+  assert.equal(result.name, 'Outfit-Frank');
+  const pulled = await frank.pull();
+  await frank.push({ rev: pulled.rev, upserts: { Items: [{ item_id: 'ITM-1', name: '藍外套' }] }, deletes: {} });
+  assert.equal((await frank.pull()).tables.Items[0].name, '藍外套');
+  const image = Buffer.from('ffd8ff0101', 'hex');
+  const key = crypto.createHash('sha256').update(image).digest('hex');
+  const preview = await uploadFile(frank, { kind: 'preview', name: key + '.jpg',
+    blob: new Blob([image]), mimeType: 'image/jpeg', key });
+  const stored = b.state.google.files.get(preview);
+  assert.equal(stored.account, workspace.uploader.email);
+  assert.equal(stored.driveId, null);
+  assert.deepEqual(stored.parents, [workspace.folders.preview]);
+  assert.deepEqual(Buffer.from(await (await downloadFile(frank, preview, key)).arrayBuffer()), image);
+
+  const previewFolder = b.state.google.files.get(workspace.folders.preview);
+  previewFolder.parents = [b.userFolder()];
+  assert.equal(await downloadFile(frank, preview, key), null);
+  await assert.rejects(uploadFile(frank, { kind: 'preview', name: key + '.jpg', blob: new Blob([image]),
+    mimeType: 'image/jpeg', key }), { code: 'drive_folder' });
+  await trashFile(frank, preview, key);
+  assert.equal(stored.trashed, false);
+});
+
+test('名稱、密碼與連結只會提出綁定請求，後端仍要求經核准帳號與根目錄', async (t) => {
+  const b = createBackend();
+  t.mock.method(globalThis, 'fetch', b.browserFetch);
+  const created = await register({ account: 'alex', password: 'local-secret', mode: 'workspace',
+    folder: 'https://drive.google.com/drive/folders/personal-alex' });
+  assert.equal(created.mode, 'workspace');
+  b.addWorkspace('alex@outfit.local', { personal: true });
+  const alex = session(await login('alex', 'local-secret'));
+  const me = await alex.me();
+  assert.equal(me.workspace.requested, true);
+  assert.equal((await alex.linkDrive(me.workspace.folderUrl)).linked, true);
+  assert.equal((await alex.me()).workspace.requested, false);
 });

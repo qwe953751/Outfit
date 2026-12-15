@@ -322,7 +322,7 @@ export function createHandler(env, request = fetch) {
     return {
       linked: Boolean(workspace),
       mode,
-      folderUrl: folderLink(saved.root),
+      folderUrl: folderLink(saved.root || saved.requestedRoot),
       ready: Boolean(workspace) || (mode === 'link' && !usesWorkspace(user) && Boolean(saved.root && saved.sheet && saved.sheet === sheet)),
     };
   }
@@ -500,7 +500,7 @@ export function createHandler(env, request = fetch) {
         }
       }
       const workspace = mode === 'workspace' || mode === 'oauth';
-      const folderId = !workspace && folder ? folderIdFrom(folder) : '';
+      const folderId = folder ? folderIdFrom(folder) : '';
       const sheetId = !workspace && sheet ? sheetIdFrom(sheet) : '';
       if (sheetId) await openBook(sheetId);
       const email = `${id}@${ACCOUNT_DOMAIN}`;
@@ -511,7 +511,8 @@ export function createHandler(env, request = fetch) {
         app_metadata: {
           outfit_access: 'member',
           ...(sheetId ? { outfit_sheet: sheetId } : {}),
-          ...(workspace || folderId ? { outfit_drive: workspace ? { mode: 'workspace' } : { root: folderId, mode: 'link' } } : {}),
+          ...(workspace ? { outfit_drive: { mode: 'workspace', ...(folderId ? { requestedRoot: folderId } : {}) } }
+            : folderId ? { outfit_drive: { root: folderId, mode: 'link' } } : {}),
         },
         user_metadata: { outfit_name: String(name ?? '').trim().slice(0, 20) || id },
       });
@@ -520,7 +521,7 @@ export function createHandler(env, request = fetch) {
       if (!res.ok && /weak_password|password/i.test(code)) throw new Fail('bad_request', '密碼太簡單，請換一個');
       if (!res.ok) throw new Fail('server', `建立帳號失敗（HTTP ${res.status}）`);
       let link;
-      if (folderId) {
+      if (folderId && !workspace) {
         try {
           link = await linkFolderOf(data, '');
         } catch (e) {
@@ -555,7 +556,12 @@ export function createHandler(env, request = fetch) {
         sheetUrl: sheet ? sheetLink(sheet) : '',
         serviceAccount: env('GOOGLE_SHEETS_CLIENT_EMAIL') ?? '',
         drive: driveStatus(user, sheet),
-        workspace: workspace ? { folderUrl: folderLink(workspace.driveId), writerEmail: workspace.writerEmail } : null,
+        workspace: workspace ? {
+          folderUrl: folderLink(workspace.rootId),
+          writerEmail: workspace.writerEmail,
+          type: workspace.driveId ? 'shared' : 'folder',
+          requested: driveOf(user).requestedRoot === workspace.rootId && !workspaces.linked(user),
+        } : null,
         workerEnabled: workersReady(workspace),
       };
     },
@@ -564,8 +570,8 @@ export function createHandler(env, request = fetch) {
       if (code) throw fail('drive_settings', '個人 Google 授權已停用，請從 Outfit 重新選擇「授權 Google」');
       const workspace = workspaces.forUser(user);
       if (!workspace) throw fail('drive_settings', '管理者尚未為此帳號設定 Outfit 專用 Google 工作區');
-      if (folder && folderIdFrom(folder) !== workspace.driveId) {
-        throw fail('drive_folder_locked', '請使用管理者指定的 Outfit 共用雲端硬碟連結');
+      if (folder && folderIdFrom(folder) !== workspace.rootId) {
+        throw fail('drive_folder_locked', '請使用管理者指定的 Outfit 資料夾連結');
       }
       const saved = driveOf(user);
       const previousSheet = sheetOf(user) || saved.sheet;
@@ -579,10 +585,10 @@ export function createHandler(env, request = fetch) {
       const book = await openBook(workspace.sheetId, token, existing);
       await setMeta(user, {
         outfit_sheet: workspace.sheetId,
-        outfit_drive: { mode: 'workspace', root: workspace.driveId, sheet: workspace.sheetId, ...workspace.folders },
+        outfit_drive: { mode: 'workspace', root: workspace.rootId, sheet: workspace.sheetId, ...workspace.folders },
       });
       await revoke(saved.token);
-      return { linked: true, folderUrl: folderLink(workspace.driveId), name: book.title, sheetUrl: book.url };
+      return { linked: true, folderUrl: folderLink(workspace.rootId), name: book.title, sheetUrl: book.url };
     },
 
     /** 只用連結（不授權 Google）：帶資料夾＝第一次綁定或解除後改綁；不帶＝「重新檢查」同一個資料夾。 */

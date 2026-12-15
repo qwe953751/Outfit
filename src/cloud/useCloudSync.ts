@@ -356,8 +356,21 @@ export function useCloudSync(
     void run(async () => {
       if (!getData().cloud?.[profileId]?.loginId) return;
       const { api, started } = connection();
-      const me = await api.me();
-      if (getData().cloud?.[profileId]?.loginId !== started.loginId) return;
+      const stillSignedIn = () => getData().cloud?.[profileId]?.loginId === started.loginId;
+      let me = await api.me();
+      if (!stillSignedIn()) return;
+      if (me.workspace?.requested) {
+        try {
+          await api.linkDrive(me.workspace.folderUrl);
+          if (!stillSignedIn()) return;
+          me = await api.me();
+          notify('Outfit 已連結指定資料夾');
+        } catch (error) {
+          if (lostLogin(error)) throw error;
+          if (stillSignedIn()) notify(error instanceof Error ? error.message : 'Google 資料夾尚未連結');
+        }
+      }
+      if (!stillSignedIn()) return;
       setServiceAccount(me.serviceAccount);
       setWorkspaceSetup({ loginId: started.loginId, workspace: me.workspace ?? null });
       await commit((prev) => applyMe(prev, profileId, me));
