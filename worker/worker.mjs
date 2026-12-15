@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { MAX_PHOTOS, WORKER_VERSION, isDriveId, isPhotoHash, isReaderUrl, validateResult } from '../supabase/functions/outfit-sync/chat-contract.mjs';
+import { MAX_PHOTOS, WORKER_VERSION, isDriveId, isPhotoHash, validateResult } from '../supabase/functions/outfit-sync/chat-contract.mjs';
+import { DRIVE_READ, isServiceEmail, serviceAccountToken } from '../supabase/functions/outfit-sync/google-account.mjs';
 import { runProvider, WorkerError } from './providers.mjs';
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -21,42 +22,81 @@ function imageType(bytes) {
   throw new WorkerError('photo_invalid');
 }
 
-async function checkedPhoto(photo, reader, signal, request) {
-  if (!isDriveId(photo.fileId) || !isPhotoHash(photo.hash)) throw new WorkerError('photo_invalid');
-  const { url, ...ticket } = reader;
-  const downloadSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-  let res;
-  try {
-    res = await request(url, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...ticket, fileId: photo.fileId }), signal: downloadSignal,
-      redirect: 'manual', cache: 'no-store',
-    });
-    if ([302, 303].includes(res.status)) {
-      const redirect = new URL(res.headers.get('location'));
-      if (redirect.origin !== 'https://script.googleusercontent.com' || redirect.pathname !== '/macros/echo' ||
-          redirect.username || redirect.password) throw new WorkerError('photo_invalid');
-      res = await request(redirect.href, { signal: downloadSignal, redirect: 'error', cache: 'no-store' });
+const GOOGLE_DRIVE = 'https://www.googleapis.com/drive/v3';
+const FOLDER = 'application/vnd.google-apps.folder';
+
+export function workspaceReader(keys, request = fetch) {
+  const tokens = new Map(keys.map((key) => [
+    key.email, serviceAccountToken({ credentials: () => key, scope: DRIVE_READ, request }),
+  ]));
+  return async ({ driveId, previewId, viewerEmail } = {}, signal) => {
+    const getToken = tokens.get(viewerEmail);
+    if (!isDriveId(driveId) || !isDriveId(previewId) || !getToken) throw new WorkerError('drive_auth');
+    async function get(path, outer, code) {
+      try {
+        const token = await getToken();
+        const response = await request(GOOGLE_DRIVE + path, {
+          headers: { Authorization: 'Bearer ' + token },
+          redirect: 'error', signal: AbortSignal.any([outer, AbortSignal.timeout(30_000)]),
+        });
+        if (response.ok) return response;
+      } catch {
+        outer.throwIfAborted();
+      }
+      throw new WorkerError(code);
     }
+    const meta = (id, fields, outer, code) => get('/files/' + id + '?fields=' + fields + '&supportsAllDrives=true', outer, code)
+      .then((res) => res.json());
+    const inside = (file, id, parent) => file?.id === id && file.driveId === driveId && file.trashed === false &&
+      file.parents?.length === 1 && file.parents[0] === parent;
+    const [shared, folder] = await Promise.all([
+      get('/drives/' + driveId + '?fields=id,capabilities(canListChildren,canDownload,canEdit,canManageMembers),restrictions(driveMembersOnly)',
+        signal, 'drive_auth').then((res) => res.json()),
+      meta(previewId, 'id,driveId,parents,mimeType,trashed', signal, 'drive_auth'),
+    ]);
+    if (shared.id !== driveId || shared.restrictions?.driveMembersOnly !== true ||
+        shared.capabilities?.canListChildren !== true || shared.capabilities?.canDownload !== true ||
+        shared.capabilities?.canEdit === true || shared.capabilities?.canManageMembers === true ||
+        !inside(folder, previewId, driveId) || folder.mimeType !== FOLDER) throw new WorkerError('drive_auth');
+
+    return async ({ fileId }, outer) => {
+      const file = await meta(fileId, 'id,driveId,parents,trashed,size,mimeType', outer, 'photo_invalid');
+      if (!inside(file, fileId, previewId) || !/^image\/(jpeg|png|webp)$/.test(file.mimeType)) {
+        throw new WorkerError('photo_invalid');
+      }
+      const expected = Number(file.size);
+      if (!Number.isSafeInteger(expected) || expected < 1) throw new WorkerError('photo_invalid');
+      if (expected > MAX_IMAGE_BYTES) throw new WorkerError('photo_limit');
+      const res = await get('/files/' + fileId + '?alt=media&supportsAllDrives=true', outer, 'photo_invalid');
+      if (!res.body) throw new WorkerError('photo_invalid');
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of res.body) {
+        size += chunk.byteLength;
+        if (size > expected) throw new WorkerError('photo_invalid');
+        chunks.push(chunk);
+      }
+      if (size !== expected) throw new WorkerError('photo_invalid');
+      return Buffer.concat(chunks, size);
+    };
+  };
+}
+
+async function workerKeys() {
+  const paths = (process.env.OUTFIT_WORKER_GOOGLE_KEY_FILES ?? '').split(delimiter).filter(Boolean);
+  if (!paths.length || paths.some((path) => !isAbsolute(path))) throw new WorkerError('worker_config');
+  try {
+    const keys = await Promise.all(paths.map(async (path) => {
+      const data = JSON.parse(await readFile(path, 'utf8'));
+      if (data.type !== 'service_account' || !isServiceEmail(data.client_email) ||
+          typeof data.private_key !== 'string') throw new WorkerError('worker_config');
+      return { email: data.client_email, privateKey: data.private_key };
+    }));
+    if (new Set(keys.map((key) => key.email)).size !== keys.length) throw new WorkerError('worker_config');
+    return keys;
   } catch {
-    throw new WorkerError('photo_invalid');
+    throw new WorkerError('worker_config');
   }
-  if (!res.ok || !res.body) throw new WorkerError('photo_invalid');
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of res.body) {
-    size += chunk.byteLength;
-    if (size > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 128) throw new WorkerError('photo_limit');
-    chunks.push(chunk);
-  }
-  let data;
-  try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new WorkerError('photo_invalid'); }
-  if (data.error === 'photo_limit') throw new WorkerError('photo_limit');
-  if (!data.image || typeof data.image !== 'string') throw new WorkerError('photo_invalid');
-  const bytes = Buffer.from(data.image, 'base64');
-  if (bytes.length > MAX_IMAGE_BYTES) throw new WorkerError('photo_limit');
-  if (hashes(bytes) !== photo.hash) throw new WorkerError('photo_invalid');
-  return { bytes, type: imageType(bytes) };
 }
 
 const temporary = async (run) => {
@@ -68,11 +108,14 @@ const temporary = async (run) => {
   }
 };
 
-export async function processClaim(model, { input, reader }, signal, { request = fetch, provider = runProvider } = {}) {
+export async function processClaim(model, { input, workspace }, signal, { openReader, provider = runProvider }) {
   return temporary(async (directory) => {
     const photos = input.photos;
-    if (!isReaderUrl(reader?.url) || !reader.proof || !photos.length) throw new WorkerError('photo_invalid');
+    if (!photos.length || photos.some(({ fileId, hash }) => !isDriveId(fileId) || !isPhotoHash(hash))) {
+      throw new WorkerError('photo_invalid');
+    }
     if (photos.length > MAX_PHOTOS) throw new WorkerError('photo_limit');
+    const read = await openReader(workspace, signal);
     const images = new Array(photos.length);
     let bytes = 0;
     let cursor = 0;
@@ -83,7 +126,9 @@ export async function processClaim(model, { input, reader }, signal, { request =
         while (cursor < photos.length) {
           const index = cursor++;
           const photo = photos[index];
-          const { bytes: content, type: [extension, mimeType] } = await checkedPhoto(photo, reader, jobSignal, request);
+          const content = await read(photo, jobSignal);
+          if (hashes(content) !== photo.hash) throw new WorkerError('photo_invalid');
+          const [extension, mimeType] = imageType(content);
           bytes += content.length;
           if (bytes > MAX_TOTAL_BYTES) throw new WorkerError('photo_limit');
           const name = String(index + 1).padStart(4, '0') + '.' + extension;
@@ -230,7 +275,7 @@ function realtime(api, device, signal, wake, connected) {
   })();
 }
 
-export async function workOffer(api, offer, parent, processJob = processClaim) {
+export async function workOffer(api, offer, parent, processJob) {
   const identity = { runId: offer.runId, model: offer.model };
   const { claim } = await api.call('chatDeviceClaim', { ...identity, offer: offer.offer });
   if (!claim) return false;
@@ -266,14 +311,15 @@ export async function workOffer(api, offer, parent, processJob = processClaim) {
 
 const report = (message) => console.log('[Outfit Worker v' + WORKER_VERSION + '] ' + message);
 const ALLOWED = { windows: ['gpt'], mac: ['gpt', 'gemini'] };
-async function runWorker(device, api, signal) {
+async function runWorker(device, api, signal, openReader) {
   const running = new Map();
   const allowed = ALLOWED[device];
   let loading = false;
   let listening = false;
   const handle = (offer) => {
     if (!offer || signal.aborted || !allowed.includes(offer.model) || running.has(offer.model)) return;
-    const handoff = workOffer(api, offer, signal)
+    const handoff = workOffer(api, offer, signal, (model, claim, jobSignal) =>
+      processClaim(model, claim, jobSignal, { openReader }))
       .then((result) => {
         if (result) report(offer.model + ' ' + (result.error ?? '完成，圖片 ' + result.photoCount + ' 張'));
       })
@@ -311,8 +357,8 @@ async function verify(model) {
     photos: [{ id: 'PROBE-01', entityType: 'item', entityId: 'SWATCH', role: '主圖', fileId: 'synthetic_test_photo', hash: hashes(bytes) }],
     items: [], context: { constraints: [] },
   };
-  const result = await processClaim(model, { input, reader: { url: 'https://script.google.com/macros/s/synthetic/exec', proof: 'synthetic' } }, AbortSignal.timeout(6 * 60_000),
-    { request: async () => Response.json({ image: bytes.toString('base64') }) });
+  const result = await processClaim(model, { input }, AbortSignal.timeout(6 * 60_000),
+    { openReader: async () => async () => bytes });
   if (!/藍|蓝|blue/i.test(result.result.reply) || result.photoCount !== 1 || result.result.proposals.length) {
     throw new WorkerError('model_invalid');
   }
@@ -323,6 +369,11 @@ async function main() {
   const [command, argument] = process.argv.slice(2);
   if (command === '--verify' && ['gpt', 'gemini'].includes(argument)) return verify(argument);
   if (command === '--version') return report('協定版本 ' + WORKER_VERSION);
+  if (command === '--check-workspace') {
+    const [, driveId, previewId, viewerEmail] = process.argv.slice(2);
+    await workspaceReader(await workerKeys())({ driveId, previewId, viewerEmail }, AbortSignal.timeout(60_000));
+    return report('專用工作區檢視權限與預覽資料夾驗證通過');
+  }
   const device = process.env.OUTFIT_WORKER_DEVICE;
   const options = {
     device, url: process.env.OUTFIT_SUPABASE_URL, key: process.env.OUTFIT_SUPABASE_PUBLISHABLE_KEY,
@@ -331,10 +382,11 @@ async function main() {
   if (!Object.hasOwn(ALLOWED, device) || Object.values(options).some((value) => !value)) {
     throw new WorkerError('worker_config');
   }
+  const openReader = workspaceReader(await workerKeys());
   const controller = new AbortController();
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => controller.abort());
   report(device + ' 已啟動｜' + ALLOWED[device].join(' + '));
-  return runWorker(device, workerApi(options), controller.signal);
+  return runWorker(device, workerApi(options), controller.signal, openReader);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

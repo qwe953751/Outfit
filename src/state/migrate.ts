@@ -1,3 +1,4 @@
+import { normalizeDrive } from '../cloud/client.ts';
 import type { AppData, ChatMessage, CloudLink, OutfitFeedback, OutfitProposal, SiteNote, UserProfile, WearLog, Workspace } from '../types';
 import { DEFAULT_PROFILE, demoWorkspace, emptyWorkspace, GUEST_PROFILE, isGuest } from './workspace.ts';
 import { normalizeOutfitPrompt } from './outfitPrompt.ts';
@@ -163,13 +164,12 @@ function toLink(raw: Loose, legacy: boolean): CloudLink {
     // 雲端硬碟連結狀態以後端為準，這裡只是畫面用的快取；格式不對就當作不知道，等下次向後端確認。
     ...(isObject(raw.drive) && typeof raw.drive.linked === 'boolean'
       ? {
-          drive: {
+          drive: normalizeDrive({
             linked: raw.drive.linked,
-            // 只用連結（2026-12-13 起）；舊資料沒有這欄，下次問後端時補上。
-            ...(raw.drive.mode === 'link' || raw.drive.mode === 'oauth' ? { mode: raw.drive.mode } : {}),
+            mode: text(raw.drive.mode),
             folderUrl: text(raw.drive.folderUrl),
             ready: raw.drive.ready === true,
-          },
+          }),
         }
       : {}),
   };

@@ -1,20 +1,9 @@
-/**
- * 假的 Google Sheets、Google 授權（OAuth）、Google 雲端硬碟與 Supabase Auth（含管理 API），只模擬 outfit-sync 與網站用得到的行為。
- * 測試直接呼叫；也可以 `node tests/support/fake-cloud.mjs` 起一個本機後端
- * （帳號 frank 是最高權限、amy 是一般使用者，密碼都是 outfit-local-test；分享給後端的試算表有 BOOK 和 AMYBOOK，其他編號都打不開；
- * Google 授權畫面一律當作 Google 帳號 frank-google 按了同意，它的雲端硬碟有空資料夾 folder-frank-closet，
- * 給新使用者用的空資料夾 folder-newuser-closet，另有一個別人分享給它、只能檢視的 folder-readonly-closet；
- * /quota?account=frank-google&bytes=1 讓它的雲端硬碟變成滿的；
- * 只用連結：Google 帳號 amy-google 的 folder-link-closet 開了「知道連結的任何人＝編輯者」，folder-link-viewonly 只開「檢視者」，
- * /anyone?file=folder-link-viewonly&role=writer 改連結權限，/sa-create?on=1 讓 service account 能自己建檔（預設不能，同正式 Google）），
- * 網站用下面的指令連它（Google 授權畫面會直接同意並導回網站）：
- *   VITE_SUPABASE_URL=http://localhost:5199 \
- *   VITE_GOOGLE_AUTH_URL=http://localhost:5199/google-auth npm run dev
- */
+/** 假 Supabase、Google Sheets 與 Drive。測試可呼叫 createBackend，或在 5199 啟動本機驗收服務。 */
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 import crypto from 'node:crypto';
-import { createHandler, DRIVE_SCOPES } from '../../supabase/functions/outfit-sync/handler.js';
+import { createHandler } from '../../supabase/functions/outfit-sync/handler.js';
+import { DRIVE_READ, DRIVE_WRITE, SHEETS_WRITE } from '../../supabase/functions/outfit-sync/google-account.mjs';
 import { SUPABASE } from '../../src/cloud/client.ts';
 
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
@@ -27,11 +16,10 @@ const OWNER = 'frank@outfit.local';
 /** 和前端用同一把，前端的呼叫才會被接受。 */
 const PUBLISHABLE = SUPABASE.publishableKey;
 const json = (body, status = 200) => Response.json(body, { status });
-const GOOGLE_CLIENT = { id: 'client.test', secret: 'client-secret' };
 const FOLDER = 'application/vnd.google-apps.folder';
 const SPREADSHEET = 'application/vnd.google-apps.spreadsheet';
 const SERVICE_ACCOUNT = 'robot@google.test';
-const s256 = (text) => crypto.createHash('sha256').update(text).digest('base64url');
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
 const newBook = (title) => ({ title, sheets: [{ id: 0, title: '工作表1', rowCount: 1000, cells: [] }], named: [] });
 const newUser = (password, app_metadata = {}, user_metadata = {}) => ({
@@ -47,16 +35,11 @@ export function createBackend({ password = 'correct-horse' } = {}) {
   const state = {
     /** 已分享給 service account 的試算表；不在這裡的編號都打不開。BOOK 是 OUTFIT_SPREADSHEET_ID（Frank 的）。 */
     books: { BOOK: newBook('Outfit-Frank') },
-    /**
-     * 使用者本人的 Google：授權碼、refresh token、存取憑證、雲端硬碟檔案（account 是擁有者，editors／viewers 是分享對象，
-     * 權限沿著上層資料夾繼承；appDataFolder 只有擁有者看得到）、每個帳號的容量上限（bytes，沒設就是不限）。
-     */
-    google: { codes: new Map(), refresh: new Map(), access: new Map(), files: new Map(), uploads: new Map(), quota: new Map() },
+    google: { refresh: new Map(), grants: new Map(), drives: new Map(), files: new Map(), uploads: new Map(), quota: new Map() },
     /** service account 能不能自己建檔：正式 Google 不能（它沒有雲端硬碟空間）。 */
     serviceAccountCanCreate: false,
     /** 測試用：Google Cloud 專案還沒啟用 Drive API。 */
     driveApiOff: false,
-    /** 前端看到的 Google API 網址（本機伺服器模式會改成 http://localhost:5199/google）。 */
     sessions: [],
     /** 換過的 refresh token → 它屬於哪一次登入。 */
     usedRefresh: new Map(),
@@ -134,50 +117,29 @@ export function createBackend({ password = 'correct-horse' } = {}) {
         if (r) r.revoked = true;
         return json({});
       }
-      const type = body.get('grant_type');
-      if (type === 'urn:ietf:params:oauth:grant-type:jwt-bearer') {
-        const [head, claim, signature] = body.get('assertion').split('.');
-        const ok = crypto.verify('RSA-SHA256', Buffer.from(`${head}.${claim}`), publicKey, Buffer.from(signature, 'base64url'));
-        return ok ? json({ access_token: 'google-token' }) : json({}, 400);
-      }
-      if (body.get('client_id') !== GOOGLE_CLIENT.id || body.get('client_secret') !== GOOGLE_CLIENT.secret) return json({ error: 'invalid_client' }, 401);
-      const issue = (refresh) => {
-        const token = `ya29.${crypto.randomUUID()}`;
-        g.access.set(token, refresh);
-        return token;
-      };
-      if (type === 'authorization_code') {
-        const c = g.codes.get(body.get('code'));
-        g.codes.delete(body.get('code'));
-        if (!c || c.redirectUri !== body.get('redirect_uri') || (c.challenge && s256(body.get('code_verifier') ?? '') !== c.challenge)) {
-          return json({ error: 'invalid_grant' }, 400);
-        }
-        const refresh = `1//${crypto.randomUUID()}`;
-        g.refresh.set(refresh, { account: c.account, scope: c.scope, revoked: false });
-        return json({ access_token: issue(refresh), refresh_token: refresh, expires_in: 3599, scope: c.scope, token_type: 'Bearer' });
-      }
-      if (type === 'refresh_token') {
-        const r = g.refresh.get(body.get('refresh_token'));
-        if (!r || r.revoked) return json({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }, 400);
-        const scope = body.get('scope') || r.scope;
-        if (!scope.split(' ').every((entry) => r.scope.split(' ').includes(entry))) {
-          return json({ error: 'invalid_scope' }, 400);
-        }
-        return json({ access_token: issue(body.get('refresh_token')), expires_in: 3599, scope, token_type: 'Bearer' });
-      }
-      return json({ error: 'unsupported_grant_type' }, 400);
+      if (body.get('grant_type') !== 'urn:ietf:params:oauth:grant-type:jwt-bearer') return json({}, 400);
+      const [head, claim, signature] = body.get('assertion').split('.');
+      const ok = crypto.verify('RSA-SHA256', Buffer.from(head + '.' + claim), publicKey, Buffer.from(signature, 'base64url'));
+      const { iss: account, scope, sub } = JSON.parse(Buffer.from(claim, 'base64url').toString());
+      if (!ok || sub) return json({}, 400);
+      const token = crypto.randomUUID();
+      g.grants.set(token, { account, scopes: scope.split(' ') });
+      return json({ access_token: token, expires_in: 3599 });
     }
     if (url.host === 'www.googleapis.com') return drive(url, init, bearer, body);
     if (url.host === 'sheets.googleapis.com') {
       if (state.sheetsDown) return json({}, 503);
-      if (bearer !== 'google-token') return json({}, 401);
+      const grant = state.google.grants.get(bearer);
+      if (!grant) return json({}, 401);
       const id = /^\/v4\/spreadsheets\/([^/:?]+)/.exec(url.pathname)?.[1];
-      // 沒有直接分享給 service account、但它靠連結（或資料夾繼承）能編輯的試算表也打得開。
       const file = state.google.files.get(id);
+      const role = file ? roleOf(file, grant.account) : grant.account === SERVICE_ACCOUNT ? 'writer' : '';
+      if (!role) return json({}, 404);
+      if (url.pathname.endsWith(':batchUpdate') &&
+          (role === 'reader' || !grant.scopes.includes(SHEETS_WRITE))) return json({}, 403);
       if (!state.books[id] && file?.mimeType === SPREADSHEET) {
-        const r = roleOf(file, SERVICE_ACCOUNT);
-        if (r === 'reader') return json({ error: { code: 403, message: 'The caller does not have permission' } }, 403);
-        if (r) state.books[id] = newBook(file.name);
+        if (role === 'reader') return json({}, 403);
+        state.books[id] = newBook(file.name);
       }
       const book = state.books[id];
       if (!book) return json({}, 404);
@@ -275,7 +237,6 @@ export function createBackend({ password = 'correct-horse' } = {}) {
   /** 這個 Google 帳號對檔案的權限：owner／writer／reader／''（看不到）。分享沿著上層資料夾繼承。 */
   function roleOf(f, account, depth = 0) {
     if (!f || depth > 20) return '';
-    if (f.parents?.includes('appDataFolder')) return f.account === account ? 'owner' : '';
     if (f.account === account) return 'owner';
     if (f.editors?.includes(account)) return 'writer';
     // 「知道連結的任何人」：任何登入的 Google 身分（含 service account）拿檔案編號就能用。
@@ -285,7 +246,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
   }
   const used = (account) => [...state.google.files.values()].filter((f) => f.account === account).reduce((n, f) => n + (f.data?.length ?? 0), 0);
 
-  /** 假的 Google 雲端硬碟（完整 drive 權限＋appdata：看得到自己的與分享給自己的檔案）。 */
+  /** Drive API 的工作區 ACL、繼承權限、OAuth scope 與可續傳上傳。 */
   async function drive(url, init, bearer, body) {
     const g = state.google;
     const path = url.pathname;
@@ -317,21 +278,32 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       g.files.set(id, { ...meta, id, data: combined, mimeType: meta.mimeType ?? init.headers?.['Content-Type'], trashed: false });
       return json({ id });
     }
-    const refresh = g.access.get(bearer);
-    const robot = bearer === 'google-token';
-    if (robot && state.driveApiOff) return error(403, 'Google Drive API has not been used in project 1 before or it is disabled.', 'accessNotConfigured');
-    const account = robot ? SERVICE_ACCOUNT : refresh && !g.refresh.get(refresh)?.revoked ? g.refresh.get(refresh).account : null;
-    if (!account) return error(401, 'Invalid Credentials');
-    // 正式 Google：service account 沒有雲端硬碟空間，建立的檔案會算它的，所以建不了。
-    const noSpace = () =>
-      robot && !state.serviceAccountCanCreate
-        ? error(403, 'Service Accounts do not have storage quota. Leverage shared drives, or use OAuth delegation instead.', 'storageQuotaExceeded')
-        : null;
+    const grant = g.grants.get(bearer);
+    if (!grant) return error(401, 'Invalid Credentials');
+    const { account, scopes } = grant;
+    const robot = account === SERVICE_ACCOUNT;
+    if (robot && state.driveApiOff) return error(403, 'Google Drive API is disabled.', 'accessNotConfigured');
+    const canWrite = scopes.includes(DRIVE_WRITE);
+    if (!canWrite && (!scopes.includes(DRIVE_READ) || method !== 'GET')) return error(403, 'insufficient OAuth scope');
+    const noSpace = (parents) => robot && !state.serviceAccountCanCreate && !g.files.get(parents?.[0])?.driveId
+      ? error(403, 'Service Accounts do not have storage quota.', 'storageQuotaExceeded') : null;
     const role = (f) => roleOf(f, account);
     const canEdit = (f) => ['owner', 'writer'].includes(role(f));
+    const driveId = /^\/drive\/v3\/drives\/([^/]+)$/.exec(path)?.[1];
+    if (driveId) {
+      const shared = g.drives.get(driveId);
+      const root = g.files.get(driveId);
+      if (!shared || !role(root)) return error(404, 'Shared drive not found');
+      return json({
+        id: driveId, restrictions: { driveMembersOnly: shared.membersOnly },
+        capabilities: {
+          canAddChildren: canEdit(root), canEdit: canEdit(root), canTrashChildren: canEdit(root),
+          canDownload: true, canListChildren: true, canManageMembers: role(root) === 'owner',
+        },
+      });
+    }
     const parentsOk = (parents = []) => {
       for (const p of parents) {
-        if (p === 'appDataFolder') continue;
         const f = g.files.get(p);
         if (!f || !role(f)) return error(404, `File not found: ${p}.`);
         if (!canEdit(f)) return error(403, 'The user does not have sufficient permissions for this file.', 'insufficientFilePermissions');
@@ -341,33 +313,36 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     if (path === '/upload/drive/v3/files' && method === 'POST') {
       if (url.searchParams.get('uploadType') !== 'resumable') return error(400, 'only resumable');
       const meta = typeof body === 'object' ? body : JSON.parse(body);
-      const bad = parentsOk(meta.parents) ?? noSpace();
+      const bad = parentsOk(meta.parents) ?? noSpace(meta.parents);
       if (bad) return bad;
       const id = crypto.randomUUID();
-      g.uploads.set(id, { ...meta, account, parents: meta.parents ?? ['root'] });
+      g.uploads.set(id, { ...meta, account, driveId: g.files.get(meta.parents?.[0])?.driveId, parents: meta.parents ?? ['root'] });
       return new Response(null, { status: 200, headers: { Location: `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=${id}` } });
     }
     if (path === '/drive/v3/files' && method === 'POST') {
-      const bad = parentsOk(body.parents) ?? noSpace();
+      const bad = parentsOk(body.parents) ?? noSpace(body.parents);
       if (bad) return bad;
       const id = `${body.mimeType === FOLDER ? 'folder' : body.mimeType === SPREADSHEET ? 'sheet' : 'file'}-${crypto.randomUUID()}`;
-      g.files.set(id, { ...body, id, account, parents: body.parents ?? ['root'], trashed: false });
+      g.files.set(id, { ...body, id, account, driveId: g.files.get(body.parents?.[0])?.driveId, parents: body.parents ?? ['root'], trashed: false });
       return json({ id });
     }
     if (path === '/drive/v3/files' && method === 'GET') {
       const q = url.searchParams.get('q') ?? '';
+      const selectedDrive = url.searchParams.get('driveId');
+      if (selectedDrive && (!g.drives.has(selectedDrive) || !role(g.files.get(selectedDrive)))) return error(404, 'Shared drive not found');
       const parent = /'([^']+)' in parents/.exec(q)?.[1];
       const key = /value='([^']+)'/.exec(q)?.[1];
       const name = /name = '([^']+)'/.exec(q)?.[1];
       const mimeType = /mimeType = '([^']+)'/.exec(q)?.[1];
       const files = [...g.files.values()].filter(
         (f) =>
-          role(f) && !f.trashed && f.parents.includes(parent) &&
+          role(f) && !f.trashed && (parent === undefined || f.parents.includes(parent)) &&
+          (!selectedDrive || f.driveId === selectedDrive) &&
           (key === undefined || f.appProperties?.outfit_key === key) &&
           (name === undefined || f.name === name) &&
           (mimeType === undefined || f.mimeType === mimeType)
       );
-      return json({ files: files.map((f) => ({ id: f.id })) });
+      return json({ files: files.map(({ id, mimeType, trashed, parents, driveId }) => ({ id, mimeType, trashed, parents, driveId })) });
     }
     const share = /^\/drive\/v3\/files\/([^/]+)\/permissions$/.exec(path)?.[1];
     if (share && method === 'POST') {
@@ -383,7 +358,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     }
     const id = /^\/drive\/v3\/files\/([^/]+)$/.exec(path)?.[1];
     const file = id && g.files.get(decodeURIComponent(id));
-    if (!file || !role(file)) return error(404, 'File not found');
+    if (!file || !role(file) || (file.driveId && url.searchParams.get('supportsAllDrives') !== 'true')) return error(404, 'File not found');
     if (method === 'PATCH') {
       if (!canEdit(file)) return error(403, 'The user does not have sufficient permissions for this file.', 'insufficientFilePermissions');
       Object.assign(file, typeof body === 'object' ? body : JSON.parse(body));
@@ -396,10 +371,10 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       mimeType: file.mimeType,
       trashed: file.trashed,
       parents: file.parents,
-      spaces: [file.parents.includes('appDataFolder') ? 'appDataFolder' : 'drive'],
+      driveId: file.driveId,
       appProperties: file.appProperties,
       size: file.data?.length,
-      capabilities: { canAddChildren: file.mimeType === FOLDER && canEdit(file) },
+      capabilities: { canEdit: canEdit(file), canAddChildren: file.mimeType === FOLDER && canEdit(file) },
     });
   }
 
@@ -409,8 +384,6 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     GOOGLE_SHEETS_CLIENT_EMAIL: SERVICE_ACCOUNT,
     GOOGLE_SHEETS_PRIVATE_KEY: JSON.stringify(privateKey),
     OUTFIT_SPREADSHEET_ID: 'BOOK',
-    GOOGLE_OAUTH_CLIENT_ID: GOOGLE_CLIENT.id,
-    GOOGLE_OAUTH_CLIENT_SECRET: GOOGLE_CLIENT.secret,
     OUTFIT_TOKEN_KEY: crypto.randomBytes(32).toString('base64'),
     OUTFIT_DRIVE_READER_URL: RELAY_URL,
     OUTFIT_DRIVE_READER_KEY: crypto.randomBytes(32).toString('hex'),
@@ -448,11 +421,12 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     const result = await call({ action: 'drivePhotoReadGrant', ticket, proof }, env.OUTFIT_DRIVE_READER_KEY);
     if (!result.token) return json({ error: 'denied' });
     const file = state.google.files.get(result.id);
-    const media = await request('https://www.googleapis.com/drive/v3/files/' + result.id + '?alt=media', {
+    if (!file || file.trashed || file.driveId !== result.driveId || file.parents.length !== 1 ||
+        file.parents[0] !== result.parent || sha256(file.data) !== result.key) return json({ error: 'photo_invalid' });
+    const media = await request('https://www.googleapis.com/drive/v3/files/' + result.id + '?alt=media&supportsAllDrives=true', {
       headers: { Authorization: 'Bearer ' + result.token },
     });
-    if (!media.ok || file.trashed || !file.parents.includes('appDataFolder') ||
-        file.appProperties?.outfit_key !== result.key) return json({ error: 'photo_invalid' });
+    if (!media.ok) return json({ error: 'photo_invalid' });
     return json({ image: Buffer.from(await media.arrayBuffer()).toString('base64'), mimeType: file.mimeType });
   }
   /** 給前端 client 用的假 fetch：函式網址交給 handler，其他交給假 Supabase。 */
@@ -471,6 +445,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     handler,
     raw: call,
     browserFetch,
+    request,
     /** 登入，回傳 access token；帳號可以只寫「frank」。 */
     login: async (email = OWNER, pw = password) => (await (await request('https://project.test/auth/v1/token?grant_type=password', {
       method: 'POST',
@@ -482,11 +457,42 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     addUser: (email, pw, app_metadata = {}, user_metadata = {}) => (state.users[email] = newUser(pw, app_metadata, user_metadata)).id,
     /** 分享一份新的試算表給 service account。 */
     addBook: (id, title) => (state.books[id] = newBook(title)),
-    /** 使用者在 Google 授權畫面按了同意：回傳授權碼。account 是哪一個 Google 帳號。 */
-    googleCode: ({ redirectUri = 'https://site.test/Outfit/', verifier = '', account = 'frank-google', scope = DRIVE_SCOPES.join(' ') } = {}) => {
-      const code = `4/${crypto.randomUUID()}`;
-      state.google.codes.set(code, { redirectUri, challenge: verifier ? s256(verifier) : '', account, scope });
-      return code;
+    addWorkspace(email = OWNER) {
+      const user = state.users[email];
+      const account = email.split('@')[0];
+      const driveId = 'workspace-' + account;
+      const sheetId = 'workspace-sheet-' + account;
+      const writer = { email: account + '-writer@outfit-tests.iam.gserviceaccount.com', privateKey };
+      const viewers = Object.fromEntries(['windows', 'mac'].map((device) =>
+        [device, account + '-' + device + '@outfit-tests.iam.gserviceaccount.com']));
+      const viewerKeys = Object.values(viewers).map((email) => ({ email, privateKey }));
+      const folders = Object.fromEntries(['item', 'inspiration', 'wear', 'preview'].map((kind) =>
+        [kind, 'workspace-' + account + '-' + kind]));
+      const rootOwner = account + '-workspace-admin';
+      state.google.drives.set(driveId, { membersOnly: true });
+      state.google.files.set(driveId, { id: driveId, driveId, mimeType: FOLDER, account: rootOwner,
+        parents: [], editors: [writer.email], viewers: Object.values(viewers), trashed: false });
+      for (const [name, id] of Object.entries(folders)) {
+        state.google.files.set(id, { id, driveId, name, mimeType: FOLDER, account: rootOwner, parents: [driveId], trashed: false });
+      }
+      const previous = user.app_metadata.outfit_sheet || (email === OWNER ? env.OUTFIT_SPREADSHEET_ID : '');
+      state.books[sheetId] = state.books[previous] ?? newBook('Outfit ' + account);
+      if (email === OWNER) env.OUTFIT_SPREADSHEET_ID = sheetId;
+      else if (previous) user.app_metadata.outfit_sheet = sheetId;
+      state.google.files.set(sheetId, { id: sheetId, driveId, name: state.books[sheetId].title,
+        mimeType: SPREADSHEET, account: rootOwner, parents: [driveId], trashed: false });
+      const record = { driveId, sheetId, folders, writer, viewers };
+      env.OUTFIT_WORKSPACES = JSON.stringify({ ...JSON.parse(env.OUTFIT_WORKSPACES ?? '{}'), [user.id]: record });
+      return { ...record, viewerKeys };
+    },
+    seedLegacyAuthorization(email, root) {
+      const token = 'prior-refresh-' + crypto.randomUUID();
+      state.google.refresh.set(token, { revoked: false });
+      const iv = crypto.randomBytes(12);
+      const cipher = crypto.createCipheriv('aes-256-gcm', Buffer.from(env.OUTFIT_TOKEN_KEY, 'base64'), iv);
+      const ciphertext = Buffer.concat([cipher.update(token, 'utf8'), cipher.final(), cipher.getAuthTag()]);
+      state.users[email].app_metadata.outfit_drive = { root, token: Buffer.concat([iv, ciphertext]).toString('base64') };
+      return token;
     },
     /** 某個 Google 帳號在雲端硬碟裡擁有的檔案（含資料夾）。 */
     driveFiles: (account = 'frank-google') => [...state.google.files.values()].filter((f) => f.account === account),
@@ -513,17 +519,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   // 一般使用者 amy，綁定自己的試算表 AMYBOOK；另外分享一份還沒人用的 SPAREBOOK，測綁定。
   backend.state.books.AMYBOOK = newBook('Outfit-Amy');
   backend.state.books.SPAREBOOK = newBook('Outfit-Spare');
-  // 假 Google 帳號 frank-google 自己建的空資料夾，連結時貼 https://drive.google.com/drive/folders/folder-frank-closet
-  backend.userFolder('frank-google', { name: '我的衣櫃', id: 'folder-frank-closet' });
-  backend.userFolder('frank-google', { name: '新使用者的衣櫃', id: 'folder-newuser-closet' });
-  backend.userFolder('frank-google', { name: '只能檢視的資料夾', id: 'folder-readonly-closet' });
-  backend.state.google.files.get('folder-readonly-closet').account = 'someone-else';
-  backend.state.google.files.get('folder-readonly-closet').viewers = ['frank-google'];
-  // 只用連結：別的 Google 帳號的資料夾，開了「知道連結的任何人」。
-  backend.userFolder('amy-google', { name: 'Amy 的衣櫃', id: 'folder-link-closet' });
-  backend.state.google.files.get('folder-link-closet').anyone = 'writer';
-  backend.userFolder('amy-google', { name: '只開檢視的連結', id: 'folder-link-viewonly' });
-  backend.state.google.files.get('folder-link-viewonly').anyone = 'reader';
+  backend.addWorkspace();
+  backend.userFolder('amy-google', { name: 'Amy 的衣櫃', id: 'folder-link-closet', editors: [SERVICE_ACCOUNT] });
   backend.state.users['amy@outfit.local'] = newUser('outfit-local-test', { outfit_access: 'member', outfit_sheet: 'AMYBOOK' }, { outfit_name: 'Amy' });
   http
     .createServer(async (req, res) => {
@@ -542,15 +539,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           users: Object.fromEntries(Object.entries(users).map(([e, u]) => [e, { ...u.app_metadata, ...(u.app_metadata.outfit_drive ? { outfit_drive: { ...u.app_metadata.outfit_drive, token: u.app_metadata.outfit_drive.token ? '(已加密)' : undefined } } : {}) }])),
           drive: [...google.files.values()].map((f) => ({ id: f.id, account: f.account, name: f.name, parents: f.parents, size: f.data?.length ?? 0, mimeType: f.mimeType, trashed: f.trashed })),
         }));
-      }
-      // 假的 Google 授權畫面：直接當作使用者按了同意，帶著授權碼回到網站。
-      if (req.url.startsWith('/google-auth?')) {
-        const q = new URL(req.url, 'http://localhost').searchParams;
-        const code = backend.googleCode({ redirectUri: q.get('redirect_uri'), account: 'frank-google', scope: q.get('scope') });
-        state.google.codes.get(code).challenge = q.get('code_challenge');
-        res.statusCode = 302;
-        res.setHeader('Location', `${q.get('redirect_uri')}?${new URLSearchParams({ code, state: q.get('state'), scope: q.get('scope') })}`);
-        return res.end();
       }
       if (req.url === '/wipe') return res.end(String((backend.sheet('Items').cells.length = 1)));
       // 讓憑證過期，測自動換新。

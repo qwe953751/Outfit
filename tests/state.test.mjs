@@ -196,7 +196,7 @@ test('v4 升級：沒連結雲端時預設使用者仍對應 frank，但要輸�
 test('雲端硬碟連結狀態每次讀資料都保留；格式不對就丟掉，等後端確認', () => {
   const link = { loginId: 'L1', access: 'a', refresh: 'r', name: 'Outfit-Frank', sheetUrl: 'u', base: {} };
   const migrated = normalizeSnapshot(v4('USR-FRANK', { 'USR-FRANK': link }));
-  const drive = { linked: true, folderUrl: 'https://drive.google.com/drive/folders/F1', ready: true };
+  const drive = { linked: true, mode: 'workspace', folderUrl: 'https://drive.google.com/drive/folders/F1', ready: true };
   const saved = { ...migrated, cloud: { 'USR-FRANK': { ...migrated.cloud['USR-FRANK'], drive } } };
   const json = (v) => JSON.parse(JSON.stringify(v));
   assert.deepEqual(normalizeSnapshot(json(saved)).cloud['USR-FRANK'].drive, drive);
@@ -204,15 +204,15 @@ test('雲端硬碟連結狀態每次讀資料都保留；格式不對就丟掉�
   const ws = saved.workspaces['USR-FRANK'];
   const withIds = { ...saved, workspaces: { ...saved.workspaces, 'USR-FRANK': { ...ws, items: ws.items.map((i) => ({ ...i, photos: i.photos.map((p) => ({ ...p, driveFileId: 'D1', previewFileId: 'P1' })) })) } } };
   assert.equal(normalizeSnapshot(json(withIds)).workspaces['USR-FRANK'].items[0].photos[0].driveFileId, 'D1');
-  // 舊格式沒有 ready：當成還沒設定好，開站問過後端再更新。
-  const older = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: { linked: true, folderUrl: '' } } } };
-  assert.deepEqual(normalizeSnapshot(json(older)).cloud['USR-FRANK'].drive, { linked: true, folderUrl: '', ready: false });
+  // 舊個人授權保留遷移提示，禁止被當成工作區或啟用 Worker。
+  const older = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: { linked: true, mode: 'oauth', folderUrl: '', ready: true } } } };
+  assert.deepEqual(normalizeSnapshot(json(older)).cloud['USR-FRANK'].drive, { linked: false, mode: 'legacy', folderUrl: '', ready: false });
   // 只用連結的帳號：連結方式要留著，重新整理後面板才知道是哪一種。
   const linkOnly = { linked: false, mode: 'link', folderUrl: 'https://drive.google.com/drive/folders/F2', ready: true };
   const withMode = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: linkOnly } } };
   assert.deepEqual(normalizeSnapshot(json(withMode)).cloud['USR-FRANK'].drive, linkOnly);
   const odd = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: { ...linkOnly, mode: 'weird' } } } };
-  assert.equal('mode' in normalizeSnapshot(json(odd)).cloud['USR-FRANK'].drive, false);
+  assert.equal(normalizeSnapshot(json(odd)).cloud['USR-FRANK'].drive.mode, '');
   const broken = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: 'yes' } } };
   assert.equal('drive' in normalizeSnapshot(json(broken)).cloud['USR-FRANK'], false);
 });

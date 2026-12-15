@@ -2,7 +2,7 @@ name: Deploy Outfit Backend
 
 # 部署 Edge Function outfit-sync 到 Supabase 專案 PersionProjects，並給登入帳號 Outfit 權限。
 # 需要 repo secret SUPABASE_ACCESS_TOKEN：只能管理 PersionProjects 的 Supabase access token，
-# 不和 Investment 共用。Google 金鑰、OAuth 用戶端與試算表編號只放在 Supabase 的 Edge Function secrets。
+# 不和 Investment 共用。Google 服務帳號金鑰與工作區設定只放在 Supabase 的 Edge Function secrets。
 on:
   workflow_dispatch:
     inputs:
@@ -53,15 +53,12 @@ jobs:
           for n in GOOGLE_SHEETS_CLIENT_EMAIL GOOGLE_SHEETS_PRIVATE_KEY OUTFIT_SPREADSHEET_ID; do
             grep -qx "$n" <<<"$names" || { echo "::error::PersionProjects 缺少 secret $n"; exit 1; }
           done
-          # 授權 Google 用的三個要一起設；都沒設時只能用「只用連結」（網站的授權選項會停用）。
-          oauth=0
-          for n in GOOGLE_OAUTH_CLIENT_ID GOOGLE_OAUTH_CLIENT_SECRET OUTFIT_TOKEN_KEY; do
-            grep -qx "$n" <<<"$names" && oauth=$((oauth + 1))
-          done
-          if [ "$oauth" = 0 ]; then
-            echo "::warning::還沒設定授權 Google 的 secret，網站只能用「只用連結」"
-          elif [ "$oauth" != 3 ]; then
-            echo "::error::GOOGLE_OAUTH_CLIENT_ID、GOOGLE_OAUTH_CLIENT_SECRET、OUTFIT_TOKEN_KEY 要三個一起設定"; exit 1
+          if grep -qx OUTFIT_WORKSPACES <<<"$names"; then
+            for n in OUTFIT_DRIVE_READER_URL OUTFIT_DRIVE_READER_KEY; do
+              grep -qx "$n" <<<"$names" || { echo "::error::Outfit 工作區的照片傳輸缺少 secret $n"; exit 1; }
+            done
+          else
+            echo "::warning::尚未設定 Outfit 專用工作區，授權 Google 選項會停用"
           fi
 
       - uses: supabase/setup-cli@v1

@@ -1,9 +1,8 @@
-export const WORKER_VERSION = 2;
+export const WORKER_VERSION = 3;
 export const isReaderUrl = (url) => typeof url === 'string' && /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url);
 export const MAX_PHOTOS = 500;
 export const MAX_PROMPT = 1200;
 export const MAX_PROPOSALS = 7;
-export const APPDATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 export const isPhotoHash = (value) => /^[0-9a-f]{64}$/.test(value);
 export const isDriveId = (value) => /^[A-Za-z0-9_-]{10,200}$/.test(value);
 

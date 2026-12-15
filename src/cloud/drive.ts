@@ -1,12 +1,6 @@
 import { CloudError, type DrivePhotoTicket, type session } from './client.ts';
 
-export const GOOGLE = {
-  auth: import.meta.env?.VITE_GOOGLE_AUTH_URL || 'https://accounts.google.com/o/oauth2/v2/auth',
-};
-/** 和後端 DRIVE_SCOPES 相同（tests/cloud.test.mjs 會比對）：整個雲端硬碟，才能在使用者貼上的資料夾裡建檔。 */
-export const DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive', 'https://www.googleapis.com/auth/drive.appdata'];
-
-/** 和後端 folderIdFrom 相同的規則；不是資料夾網址時回空字串，在跳去 Google 授權之前就先擋下來。 */
+/** 和後端 folderIdFrom 使用相同的規則。 */
 export function folderIdFrom(text: string): string {
   const raw = String(text ?? '').trim();
   return (
@@ -20,7 +14,7 @@ const CHUNK_BYTES = 2 * 1024 * 1024;
 type PhotoApi = Pick<ReturnType<typeof session>, 'drivePhotoUploadStart' | 'drivePhotoRead' | 'drivePhotoTrash'>;
 export type PhotoFolder = 'item' | 'inspiration' | 'wear' | 'preview';
 
-export const DRIVE_FULL = '你的 Google 雲端硬碟空間不足，原圖先留在這台；清出空間後，下次同步會自動再傳';
+export const DRIVE_FULL = 'Outfit 工作區的雲端空間不足。原圖先留在這台，清出空間後會在下次同步重傳';
 
 function encodedChunk(bytes: Uint8Array): string {
   let text = '';
@@ -96,60 +90,16 @@ export function originalName(photoId: string, original: Blob, fallback: { name?:
   return `${photoId}.${ext.toLowerCase()}`;
 }
 
-/* ---------- 連結雲端硬碟（Google 授權畫面，授權碼流程＋PKCE） ---------- */
-
-const LINK_KEY = 'outfit-drive-link';
-const base64Url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const random = () => base64Url(crypto.getRandomValues(new Uint8Array(32)));
-
-/** Google 授權完會回到這個網址；必須和 Google Cloud 用戶端設定的「已授權的重新導向 URI」完全一樣。 */
-export const redirectUri = (loc: Pick<Location, 'origin' | 'pathname'> = location) =>
-  `${loc.origin}${loc.pathname.replace(/index\.html$/, '')}`;
-
-/** 記下這次授權要核對的值與要用的資料夾，再把整頁導到 Google 授權畫面。 */
-export async function startDriveLink(
-  clientId: string,
-  owner: { profileId: string; loginId: string; folder?: string }
-): Promise<string> {
-  const state = random();
-  const verifier = random();
-  const challenge = base64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
-  sessionStorage.setItem(LINK_KEY, JSON.stringify({ state, verifier, ...owner }));
-  const params = new URLSearchParams({
-    client_id: clientId,
-    redirect_uri: redirectUri(),
-    response_type: 'code',
-    scope: DRIVE_SCOPES.join(' '),
-    access_type: 'offline',
-    // 每次都要同意畫面，Google 才會再給 refresh token。
-    prompt: 'consent',
-    include_granted_scopes: 'false',
-    state,
-    code_challenge: challenge,
-    code_challenge_method: 'S256',
-  });
-  return `${GOOGLE.auth}?${params}`;
-}
-
-export type DriveReturn =
-  | { kind: 'none' }
-  | { kind: 'cancelled' }
-  | { kind: 'code'; code: string; verifier: string; profileId: string; loginId: string; folder: string };
-
-/** 從 Google 授權畫面回來時讀出授權碼，並把網址上的參數清掉；不是這台這次發起的不理會。 */
-export function takeDriveReturn(): DriveReturn {
+/** 已開啟的舊 OAuth 頁面可能在改版後才返回。清除舊交易與授權碼。 */
+export function clearRetiredDriveReturn(): boolean {
   const params = new URLSearchParams(location.search);
-  const state = params.get('state');
-  const code = params.get('code');
-  if (!state || !(code || params.has('error'))) return { kind: 'none' };
-  const saved = JSON.parse(sessionStorage.getItem(LINK_KEY) || 'null') as
-    | { state: string; verifier: string; profileId: string; loginId: string; folder?: string }
-    | null;
-  sessionStorage.removeItem(LINK_KEY);
-  for (const k of ['code', 'state', 'scope', 'error', 'authuser', 'prompt', 'hd', 'iss']) params.delete(k);
+  const key = 'outfit-drive-link';
+  const pending = sessionStorage.getItem(key);
+  if (!pending) return false;
+  sessionStorage.removeItem(key);
+  if (!params.has('state') || !(params.has('code') || params.has('error'))) return false;
+  for (const name of ['code', 'state', 'scope', 'error', 'authuser', 'prompt', 'hd', 'iss']) params.delete(name);
   const rest = params.toString();
-  history.replaceState(null, '', `${location.pathname}${rest ? `?${rest}` : ''}${location.hash}`);
-  if (!saved || saved.state !== state) return { kind: 'none' };
-  if (!code) return { kind: 'cancelled' };
-  return { kind: 'code', code, verifier: saved.verifier, profileId: saved.profileId, loginId: saved.loginId, folder: saved.folder ?? '' };
+  history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + location.hash);
+  return true;
 }

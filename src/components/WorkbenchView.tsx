@@ -733,6 +733,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             </div>
           </div>
 
+          {workerMode && (
+            <p className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-2 text-[10px] leading-relaxed text-[var(--text-muted)]">
+              送出穿搭問題會將問題、衣櫃紀錄和預覽圖交給 OpenAI GPT 與 Google Gemini。選卡續聊由 GPT 處理。
+            </p>
+          )}
+
           {/* Scrollable Messages — occupies 100% remaining vertical height */}
           <div
             ref={messagesRef}

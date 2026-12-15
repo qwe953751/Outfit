@@ -32,7 +32,7 @@ export interface PhotoRecord {
   role: '主圖' | '細節' | '背面' | '實穿' | '參考主圖';
   /** 原圖在使用者 Google 雲端硬碟的檔案編號；空的表示還在拍照那台、還沒上傳。 */
   driveFileId?: string;
-  /** 給其他裝置顯示用的預覽圖（存在雲端硬碟的 App 專屬空間）。 */
+  /** 給其他裝置顯示用的預覽圖，儲存在 Outfit 工作區的預覽資料夾。 */
   previewFileId?: string;
 }
 
