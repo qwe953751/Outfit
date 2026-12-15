@@ -37,8 +37,8 @@
 | 9 | 使用者 | Google Cloud 專案 `outfit-sheet-sync` → API 和服務 → 程式庫 → 啟用 **Google Drive API**（「只用連結」和「授權 Google」都要；沒啟用時網站會說「還沒啟用 Google Drive API」） | 2026-12-14 核對已啟用 |
 | 10 | 使用者 | （第 10～13 步只有「授權 Google」需要；沒做時網站的授權選項停用，只能用「只用連結」）同專案 → Google Auth Platform（OAuth 同意畫面）：使用者類型「外部」、應用程式名稱 `Outfit`；資料存取加入 `https://www.googleapis.com/auth/drive` 與 `https://www.googleapis.com/auth/drive.appdata`；目標對象按「發布應用程式」改成**正式版**（停在「測試」時 Google 給的授權 7 天就失效）。`drive` 是 Google 列為受限的權限，沒經過 Google 驗證時：授權畫面會顯示「Google 尚未驗證這個應用程式」，要按「進階」→「前往 Outfit」；整個專案一輩子最多 100 個 Google 帳號授權（不能重設）。Outfit 最多 10 個帳號，用得完的機會很低，不申請驗證 | 待做 |
 | 11 | 使用者 | 同專案 → 用戶端 → 建立用戶端 → 網頁應用程式；已授權的重新導向 URI 填 `https://qwe953751.github.io/Outfit/`（本機開發再加 `http://localhost:5188/`） | 2026-12-14 核對既有「Outfit 網站」已設定正式回呼 |
-| 12 | 使用者 | 在 PersionProjects → Edge Functions → Secrets 新增：`GOOGLE_OAUTH_CLIENT_ID`、`GOOGLE_OAUTH_CLIENT_SECRET`（上一步的用戶端 ID 與密鑰）、`OUTFIT_TOKEN_KEY`（在自己的終端機執行 `openssl rand -base64 32` 產生，直接貼進 Secrets，不要留在別處） | 待做 |
-| 13 | 維護者 | 執行 workflow `Deploy Outfit Backend`（必要的 3 個 secret 要在；授權用的 3 個要嘛都設、要嘛都不設），需使用者當次同意；成功後才發布網站 | 待做 |
+| 12 | 使用者 | 在 PersionProjects → Edge Functions → Secrets 新增：`GOOGLE_OAUTH_CLIENT_ID`、`GOOGLE_OAUTH_CLIENT_SECRET`（上一步的用戶端 ID 與密鑰）、`OUTFIT_TOKEN_KEY`（在自己的終端機執行 `openssl rand -base64 32` 產生，直接貼進 Secrets，不要留在別處） | 2026-12-14 設定完成 |
+| 13 | 維護者 | 執行 workflow `Deploy Outfit Backend`（必要的 3 個 secret 要在；授權用的 3 個要嘛都設、要嘛都不設），需使用者當次同意；成功後才發布網站 | 2026-12-15 已部署 v9 並驗證 |
 | 14 | 使用者 | 在自己的 Google 雲端硬碟建一個資料夾（例如「Outfit」），複製它的網址。登入後「切換使用者」→「Google 雲端（試算表與原圖）」貼上網址、按「連結 Google」，在 Google 畫面勾選全部項目。Frank 已綁定的 `Outfit-Frank` 會沿用，資料夾裡只建三個原圖資料夾。每個帳號做一次即可，各裝置共用 | 待做 |
 | 15 | 使用者 | 舊的測試單品「11111」只有縮小版，沒有原圖：刪掉後用手機重新上傳。確認沒問題後，再決定刪除 Supabase bucket `outfit-photos` | 待做 |
 
@@ -52,7 +52,7 @@
 
 使用 `google/drive-reader/Code.gs` 和同目錄 `appsscript.json` 更新既有 Google Apps Script Web App。指令碼僅使用 `script.external_request`。以 64 位小寫十六進位隨機金鑰設定指令碼的 Script Properties 和 PersionProjects Edge Function secrets 的 `OUTFIT_DRIVE_READER_KEY`，並將正式 `/exec` 網址設在後端 `OUTFIT_DRIVE_READER_URL`。既有部署改用新版本時沿用原網址。
 
-依序確認 `/exec` 回應 `{"reader":3}`、未簽名請求被拒、工作台瀏覽器可從其網址送出跨站請求。再用真實帳號驗收 Drive 原圖、預覽、兩個裝置及 Worker 租約，通過後才啟用正式派工和發布相依前端。曾透過 Windows 測到直接呼叫 `www.googleapis.com` 時出現 `ERR_CONNECTION_RESET`，故日常照片同步會從瀏覽器連到指令碼的公開部署網址。
+依序確認 `/exec` 回應 `{"reader":3}`、未簽名請求被拒、工作台瀏覽器可從其網址送出跨站請求。部署後端及驗證傳輸服務後才發布相依前端。用真實帳號驗收 Drive 原圖、預覽、兩個裝置及 Worker 租約，通過後才啟用正式派工。曾透過 Windows 測到直接呼叫 `www.googleapis.com` 時出現 `ERR_CONNECTION_RESET`，故日常照片同步會從瀏覽器連到指令碼的公開部署網址。
 
 ## 其他人要用
 
