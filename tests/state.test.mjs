@@ -85,7 +85,7 @@ test('舊衣櫃升級後保留原資料；共用筆記隨備份還原，拒絕�
   const original = initialAppData();
   const { notes: unusedNotes, ...previous } = original;
   const restored = normalizeSnapshot({ ...previous, schemaVersion: 3 });
-  assert.equal(restored.schemaVersion, 6);
+  assert.equal(restored.schemaVersion, 7);
   assert.deepEqual(restored.workspaces, original.workspaces);
   assert.deepEqual(restored.notes, []);
   const content = {
@@ -130,7 +130,7 @@ test('v2 評價移到當時顯示的搭配版本；再次匯入不會覆蓋各�
   const feedback = { sentiment: 'like', reasons: ['配色協調'], note: '穿搭留存' };
   workspace.proposals = [{ proposalId: 'P1', currentVersion: 2, versions: [{ version: 1 }, { version: 2 }], feedback }];
   const migrated = normalizeSnapshot(old);
-  assert.equal(migrated.schemaVersion, 6);
+  assert.equal(migrated.schemaVersion, 7);
   const proposal = migrated.workspaces[old.currentUserId].proposals[0];
   assert.equal(proposal.versions[0].feedback, undefined);
   assert.deepEqual(proposal.versions[1].feedback, feedback);
@@ -166,7 +166,7 @@ const v4 = (currentUserId, cloud) => ({
 test('v4 升級：登入中的 Frank 繼續登入；沒有帳號的使用者移除；之後每次讀都不變', () => {
   const link = { loginId: 'L1', access: 'a', refresh: 'r', name: 'Outfit-Frank', sheetUrl: 'u', base: {} };
   const migrated = normalizeSnapshot(v4('USR-FRANK', { 'USR-FRANK': link, 'USR-GONE': link }));
-  assert.equal(migrated.schemaVersion, 6);
+  assert.equal(migrated.schemaVersion, 7);
   assert.deepEqual(migrated.profiles.map((p) => p.profileId), ['USR-GUEST', 'USR-FRANK']);
   assert.deepEqual(Object.keys(migrated.cloud), ['USR-FRANK']);
   assert.equal(migrated.currentUserId, 'USR-FRANK');
@@ -196,7 +196,7 @@ test('v4 升級：沒連結雲端時預設使用者仍對應 frank，但要輸�
 test('雲端硬碟連結狀態每次讀資料都保留；格式不對就丟掉，等後端確認', () => {
   const link = { loginId: 'L1', access: 'a', refresh: 'r', name: 'Outfit-Frank', sheetUrl: 'u', base: {} };
   const migrated = normalizeSnapshot(v4('USR-FRANK', { 'USR-FRANK': link }));
-  const drive = { linked: true, folderUrl: 'https://drive.google.com/drive/folders/F1', ready: true };
+  const drive = { linked: true, mode: 'workspace', folderUrl: 'https://drive.google.com/drive/folders/F1', ready: true };
   const saved = { ...migrated, cloud: { 'USR-FRANK': { ...migrated.cloud['USR-FRANK'], drive } } };
   const json = (v) => JSON.parse(JSON.stringify(v));
   assert.deepEqual(normalizeSnapshot(json(saved)).cloud['USR-FRANK'].drive, drive);
@@ -204,15 +204,15 @@ test('雲端硬碟連結狀態每次讀資料都保留；格式不對就丟掉�
   const ws = saved.workspaces['USR-FRANK'];
   const withIds = { ...saved, workspaces: { ...saved.workspaces, 'USR-FRANK': { ...ws, items: ws.items.map((i) => ({ ...i, photos: i.photos.map((p) => ({ ...p, driveFileId: 'D1', previewFileId: 'P1' })) })) } } };
   assert.equal(normalizeSnapshot(json(withIds)).workspaces['USR-FRANK'].items[0].photos[0].driveFileId, 'D1');
-  // 舊格式沒有 ready：當成還沒設定好，開站問過後端再更新。
-  const older = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: { linked: true, folderUrl: '' } } } };
-  assert.deepEqual(normalizeSnapshot(json(older)).cloud['USR-FRANK'].drive, { linked: true, folderUrl: '', ready: false });
+  // 舊個人授權保留遷移提示，禁止被當成工作區或啟用 Worker。
+  const older = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: { linked: true, mode: 'oauth', folderUrl: '', ready: true } } } };
+  assert.deepEqual(normalizeSnapshot(json(older)).cloud['USR-FRANK'].drive, { linked: false, mode: 'legacy', folderUrl: '', ready: false });
   // 只用連結的帳號：連結方式要留著，重新整理後面板才知道是哪一種。
   const linkOnly = { linked: false, mode: 'link', folderUrl: 'https://drive.google.com/drive/folders/F2', ready: true };
   const withMode = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: linkOnly } } };
   assert.deepEqual(normalizeSnapshot(json(withMode)).cloud['USR-FRANK'].drive, linkOnly);
   const odd = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: { ...linkOnly, mode: 'weird' } } } };
-  assert.equal('mode' in normalizeSnapshot(json(odd)).cloud['USR-FRANK'].drive, false);
+  assert.equal(normalizeSnapshot(json(odd)).cloud['USR-FRANK'].drive.mode, '');
   const broken = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: 'yes' } } };
   assert.equal('drive' in normalizeSnapshot(json(broken)).cloud['USR-FRANK'], false);
 });

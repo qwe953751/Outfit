@@ -51,7 +51,7 @@ export function demoWorkspace(): Workspace {
 
 export function initialAppData(): AppData {
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     savedAt: '',
     currentUserId: GUEST_PROFILE.profileId,
     profiles: [GUEST_PROFILE],

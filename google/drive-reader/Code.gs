@@ -1,7 +1,7 @@
 const API = 'https://nnypwnvxpktylkptdnzu.supabase.co/functions/v1/outfit-sync';
 const DRIVE = 'https://www.googleapis.com/drive/v3/files/';
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DRIVE_ID = /^[A-Za-z0-9_-]{10,200}$/;
 
 function json(value) {
   return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
@@ -21,33 +21,14 @@ function fetchJson(url, options) {
 }
 
 function doGet() {
-  return json({ reader: 3 });
+  return json({ reader: 4 });
 }
 
 function doPost(event) {
   try {
     if (!event?.postData?.contents || event.contentLength > BROWSER_POST_MAX) return json({ error: 'bad_request' });
     const body = JSON.parse(event.postData.contents);
-    if (body?.ticket !== undefined) return browserRequest(body);
-    if (event.contentLength > 2048) return json({ error: 'bad_request' });
-    const { runId, lease, device, model, proof, fileId } = body;
-    if (typeof runId !== 'string' || !UUID.test(runId) || typeof lease !== 'string' || !UUID.test(lease) ||
-        !['windows', 'mac'].includes(device) || !['gpt', 'gemini'].includes(model) ||
-        typeof fileId !== 'string' || !/^[A-Za-z0-9_-]{10,200}$/.test(fileId) ||
-        typeof proof !== 'string' || !/^[0-9a-f]{64}$/.test(proof)) return json({ error: 'bad_request' });
-    const secret = scriptKey();
-    if (!secret || !/^[0-9a-f]{64}$/.test(secret)) return json({ error: 'not_ready' });
-    const signature = signatureFor([runId, model, device, lease].join(':'), secret);
-    if (!constantTimeEqual(signature, proof)) return json({ error: 'denied' });
-
-    const grant = fetchJson(API, {
-      method: 'post', contentType: 'application/json',
-      headers: { Authorization: 'Bearer ' + secret },
-      payload: JSON.stringify({ action: 'chatPhotoReadGrant', runId, lease, device, model, fileId }),
-    });
-    if (!grant?.token || grant.fileId !== fileId) return json({ error: 'denied' });
-
-    return readPreview(fileId, grant.token);
+    return body?.ticket !== undefined ? browserRequest(body) : json({ error: 'bad_request' });
   } catch {
     return json({ error: 'photo_invalid' });
   }
@@ -71,8 +52,11 @@ function browserRead(body, command, secret) {
     headers: { Authorization: 'Bearer ' + secret },
     payload: JSON.stringify({ action: 'drivePhotoReadGrant', ticket: body.ticket, proof: body.proof }),
   });
-  if (!grant?.token || grant.id !== command.id || grant.key !== command.key) return json({ error: 'denied' });
-  return readPreview(command.id, grant.token, command.key);
+  if (!grant?.token || grant.id !== command.id || grant.key !== command.key ||
+      grant.driveId !== command.driveId || grant.parent !== command.parent || ![grant.id, grant.driveId, grant.parent].every((id) => DRIVE_ID.test(id))) {
+    return json({ error: 'denied' });
+  }
+  return readPreview(grant);
 }
 
 function browserUpload(body, command) {
@@ -126,20 +110,23 @@ function browserRequest(body) {
   }
 }
 
-function readPreview(fileId, token, key) {
+function readPreview({ id, token, key, driveId, parent }) {
   const auth = { Authorization: 'Bearer ' + token };
-  const file = DRIVE + encodeURIComponent(fileId);
-  const meta = fetchJson(file + '?fields=id,spaces,trashed,size,mimeType,appProperties', { headers: auth });
-  if (meta?.id !== fileId || !meta.spaces?.includes('appDataFolder') || meta.trashed ||
-      (key && meta.appProperties?.outfit_key !== key) ||
+  const file = DRIVE + encodeURIComponent(id);
+  const meta = fetchJson(file + '?fields=id,driveId,parents,trashed,size,mimeType&supportsAllDrives=true', { headers: auth });
+  if (meta?.id !== id || meta.driveId !== driveId || meta.parents?.length !== 1 || meta.parents[0] !== parent ||
+      meta.trashed !== false ||
       !/^image\/(jpeg|png|webp)$/.test(meta.mimeType)) return json({ error: 'photo_invalid' });
   const size = Number(meta.size);
   if (!(size > 0 && size <= MAX_IMAGE_BYTES)) return json({ error: 'photo_limit' });
-  const response = UrlFetchApp.fetch(file + '?alt=media', {
+  const response = UrlFetchApp.fetch(file + '?alt=media&supportsAllDrives=true', {
     method: 'get', headers: auth, followRedirects: false, muteHttpExceptions: true,
   });
   if (response.getResponseCode() !== 200) return json({ error: 'photo_invalid' });
   const bytes = response.getContent();
   if (bytes.length !== size) return json({ error: 'photo_invalid' });
-  return json({ image: Utilities.base64Encode(bytes), ...(key ? { mimeType: meta.mimeType } : {}) });
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)
+    .map((byte) => (byte & 255).toString(16).padStart(2, '0')).join('');
+  if (!constantTimeEqual(digest, key)) return json({ error: 'photo_invalid' });
+  return json({ image: Utilities.base64Encode(bytes), mimeType: meta.mimeType });
 }

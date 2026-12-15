@@ -1,7 +1,7 @@
 import type { AppData, CloudLink, UserProfile, Workspace } from '../types';
 import { demoWorkspace, emptyWorkspace, GUEST_PROFILE, isGuest, nextId, removeDemoContent } from '../state/workspace.ts';
 import { emptyRows } from './rows.ts';
-import type { DirectoryEntry, LoginResult, Me } from './client';
+import { normalizeDrive, type DirectoryEntry, type LoginResult, type Me } from './client.ts';
 
 /**
  * 使用者與帳號：
@@ -72,7 +72,7 @@ export function signIn(prev: AppData, result: LoginResult): AppData {
     email: result.email,
     role: result.role,
     workerEnabled: result.workerEnabled === true,
-    ...(result.drive ? { drive: result.drive } : {}),
+    ...(result.drive ? { drive: normalizeDrive(result.drive) } : {}),
     access: result.access,
     refresh: result.refresh,
     loginId: crypto.randomUUID(),
@@ -84,7 +84,7 @@ export function signIn(prev: AppData, result: LoginResult): AppData {
 export function applyMe(prev: AppData, profileId: string, me: Me): AppData {
   const link = prev.cloud?.[profileId];
   if (!link) return prev;
-  return withSheet(prev, profileId, { ...link, role: me.role, workerEnabled: me.workerEnabled === true, ...(me.drive ? { drive: me.drive } : {}) }, { name: '', sheetUrl: me.sheetUrl });
+  return withSheet(prev, profileId, { ...link, role: me.role, workerEnabled: me.workerEnabled === true, ...(me.drive ? { drive: normalizeDrive(me.drive) } : {}) }, { name: '', sheetUrl: me.sheetUrl });
 }
 
 /** 連結或解除這位使用者的 Google 雲端硬碟。 */
