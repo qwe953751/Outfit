@@ -4,10 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { MAX_PHOTOS, WORKER_VERSION, isDriveId, isPhotoHash, validateResult } from '../supabase/functions/outfit-sync/chat-contract.mjs';
+import { MAX_PHOTOS, WORKER_VERSION, isDriveId, isPhotoHash, isReaderUrl, validateResult } from '../supabase/functions/outfit-sync/chat-contract.mjs';
 import { runProvider, WorkerError } from './providers.mjs';
 
-const GOOGLE_DRIVE = 'https://www.googleapis.com/drive/v3/files/';
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 48 * 1024 * 1024;
 const MODEL_TIMEOUT = 5 * 60_000;
@@ -22,21 +21,40 @@ function imageType(bytes) {
   throw new WorkerError('photo_invalid');
 }
 
-async function checkedPhoto(photo, token, signal, request) {
+async function checkedPhoto(photo, reader, signal, request) {
   if (!isDriveId(photo.fileId) || !isPhotoHash(photo.hash)) throw new WorkerError('photo_invalid');
-  const res = await request(GOOGLE_DRIVE + encodeURIComponent(photo.fileId) + '?alt=media', {
-    headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
-    redirect: 'error', cache: 'no-store',
-  }).catch(() => { throw new WorkerError('photo_invalid'); });
+  const { url, ...ticket } = reader;
+  const downloadSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+  let res;
+  try {
+    res = await request(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...ticket, fileId: photo.fileId }), signal: downloadSignal,
+      redirect: 'manual', cache: 'no-store',
+    });
+    if ([302, 303].includes(res.status)) {
+      const redirect = new URL(res.headers.get('location'));
+      if (redirect.origin !== 'https://script.googleusercontent.com' || redirect.pathname !== '/macros/echo' ||
+          redirect.username || redirect.password) throw new WorkerError('photo_invalid');
+      res = await request(redirect.href, { signal: downloadSignal, redirect: 'error', cache: 'no-store' });
+    }
+  } catch {
+    throw new WorkerError('photo_invalid');
+  }
   if (!res.ok || !res.body) throw new WorkerError('photo_invalid');
   const chunks = [];
   let size = 0;
   for await (const chunk of res.body) {
     size += chunk.byteLength;
-    if (size > MAX_IMAGE_BYTES) throw new WorkerError('photo_limit');
+    if (size > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 128) throw new WorkerError('photo_limit');
     chunks.push(chunk);
   }
-  const bytes = Buffer.concat(chunks);
+  let data;
+  try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new WorkerError('photo_invalid'); }
+  if (data.error === 'photo_limit') throw new WorkerError('photo_limit');
+  if (!data.image || typeof data.image !== 'string') throw new WorkerError('photo_invalid');
+  const bytes = Buffer.from(data.image, 'base64');
+  if (bytes.length > MAX_IMAGE_BYTES) throw new WorkerError('photo_limit');
   if (hashes(bytes) !== photo.hash) throw new WorkerError('photo_invalid');
   return { bytes, type: imageType(bytes) };
 }
@@ -50,10 +68,10 @@ const temporary = async (run) => {
   }
 };
 
-export async function processClaim(model, { input, drive }, signal, { request = fetch, provider = runProvider } = {}) {
+export async function processClaim(model, { input, reader }, signal, { request = fetch, provider = runProvider } = {}) {
   return temporary(async (directory) => {
     const photos = input.photos;
-    if (!drive?.token || !photos.length) throw new WorkerError('photo_invalid');
+    if (!isReaderUrl(reader?.url) || !reader.proof || !photos.length) throw new WorkerError('photo_invalid');
     if (photos.length > MAX_PHOTOS) throw new WorkerError('photo_limit');
     const images = new Array(photos.length);
     let bytes = 0;
@@ -65,7 +83,7 @@ export async function processClaim(model, { input, drive }, signal, { request = 
         while (cursor < photos.length) {
           const index = cursor++;
           const photo = photos[index];
-          const { bytes: content, type: [extension, mimeType] } = await checkedPhoto(photo, drive.token, jobSignal, request);
+          const { bytes: content, type: [extension, mimeType] } = await checkedPhoto(photo, reader, jobSignal, request);
           bytes += content.length;
           if (bytes > MAX_TOTAL_BYTES) throw new WorkerError('photo_limit');
           const name = String(index + 1).padStart(4, '0') + '.' + extension;
@@ -293,8 +311,8 @@ async function verify(model) {
     photos: [{ id: 'PROBE-01', entityType: 'item', entityId: 'SWATCH', role: '主圖', fileId: 'synthetic_test_photo', hash: hashes(bytes) }],
     items: [], context: { constraints: [] },
   };
-  const result = await processClaim(model, { input, drive: { token: 'synthetic-verification' } }, AbortSignal.timeout(6 * 60_000),
-    { request: async () => new Response(bytes) });
+  const result = await processClaim(model, { input, reader: { url: 'https://script.google.com/macros/s/synthetic/exec', proof: 'synthetic' } }, AbortSignal.timeout(6 * 60_000),
+    { request: async () => Response.json({ image: bytes.toString('base64') }) });
   if (!/藍|蓝|blue/i.test(result.result.reply) || result.photoCount !== 1 || result.result.proposals.length) {
     throw new WorkerError('model_invalid');
   }

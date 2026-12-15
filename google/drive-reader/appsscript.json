@@ -1,0 +1,8 @@
+{
+  "timeZone": "Asia/Taipei",
+  "runtimeVersion": "V8",
+  "exceptionLogging": "NONE",
+  "oauthScopes": [
+    "https://www.googleapis.com/auth/script.external_request"
+  ]
+}

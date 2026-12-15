@@ -1,6 +1,6 @@
 import {
   APPDATA_SCOPE, MAX_PHOTOS, MAX_PROMPT, WORKER_VERSION, consensusIndices,
-  isDriveId, isPhotoHash, validateResult, validateSlots,
+  isDriveId, isPhotoHash, isReaderUrl, validateResult, validateSlots,
 } from './chat-contract.mjs';
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -25,8 +25,25 @@ const retryable = {
 };
 
 export const isDeviceAction = (action) => DEVICE_ACTIONS.includes(action);
+export const readerKey = (env) => env('OUTFIT_DRIVE_READER_KEY') ?? '';
 export const workerEnabled = (env) => env('OUTFIT_WORKER_ENABLED') === 'true' &&
+  isReaderUrl(env('OUTFIT_DRIVE_READER_URL')) && /^[0-9a-f]{64}$/.test(readerKey(env)) &&
   ['GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', 'OUTFIT_TOKEN_KEY'].every((name) => Boolean(env(name)));
+
+const utf8 = (text) => new TextEncoder().encode(text);
+export async function readerProof(secret, ids) {
+  const key = await crypto.subtle.importKey('raw', utf8(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const value = await crypto.subtle.sign('HMAC', key, utf8(ids.join(':')));
+  return [...new Uint8Array(value)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export function readerAuthorized(authorization, secret) {
+  const expected = 'Bearer ' + secret;
+  if (typeof authorization !== 'string' || authorization.length !== expected.length) return false;
+  let difference = 0;
+  for (let index = 0; index < expected.length; index++) difference |= authorization.charCodeAt(index) ^ expected.charCodeAt(index);
+  return difference === 0;
+}
 
 export function appDataGrant(grant) {
   const scope = String(grant?.scope ?? '').trim();
@@ -109,7 +126,38 @@ export function buildChatInput(body, tables, fail) {
   };
 }
 
-export function createChatActions({ env, supabase, supabaseJson, readBook, fail, driveOf, sheetOf, admin, googleGrant, unseal }) {
+export function createPreviewGrant({ driveOf, googleGrant, unseal, fail }) {
+  const grants = new Map();
+  const readGrant = async (user) => {
+    const sealed = driveOf(user).token;
+    const stored = grants.get(user.id);
+    if (stored?.sealed === sealed && stored.until > Date.now()) return stored.promise;
+    if (grants.size >= 32) grants.delete(grants.keys().next().value);
+    const promise = fetchAppDataGrant(sealed);
+    const entry = { sealed, until: Date.now() + 30_000, promise };
+    grants.set(user.id, entry);
+    try {
+      const grant = await promise;
+      entry.until = Date.now() + Math.min(180, grant.expiresIn - 25) * 1000;
+      return grant;
+    } catch (error) {
+      if (grants.get(user.id) === entry) grants.delete(user.id);
+      throw error;
+    }
+  };
+  const fetchAppDataGrant = async (sealed) => {
+    const raw = await googleGrant({
+      grant_type: 'refresh_token', refresh_token: await unseal(sealed), scope: APPDATA_SCOPE,
+    }).catch((error) => { throw fail(error?.code === 'drive_auth' ? 'drive_auth' : 'drive_scope',
+      error?.code === 'drive_auth' ? retryable.drive_auth : retryable.drive_scope); });
+    const grant = appDataGrant(raw);
+    if (!grant) throw fail('drive_scope', retryable.drive_scope);
+    return grant;
+  };
+  return readGrant;
+}
+
+export function createChatActions({ env, supabase, supabaseJson, readBook, fail, driveOf, sheetOf, admin, readGrant }) {
   const enabled = () => {
     if (!workerEnabled(env)) throw fail('worker_disabled', '訂閱 Worker 尚未啟用');
   };
@@ -128,15 +176,12 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
   const getRun = async (id) => (await rows('runs', { id: eq(requireId(id)) }))[0];
   const getJobs = (id) => rows('jobs', { run_id: eq(id) });
   const sameBinding = (run, user) => run && run.sheet_id === sheetOf(user) && run.drive_root === driveOf(user).root;
-  const readGrant = async (user) => {
-    const raw = await googleGrant({
-      grant_type: 'refresh_token', refresh_token: await unseal(driveOf(user).token), scope: APPDATA_SCOPE,
-    }).catch((error) => { throw fail(error?.code === 'drive_auth' ? 'drive_auth' : 'drive_scope',
-      error?.code === 'drive_auth' ? retryable.drive_auth : retryable.drive_scope); });
-    const grant = appDataGrant(raw);
-    if (!grant) throw fail('drive_scope', retryable.drive_scope);
-    return grant;
-  };
+  async function linkedOwner(run) {
+    const { res, data: owner } = await admin('/users/' + encodeURIComponent(run.owner_id));
+    if (!res.ok || !['owner', 'member'].includes(owner?.app_metadata?.outfit_access) ||
+        !sameBinding(run, owner) || !driveOf(owner).token) throw fail('drive_auth', retryable.drive_auth);
+    return owner;
+  }
 
   function checkDevice(body, user) {
     enabled();
@@ -212,17 +257,36 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
       if (!job) return { claim: null };
       try {
         const run = await getRun(id);
-        const { res, data: owner } = await admin('/users/' + encodeURIComponent(run.owner_id));
-        if (!res.ok || !['owner', 'member'].includes(owner?.app_metadata?.outfit_access) ||
-            !sameBinding(run, owner) || !driveOf(owner).token) throw fail('drive_auth', retryable.drive_auth);
-        const drive = await readGrant(owner);
-        return { claim: { lease: job.lease, input: run.input, drive } };
+        await linkedOwner(run);
+        const proof = await readerProof(readerKey(env), [id, model, device, job.lease]);
+        const reader = { url: env('OUTFIT_DRIVE_READER_URL'), runId: id, model, device, lease: job.lease, proof };
+        return { claim: { lease: job.lease, input: run.input, reader } };
       } catch (error) {
         await transition('finish', id, model, device, job.lease, {
           p_error: retryable[error?.code] ?? '照片授權暫時無法使用',
         });
         return { claim: null };
       }
+    },
+
+    // Apps Script can exchange a live lease for a Drive credential. The worker never calls this route with its own credentials.
+    async chatPhotoReadGrant(body, { authorization }) {
+      if (!workerEnabled(env) || !readerAuthorized(authorization, readerKey(env))) {
+        throw fail('auth', '照片讀取服務無法驗證');
+      }
+      const [id, model] = identity(body);
+      const lease = requireId(body.lease);
+      if (!['windows', 'mac'].includes(body.device) || !isDriveId(body.fileId)) throw fail('bad_request', '照片識別碼無效');
+      const job = (await getJobs(id)).find((entry) => entry.model === model && entry.device === body.device);
+      if (job?.state !== 'working' || job.lease !== lease || !(Date.parse(job.wake_at) > Date.now())) {
+        throw fail('forbidden', '照片已不在有效租約內');
+      }
+      const run = await getRun(id);
+      if (!run || !(Date.parse(run.deadline) > Date.now()) || !run.input.photos.some((photo) => photo.fileId === body.fileId)) {
+        throw fail('forbidden', '照片不在本輪清單');
+      }
+      const grant = await readGrant(await linkedOwner(run));
+      return { token: grant.token, fileId: body.fileId };
     },
 
     async chatDeviceRenew(body, { user }) {

@@ -1,11 +1,6 @@
-import { CloudError, type DriveGrant } from './client.ts';
+import { CloudError, type DrivePhotoTicket, type session } from './client.ts';
 
-/**
- * 瀏覽器直接和 Google 雲端硬碟往來：原圖上傳、預覽圖上傳與下載、刪除時移到垃圾桶。
- * 憑證由後端 driveAccess 發（使用者本人的授權），原圖存在他自己的雲端硬碟、佔他自己的容量，不經過 Supabase。
- */
 export const GOOGLE = {
-  api: import.meta.env?.VITE_GOOGLE_API_URL || 'https://www.googleapis.com',
   auth: import.meta.env?.VITE_GOOGLE_AUTH_URL || 'https://accounts.google.com/o/oauth2/v2/auth',
 };
 /** 和後端 DRIVE_SCOPES 相同（tests/cloud.test.mjs 會比對）：整個雲端硬碟，才能在使用者貼上的資料夾裡建檔。 */
@@ -20,89 +15,75 @@ export function folderIdFrom(text: string): string {
     (/^[A-Za-z0-9_-]{20,}$/.test(raw) ? raw : '')
   );
 }
-/** 預覽圖放在 App 專屬空間：使用者在雲端硬碟看不到，不會和原圖混在一起。 */
-export const PREVIEW_SPACE = 'appDataFolder';
+const CHUNK_BYTES = 2 * 1024 * 1024;
 
-export type DriveAccess = Extract<DriveGrant, { linked: true }> & { expiresAt: number };
+type PhotoApi = Pick<ReturnType<typeof session>, 'drivePhotoUploadStart' | 'drivePhotoRead' | 'drivePhotoTrash'>;
+export type PhotoFolder = 'item' | 'inspiration' | 'wear' | 'preview';
 
-const failed = (status: number, what: string) =>
-  status === 401
-    ? new CloudError('drive_expired', 'Google 雲端硬碟憑證過期')
-    : status === 429 || status >= 500
-      ? new CloudError('busy', 'Google 雲端硬碟忙碌中，稍後會再試')
-      : new CloudError('drive', `${what}失敗（HTTP ${status}）`);
-
-/** 使用者自己的雲端硬碟滿了：Google 回 403，理由是 storageQuotaExceeded。 */
 export const DRIVE_FULL = '你的 Google 雲端硬碟空間不足，原圖先留在這台；清出空間後，下次同步會自動再傳';
-async function uploadFailed(res: Response, what: string): Promise<CloudError> {
-  if (res.status === 403) {
-    const reason = ((await res.json().catch(() => ({}))) as { error?: { errors?: { reason?: string }[] } }).error?.errors?.[0]?.reason;
-    if (reason === 'storageQuotaExceeded') return new CloudError('drive_full', DRIVE_FULL);
-  }
-  return failed(res.status, what);
+
+function encodedChunk(bytes: Uint8Array): string {
+  let text = '';
+  for (let offset = 0; offset < bytes.length; offset += 8192) text += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+  return btoa(text);
 }
 
-async function send(url: string, init: RequestInit = {}): Promise<Response> {
+async function relay(ticket: DrivePhotoTicket, body: Record<string, unknown> = {}) {
+  let data: { error?: string; offset?: number; id?: string; image?: string; mimeType?: string };
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 120_000);
   try {
-    return await fetch(url, { ...init, cache: 'no-store' });
+    const res = await fetch(ticket.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      credentials: 'omit',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+      body: JSON.stringify({ ticket: ticket.ticket, proof: ticket.proof, ...body }),
+      signal: abort.signal,
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    data = await res.json();
   } catch {
-    throw new CloudError('network', navigator.onLine === false ? '目前沒有網路' : '連不到 Google 雲端硬碟');
+    throw new CloudError('network', '連不到 Google 照片傳輸服務');
+  } finally {
+    clearTimeout(timer);
   }
-}
-const auth = (access: DriveAccess, headers: Record<string, string> = {}) => ({ Authorization: `Bearer ${access.token}`, ...headers });
-
-/** 用照片內容編號找已經傳過的檔案（上傳到一半斷線、重試時不會多一份）。 */
-export async function findFile(access: DriveAccess, parent: string, key: string): Promise<string | undefined> {
-  const q = `appProperties has { key='outfit_key' and value='${key}' } and '${parent}' in parents and trashed = false`;
-  const params = new URLSearchParams({
-    q,
-    spaces: parent === PREVIEW_SPACE ? PREVIEW_SPACE : 'drive',
-    fields: 'files(id)',
-    pageSize: '1',
-    // 使用者的資料夾可能在共用雲端硬碟裡。
-    supportsAllDrives: 'true',
-    includeItemsFromAllDrives: 'true',
-  });
-  const res = await send(`${GOOGLE.api}/drive/v3/files?${params}`, { headers: auth(access) });
-  if (!res.ok) throw failed(res.status, '查詢雲端硬碟');
-  return ((await res.json()) as { files?: { id: string }[] }).files?.[0]?.id;
+  if (data.error === 'drive_full') throw new CloudError('drive_full', DRIVE_FULL);
+  if (data.error === 'drive_expired') throw new CloudError('drive_expired', 'Google 雲端硬碟憑證過期');
+  if (data.error === 'busy') throw new CloudError('busy', 'Google 雲端硬碟忙碌中，稍後會再試');
+  return data;
 }
 
-/** 可續傳上傳（大檔也行）：先建立上傳工作，再把整個檔案送過去。回傳雲端硬碟的檔案編號。 */
+/** Google 端接收原檔分段，Drive API 回到完整檔案後才將 ID 寫進試算表。 */
 export async function uploadFile(
-  access: DriveAccess,
-  file: { parent: string; name: string; blob: Blob; mimeType: string; key: string }
+  api: PhotoApi,
+  file: { kind: PhotoFolder; name: string; blob: Blob; mimeType: string; key: string }
 ): Promise<string> {
-  const existing = await findFile(access, file.parent, file.key);
-  if (existing) return existing;
-  const start = await send(`${GOOGLE.api}/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id`, {
-    method: 'POST',
-    headers: auth(access, { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': file.mimeType }),
-    body: JSON.stringify({ name: file.name, parents: [file.parent], mimeType: file.mimeType, appProperties: { outfit_key: file.key } }),
-  });
-  const location = start.headers.get('Location');
-  if (!start.ok || !location) throw await uploadFailed(start, `上傳「${file.name}」`);
-  const done = await send(location, { method: 'PUT', headers: { 'Content-Type': file.mimeType }, body: file.blob });
-  if (!done.ok) throw await uploadFailed(done, `上傳「${file.name}」`);
-  return ((await done.json()) as { id: string }).id;
+  const { blob, ...metadata } = file;
+  const session = await api.drivePhotoUploadStart({ ...metadata, size: blob.size });
+  if ('id' in session) return session.id;
+  for (let start = 0; start < blob.size; start += CHUNK_BYTES) {
+    const end = Math.min(blob.size, start + CHUNK_BYTES);
+    const chunk = encodedChunk(new Uint8Array(await blob.slice(start, end).arrayBuffer()));
+    const result = await relay(session, { start, chunk });
+    if (result.id && end === blob.size) return result.id;
+    if (result.error || result.offset !== end || end === blob.size) {
+      throw new CloudError('drive', `上傳「${file.name}」失敗，下次同步會再試`);
+    }
+  }
+  throw new CloudError('drive', '原圖沒有內容');
 }
 
-/** 下載檔案內容；檔案已不存在或沒有權限時回 null。 */
-export async function downloadFile(access: DriveAccess, id: string): Promise<Blob | null> {
-  const res = await send(`${GOOGLE.api}/drive/v3/files/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`, { headers: auth(access) });
-  if (res.status === 404 || res.status === 403) return null;
-  if (!res.ok) throw failed(res.status, '下載照片');
-  return res.blob();
+export async function downloadFile(api: PhotoApi, id: string, key: string): Promise<Blob | null> {
+  const result = await relay(await api.drivePhotoRead(id, key));
+  if (!result.image) return null;
+  const bytes = Uint8Array.from(atob(result.image), (c) => c.charCodeAt(0));
+  return new Blob([bytes], { type: result.mimeType ?? 'image/jpeg' });
 }
 
-/** 移到雲端硬碟的垃圾桶（30 天內可救回）；已經不在的當作完成。 */
-export async function trashFile(access: DriveAccess, id: string): Promise<void> {
-  const res = await send(`${GOOGLE.api}/drive/v3/files/${encodeURIComponent(id)}?fields=id&supportsAllDrives=true`, {
-    method: 'PATCH',
-    headers: auth(access, { 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ trashed: true }),
-  });
-  if (!res.ok && res.status !== 404) throw failed(res.status, '移到垃圾桶');
+export async function trashFile(api: PhotoApi, id: string, key: string): Promise<void> {
+  await api.drivePhotoTrash(id, key);
 }
 
 /** 原圖在雲端硬碟的檔名：照片編號加原本的副檔名（v1.8 F09，例如 PH-0103.heic）。 */

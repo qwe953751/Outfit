@@ -16,7 +16,8 @@
  * 「知道連結的任何人＋編輯者」再貼連結，service account 就靠這個連結讀寫資料夾裡的試算表。
  * service account 沒有雲端硬碟空間，放不了原圖，原圖留在拍照的裝置；之後隨時可以再授權 Google。
  */
-import { createChatActions, isDeviceAction, workerEnabled } from './chat.mjs';
+import { createChatActions, createPreviewGrant, isDeviceAction, workerEnabled } from './chat.mjs';
+import { createDrivePhotoActions } from './drive-photo.mjs';
 
 export const TABLES = {
   Items: ['item_id', 'name', 'category', 'color', 'color_hex', 'fit', 'brand', 'size', 'material', 'location', 'ownership_status', 'wear_status', 'main_photo_id', 'tags', 'wear_count', 'last_worn', 'feedback_json'],
@@ -602,9 +603,12 @@ export function createHandler(env, request = fetch) {
     return ctx.sheet;
   };
 
+  const fail = (code, text) => new Fail(code, text);
+  const readGrant = createPreviewGrant({ driveOf, googleGrant, unseal, fail });
   const actions = {
-    ...createChatActions({ env, supabase, supabaseJson, readBook, fail: (code, text) => new Fail(code, text),
-      driveOf, sheetOf, admin, googleGrant, unseal }),
+    ...createDrivePhotoActions({ env, request, drive, driveOf, refreshAccess, readGrant, admin, roleOf, fail }),
+    ...createChatActions({ env, supabase, supabaseJson, readBook, fail,
+      driveOf, sheetOf, admin, readGrant }),
     /**
      * 建立帳號。不用登入；帳號已滿上限時只有 owner 能建。帳號就是顯示的名字（使用者 2026-12-13 指定，不另填名稱）。
      * 有填雲端硬碟資料夾時看 mode：
@@ -753,7 +757,7 @@ export function createHandler(env, request = fetch) {
      * 讓它直接把原圖上傳到他自己的雲端硬碟、下載預覽圖。原圖不經過 Supabase。
      * 原圖資料夾被丟掉時重建；綁定的資料夾打不開時回 drive_folder 和原因，讓使用者排查。
      */
-    async driveAccess(_, { user }) {
+    async driveAccess({ relay }, { user }) {
       const saved = driveOf(user);
       if (!saved.token) return { linked: false, mode: saved.mode === 'link' ? 'link' : '' };
       if (!saved.root) throw new Fail('drive_folder', '還沒設定雲端硬碟資料夾，請貼上資料夾的網址');
@@ -762,9 +766,10 @@ export function createHandler(env, request = fetch) {
       if (Object.keys(DRIVE_FOLDERS).some((k) => folders[k] !== saved[k])) await setMeta(user, { outfit_drive: { ...saved, ...folders } });
       return {
         linked: true,
-        token: grant.access_token,
-        expiresIn: Number(grant.expires_in) || 3600,
-        folders: { item: folders.item, inspiration: folders.inspiration, wear: folders.wear },
+        ...(relay === true ? {} : {
+          token: grant.access_token, expiresIn: Number(grant.expires_in) || 3600,
+          folders: { item: folders.item, inspiration: folders.inspiration, wear: folders.wear },
+        }),
         folderUrl: folderLink(saved.root),
       };
     },
@@ -901,9 +906,11 @@ export function createHandler(env, request = fetch) {
       const authorization = req.headers.get('authorization') ?? '';
       const body = await req.json().catch(() => ({}));
       // 只有註冊和帳號清單不用登入；帶了憑證就一定要有效，owner 才不會被當成訪客。
-      const user = PUBLIC_ACTIONS.includes(body.action) && !authorization ? null : await currentUser(authorization, isDeviceAction(body.action));
+      const externalReader = ['chatPhotoReadGrant', 'drivePhotoReadGrant'].includes(body.action);
+      const user = externalReader || (PUBLIC_ACTIONS.includes(body.action) && !authorization)
+        ? null : await currentUser(authorization, isDeviceAction(body.action));
       if (!Object.hasOwn(actions, body.action)) throw new Fail('bad_request', '不認得的要求');
-      out = await actions[body.action](body, user ? { user, sheet: sheetOf(user) } : {});
+      out = await actions[body.action](body, user ? { user, sheet: sheetOf(user) } : { authorization });
     } catch (e) {
       if (!(e instanceof Fail)) console.error(e);
       out = e instanceof Fail ? { error: e.code, message: e.message } : { error: 'server', message: '後端發生錯誤' };

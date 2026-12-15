@@ -10,7 +10,7 @@
 | 權限 | 函式向 `/auth/v1/user` 查驗身分，`app_metadata.outfit_access` 必須是 `owner`（最高權限，只有 Frank）或 `member`（網站建立的帳號）。只有 owner 能看全部帳號、重設別人的密碼、刪除別人的帳號；owner 帳號不能刪 |
 | 連結資料夾 | 每個帳號用**自己的** Google 雲端硬碟（2026-12-12 起，見下方「儲存原則」）。使用者貼上自己雲端硬碟裡一個資料夾的網址（建立帳號時填，或登入後在「Google 雲端（試算表與原圖）」填），選兩種方式之一（使用者 2026-12-13 指定）。**只用連結**（預設）：資料夾的「一般存取權」設成「知道連結的任何人」＋「編輯者」，不用授權；函式用 service account 靠這個連結讀寫資料夾裡的試算表（沿用打得開的、或資料夾裡的「Outfit 衣櫃資料」、或使用者新增的空白試算表並改名；都沒有才試著自己建，service account 沒有空間建不了時請使用者新增一份空白試算表），原圖留在拍照的裝置，之後可以再授權 Google 升級。**授權 Google**：按「授權 Google」授權一次（Google OAuth，權限 `drive`、`drive.appdata`）。連結中不能更換資料夾，出問題時跳出原因讓使用者排查；要換得先「解除連結」，再貼任意資料夾重新綁定（使用者 2026-12-13 指定）。函式用這份授權在那個資料夾裡建立試算表「Outfit 衣櫃資料」和 `單品原圖／`、`靈感原圖／`、`實穿原圖／`，檔案都屬於使用者本人、佔本人的空間；再把試算表分享給 service account（編輯者、不寄通知信），綁定到帳號 |
 | Google 試算表 | 函式用 service account 金鑰（Edge Function secrets）讀寫試算表。每個帳號各自一份：存在 `app_metadata.outfit_sheet`；Frank 沒設定過時用 secret `OUTFIT_SPREADSHEET_ID`。已經綁定、打得開的試算表（例如 Frank 的 `Outfit-Frank`）連結時沿用，不另建 |
-| 照片 | 函式把授權加密存在帳號設定，同步時發一張約一小時的存取憑證給登入中的網站，網站直接把原圖傳到使用者的原圖資料夾，不經過 Supabase。使用者的雲端硬碟滿了時，網站跳出「空間不足」提醒，原圖先留在拍照的裝置，清出空間後下次同步再傳 |
+| 照片 | 網站用 Outfit API 申請單一檔案的短效票據，Google Apps Script 透過 Drive API 分段上傳原圖及預覽圖，或讀取同一份預覽圖。使用者的雲端硬碟空間不足時，網站會保留本機原圖並在下次同步重試。 |
 | 維運 | 部署與帳號權限走 GitHub Actions（`deploy-supabase.yml`）；token 是 Outfit repo 的 secret `SUPABASE_ACCESS_TOKEN`，只能管理 PersionProjects，不和 Investment 共用 |
 
 ### 儲存原則（使用者 2026-12-12 重申，依 v1.8 規劃）
@@ -34,15 +34,25 @@
 | 6 | 使用者 | 把 token 存成 GitHub repo `qwe953751/Outfit` 的 Actions secret `SUPABASE_ACCESS_TOKEN` | 2026-12-11 完成 |
 | 7 | 維護者 | 執行 workflow `Deploy Outfit Backend`，需使用者當次同意 | 2026-12-11 完成 |
 | 8 | 使用者 | 右上角「切換使用者」→ 點 Frank → 輸入密碼；手機也做一次，之後兩邊都自動登入 | 電腦 2026-12-11 已驗證正式站登入並雙向同步；2026-12-12 新版帳號流程發布後每台要重新輸入一次密碼，手機待驗收 |
-| 9 | 使用者 | Google Cloud 專案 `outfit-sheet-sync` → API 和服務 → 程式庫 → 啟用 **Google Drive API**（「只用連結」和「授權 Google」都要；沒啟用時網站會說「還沒啟用 Google Drive API」） | 待做 |
+| 9 | 使用者 | Google Cloud 專案 `outfit-sheet-sync` → API 和服務 → 程式庫 → 啟用 **Google Drive API**（「只用連結」和「授權 Google」都要；沒啟用時網站會說「還沒啟用 Google Drive API」） | 2026-12-14 核對已啟用 |
 | 10 | 使用者 | （第 10～13 步只有「授權 Google」需要；沒做時網站的授權選項停用，只能用「只用連結」）同專案 → Google Auth Platform（OAuth 同意畫面）：使用者類型「外部」、應用程式名稱 `Outfit`；資料存取加入 `https://www.googleapis.com/auth/drive` 與 `https://www.googleapis.com/auth/drive.appdata`；目標對象按「發布應用程式」改成**正式版**（停在「測試」時 Google 給的授權 7 天就失效）。`drive` 是 Google 列為受限的權限，沒經過 Google 驗證時：授權畫面會顯示「Google 尚未驗證這個應用程式」，要按「進階」→「前往 Outfit」；整個專案一輩子最多 100 個 Google 帳號授權（不能重設）。Outfit 最多 10 個帳號，用得完的機會很低，不申請驗證 | 待做 |
-| 11 | 使用者 | 同專案 → 用戶端 → 建立用戶端 → 網頁應用程式；已授權的重新導向 URI 填 `https://qwe953751.github.io/Outfit/`（本機開發再加 `http://localhost:5188/`） | 待做 |
+| 11 | 使用者 | 同專案 → 用戶端 → 建立用戶端 → 網頁應用程式；已授權的重新導向 URI 填 `https://qwe953751.github.io/Outfit/`（本機開發再加 `http://localhost:5188/`） | 2026-12-14 核對既有「Outfit 網站」已設定正式回呼 |
 | 12 | 使用者 | 在 PersionProjects → Edge Functions → Secrets 新增：`GOOGLE_OAUTH_CLIENT_ID`、`GOOGLE_OAUTH_CLIENT_SECRET`（上一步的用戶端 ID 與密鑰）、`OUTFIT_TOKEN_KEY`（在自己的終端機執行 `openssl rand -base64 32` 產生，直接貼進 Secrets，不要留在別處） | 待做 |
 | 13 | 維護者 | 執行 workflow `Deploy Outfit Backend`（必要的 3 個 secret 要在；授權用的 3 個要嘛都設、要嘛都不設），需使用者當次同意；成功後才發布網站 | 待做 |
 | 14 | 使用者 | 在自己的 Google 雲端硬碟建一個資料夾（例如「Outfit」），複製它的網址。登入後「切換使用者」→「Google 雲端（試算表與原圖）」貼上網址、按「連結 Google」，在 Google 畫面勾選全部項目。Frank 已綁定的 `Outfit-Frank` 會沿用，資料夾裡只建三個原圖資料夾。每個帳號做一次即可，各裝置共用 | 待做 |
 | 15 | 使用者 | 舊的測試單品「11111」只有縮小版，沒有原圖：刪掉後用手機重新上傳。確認沒問題後，再決定刪除 Supabase bucket `outfit-photos` | 待做 |
 
 金鑰、密碼與 token 都不要貼進對話或 repo；試算表編號只放 Supabase（Frank 的在 secret，其他帳號的在各自的 `app_metadata`）。`OUTFIT_TOKEN_KEY` 換掉或遺失時，所有帳號要重新連結一次雲端硬碟（舊授權解不開），雲端硬碟裡的檔案不受影響。
+
+## 網站與 Worker 的 Drive API
+
+- 試算表由 `outfit-sync` 使用 Outfit 專用 Google 服務帳號透過 Sheets API 讀寫。用私人設備完成一次「授權 Google」後，各台設備沿用同一份帳號授權。
+- 瀏覽器先向 `outfit-sync` 申請單一檔案的簽名票據，用一般 HTTPS POST 向 Google Apps Script 傳送每段 2 MiB 原檔或讀取 App Data 預覽。中繼服務只接受簽名內的 Google Drive 上傳工作及預覽圖。原圖保留原格式，完整上傳後才寫回檔案編號。照片內容直接在瀏覽器與 Google 之間傳輸。
+- Worker v2 用短期租約的簽名票據領取當輪 App Data 預覽。Apps Script 向 `outfit-sync` 核對有效租約和檔案清單，再以短效 App Data 憑證向 Drive API 讀取。Worker 驗證下載雜湊。Google 權杖留在 Outfit 後端與 Apps Script。
+
+使用 `google/drive-reader/Code.gs` 和同目錄 `appsscript.json` 更新既有 Google Apps Script Web App。指令碼僅使用 `script.external_request`。以 64 位小寫十六進位隨機金鑰設定指令碼的 Script Properties 和 PersionProjects Edge Function secrets 的 `OUTFIT_DRIVE_READER_KEY`，並將正式 `/exec` 網址設在後端 `OUTFIT_DRIVE_READER_URL`。既有部署改用新版本時沿用原網址。
+
+依序確認 `/exec` 回應 `{"reader":3}`、未簽名請求被拒、工作台瀏覽器可從其網址送出跨站請求。再用真實帳號驗收 Drive 原圖、預覽、兩個裝置及 Worker 租約，通過後才啟用正式派工和發布相依前端。曾透過 Windows 測到直接呼叫 `www.googleapis.com` 時出現 `ERR_CONNECTION_RESET`，故日常照片同步會從瀏覽器連到指令碼的公開部署網址。
 
 ## 其他人要用
 
@@ -72,7 +82,7 @@ workflow 依序做：測試 → 確認必要的 secret 都在（授權用的沒�
 | 拍照的裝置（IndexedDB） | 預覽圖當作顯示快取；原圖只在還沒傳上雲端硬碟前暫存，傳完就刪。訪客沒有雲端硬碟，只存預覽圖 |
 
 - 上傳的是選照片時拿到的檔案。iPhone 從網頁選照片時，Safari 通常會先把 HEIC 轉成 JPEG，網站收到的就是那份 JPEG。
-- 刪掉單品、靈感或實穿紀錄後，同步時原圖和預覽圖會移到雲端硬碟的垃圾桶（30 天內可以救回）。刪帳號或解除連結不會刪雲端硬碟裡的檔案。
+- 刪掉單品、靈感或實穿紀錄後，沒有其他紀錄引用的原圖會移到 Drive 垃圾桶。App Data 不支援垃圾桶，同一內容的預覽保留以供去重。刪帳號或解除連結會保留 Drive 檔案。
 - 可以直接在試算表改內容，網站下次同步會跟上。不要改第 1 列和編號欄；自己的備註請加在最右邊。舊試算表的 Photos 少了新欄位時會自動補上；那幾欄已經有自己加的內容時會停下來，請把內容往右移。
 
 ## 常見狀況

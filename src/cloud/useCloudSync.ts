@@ -5,7 +5,7 @@ import { resolvedPhotoUrl } from '../utils/assets';
 import { contentKey, pruneOriginals, readOriginal, readPhoto, readStoredCloud, storeCloudPhoto, type PendingPhoto } from '../utils/storage';
 import { applyMe, setDrive, setSheet, signedOut } from './account';
 import { CloudError, lostLogin, session, type PullResult } from './client';
-import { downloadFile, folderIdFrom, originalName, PREVIEW_SPACE, redirectUri, startDriveLink, takeDriveReturn, trashFile, uploadFile, type DriveAccess } from './drive';
+import { downloadFile, folderIdFrom, originalName, redirectUri, startDriveLink, takeDriveReturn, trashFile, uploadFile } from './drive';
 import { diffRows, forgetMissing, replaceValues, resolveCollisions, suspiciousLoss, threeWay } from './merge';
 import { fromRows, indexRows, isStoredPhoto, pendingOriginals, sameRows, toRows, withDriveFiles, type Row } from './rows';
 
@@ -26,7 +26,6 @@ export type CloudState =
 /** 雲端少掉大半資料時怎麼辦：先停、用這台補回、確認刪除。 */
 type LossMode = 'stop' | 'restore' | 'accept';
 
-type Folder = keyof DriveAccess['folders'];
 const isStop = (e: unknown) => e instanceof CloudError && ['cancelled', 'auth', 'forbidden'].includes(e.code);
 
 export function useCloudSync(
@@ -95,18 +94,18 @@ export function useCloudSync(
       setState({ kind: 'syncing', text: '同步中' });
 
       /* 使用者本人的 Google 雲端硬碟：這次同步要用到才向後端拿憑證；沒連結是 null。 */
-      let access: DriveAccess | null | undefined;
+      let access: { folderUrl: string } | null | undefined;
       /** 只用連結（使用者 2026-12-13 指定）：試算表照常同步，原圖留在拍照的裝置，不算待處理。 */
       let linkOnly = false;
       let driveNote = '';
       let folderProblem = '';
-      const drive = async (fresh = false): Promise<DriveAccess | null> => {
-        if (!fresh && access !== undefined && (!access || access.expiresAt > Date.now() + 120_000)) return access;
+      const drive = async (fresh = false): Promise<{ folderUrl: string } | null> => {
+        if (!fresh && access !== undefined) return access;
         // 授權還在但資料夾打不開時是 linked、沒 ready：換個資料夾就好，不用再到 Google 授權。
         let authorized = false;
         try {
-          const grant = await api.driveAccess();
-          access = grant.linked ? { ...grant, expiresAt: Date.now() + grant.expiresIn * 1000 } : null;
+          const grant = await api.drivePhotoStatus();
+          access = grant.linked ? grant : null;
           authorized = grant.linked;
           linkOnly = !grant.linked && grant.mode === 'link';
         } catch (e) {
@@ -126,15 +125,15 @@ export function useCloudSync(
         return access;
       };
       /** 沒連結時回 undefined；憑證剛好過期就換一張再試一次。 */
-      const onDrive = async <T,>(fn: (a: DriveAccess) => Promise<T>): Promise<T | undefined> => {
+      const onDrive = async <T,>(fn: () => Promise<T>): Promise<T | undefined> => {
         const a = await drive();
         if (!a) return undefined;
         try {
-          return await fn(a);
+          return await fn();
         } catch (e) {
           if (!(e instanceof CloudError && e.code === 'drive_expired')) throw e;
           const b = await drive(true);
-          return b ? fn(b) : undefined;
+          return b ? fn() : undefined;
         }
       };
 
@@ -180,11 +179,11 @@ export function useCloudSync(
       for (const [n, { key, row, original, preview }] of linkOnly ? [] : todo.entries()) {
         setState({ kind: 'syncing', text: `上傳原圖 ${n + 1}／${todo.length}` });
         try {
-          const files = await onDrive(async (a) => {
+          const files = await onDrive(async () => {
             const out: Pick<PhotoRecord, 'driveFileId' | 'previewFileId'> = {};
             if (original) {
-              out.driveFileId = await uploadFile(a, {
-                parent: a.folders[(row.entity_type in a.folders ? row.entity_type : 'item') as Folder],
+              out.driveFileId = await uploadFile(api, {
+                kind: row.entity_type === 'inspiration' || row.entity_type === 'wear' ? row.entity_type : 'item',
                 name: originalName(row.photo_id, original, { name: row.original_filename, mimeType: row.mime_type }),
                 blob: original,
                 mimeType: original.type || row.mime_type || 'application/octet-stream',
@@ -192,7 +191,7 @@ export function useCloudSync(
               });
             }
             if (preview) {
-              out.previewFileId = await uploadFile(a, { parent: PREVIEW_SPACE, name: `${key}.jpg`, blob: preview, mimeType: 'image/jpeg', key });
+              out.previewFileId = await uploadFile(api, { kind: 'preview', name: `${key}.jpg`, blob: preview, mimeType: 'image/jpeg', key });
             }
             return out;
           });
@@ -238,15 +237,19 @@ export function useCloudSync(
           still();
         }
 
-        // 照片列刪掉了：雲端硬碟裡對應的原圖和預覽圖移到垃圾桶（30 天內可救回），還有別的照片列在用的不動。
+        // 照片列刪掉了：雲端硬碟裡對應的原圖移到垃圾桶（30 天內可救回），還有別的照片列在用的不動。
         const inUse = new Set(Object.values(merged.Photos).flatMap((p) => [p.drive_file_id, p.preview_file_id]));
-        const trash = [
-          ...new Set(deletes.Photos.flatMap((id) => [remote.Photos[id]?.drive_file_id, remote.Photos[id]?.preview_file_id])),
-        ].filter((id): id is string => Boolean(id) && !inUse.has(id));
-        if (trash.length) {
-          setState({ kind: 'syncing', text: `移除 ${trash.length} 個雲端硬碟檔案` });
-          await onDrive(async (a) => {
-            for (const id of trash) await trashFile(a, id);
+        const trash = new Map<string, string>();
+        for (const photoId of deletes.Photos) {
+          const row = remote.Photos[photoId];
+          if (row?.drive_file_id && !inUse.has(row.drive_file_id) && isStoredPhoto(row.photo_key)) {
+            trash.set(row.drive_file_id, row.photo_key);
+          }
+        }
+        if (trash.size) {
+          setState({ kind: 'syncing', text: `移除 ${trash.size} 個雲端硬碟檔案` });
+          await onDrive(async () => {
+            for (const [id, key] of trash) await trashFile(api, id, key);
           }).catch((e) => {
             if (isStop(e)) throw e;
             // 移不到垃圾桶不影響同步，檔案留在雲端硬碟，使用者可以自己刪。
@@ -277,7 +280,7 @@ export function useCloudSync(
       for (const [i, [key, id]] of missing.entries()) {
         setState({ kind: 'syncing', text: `下載照片 ${i + 1}／${missing.length}` });
         try {
-          const blob = await onDrive((a) => downloadFile(a, id));
+          const blob = await onDrive(() => downloadFile(api, id, key));
           if (blob === undefined) break;
           if (!blob) throw new Error('雲端硬碟沒有這張照片');
           await storeCloudPhoto(blob, key);

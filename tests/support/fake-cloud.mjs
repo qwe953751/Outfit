@@ -8,10 +8,11 @@
  * 只用連結：Google 帳號 amy-google 的 folder-link-closet 開了「知道連結的任何人＝編輯者」，folder-link-viewonly 只開「檢視者」，
  * /anyone?file=folder-link-viewonly&role=writer 改連結權限，/sa-create?on=1 讓 service account 能自己建檔（預設不能，同正式 Google）），
  * 網站用下面的指令連它（Google 授權畫面會直接同意並導回網站）：
- *   VITE_SUPABASE_URL=http://localhost:5199 VITE_GOOGLE_API_URL=http://localhost:5199/google \
+ *   VITE_SUPABASE_URL=http://localhost:5199 \
  *   VITE_GOOGLE_AUTH_URL=http://localhost:5199/google-auth npm run dev
  */
 import http from 'node:http';
+import { pathToFileURL } from 'node:url';
 import crypto from 'node:crypto';
 import { createHandler, DRIVE_SCOPES } from '../../supabase/functions/outfit-sync/handler.js';
 import { SUPABASE } from '../../src/cloud/client.ts';
@@ -21,6 +22,7 @@ const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' },
 });
+const RELAY_URL = 'https://script.google.com/macros/s/test/exec';
 const OWNER = 'frank@outfit.local';
 /** 和前端用同一把，前端的呼叫才會被接受。 */
 const PUBLISHABLE = SUPABASE.publishableKey;
@@ -55,7 +57,6 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     /** 測試用：Google Cloud 專案還沒啟用 Drive API。 */
     driveApiOff: false,
     /** 前端看到的 Google API 網址（本機伺服器模式會改成 http://localhost:5199/google）。 */
-    googleBase: 'https://www.googleapis.com',
     sessions: [],
     /** 換過的 refresh token → 它屬於哪一次登入。 */
     usedRefresh: new Map(),
@@ -158,7 +159,11 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       if (type === 'refresh_token') {
         const r = g.refresh.get(body.get('refresh_token'));
         if (!r || r.revoked) return json({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }, 400);
-        return json({ access_token: issue(body.get('refresh_token')), expires_in: 3599, scope: r.scope, token_type: 'Bearer' });
+        const scope = body.get('scope') || r.scope;
+        if (!scope.split(' ').every((entry) => r.scope.split(' ').includes(entry))) {
+          return json({ error: 'invalid_scope' }, 400);
+        }
+        return json({ access_token: issue(body.get('refresh_token')), expires_in: 3599, scope, token_type: 'Bearer' });
       }
       return json({ error: 'unsupported_grant_type' }, 400);
     }
@@ -290,14 +295,26 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     if (path === '/upload/drive/v3/files' && method === 'PUT') {
       const meta = g.uploads.get(url.searchParams.get('upload_id'));
       if (!meta) return error(404, 'upload not found');
-      g.uploads.delete(url.searchParams.get('upload_id'));
+
       const data = init.body instanceof Blob ? Buffer.from(await init.body.arrayBuffer()) : Buffer.from(init.body ?? '');
+      const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(init.headers?.['Content-Range'] ?? '');
+      const offset = meta.received?.length ?? 0;
+      if (range && (+range[1] !== offset || +range[2] + 1 !== offset + data.length || +range[3] < offset + data.length)) {
+        return error(400, 'invalid chunk range');
+      }
       const limit = g.quota.get(meta.account);
-      if (limit !== undefined && used(meta.account) + data.length > limit) {
+      if (limit !== undefined && used(meta.account) + offset + data.length > limit) {
         return error(403, "The user's Drive storage quota has been exceeded.", 'storageQuotaExceeded');
       }
+      const combined = meta.received ? Buffer.concat([meta.received, data]) : data;
+      if (range && combined.length < +range[3]) {
+        meta.received = combined;
+        return new Response(null, { status: 308, headers: { Range: 'bytes=0-' + (combined.length - 1) } });
+      }
+      delete meta.received;
+      g.uploads.delete(url.searchParams.get('upload_id'));
       const id = `file-${crypto.randomUUID()}`;
-      g.files.set(id, { ...meta, id, data, mimeType: meta.mimeType ?? init.headers?.['Content-Type'], trashed: false });
+      g.files.set(id, { ...meta, id, data: combined, mimeType: meta.mimeType ?? init.headers?.['Content-Type'], trashed: false });
       return json({ id });
     }
     const refresh = g.access.get(bearer);
@@ -328,7 +345,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       if (bad) return bad;
       const id = crypto.randomUUID();
       g.uploads.set(id, { ...meta, account, parents: meta.parents ?? ['root'] });
-      return new Response(null, { status: 200, headers: { Location: `${state.googleBase}/upload/drive/v3/files?uploadType=resumable&upload_id=${id}` } });
+      return new Response(null, { status: 200, headers: { Location: `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=${id}` } });
     }
     if (path === '/drive/v3/files' && method === 'POST') {
       const bad = parentsOk(body.parents) ?? noSpace();
@@ -379,6 +396,9 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       mimeType: file.mimeType,
       trashed: file.trashed,
       parents: file.parents,
+      spaces: [file.parents.includes('appDataFolder') ? 'appDataFolder' : 'drive'],
+      appProperties: file.appProperties,
+      size: file.data?.length,
       capabilities: { canAddChildren: file.mimeType === FOLDER && canEdit(file) },
     });
   }
@@ -392,6 +412,8 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     GOOGLE_OAUTH_CLIENT_ID: GOOGLE_CLIENT.id,
     GOOGLE_OAUTH_CLIENT_SECRET: GOOGLE_CLIENT.secret,
     OUTFIT_TOKEN_KEY: crypto.randomBytes(32).toString('base64'),
+    OUTFIT_DRIVE_READER_URL: RELAY_URL,
+    OUTFIT_DRIVE_READER_KEY: crypto.randomBytes(32).toString('hex'),
   };
   const handler = createHandler((name) => env[name] ?? '', request);
   const call = async (body, access) => {
@@ -404,9 +426,39 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     );
     return { status: res.status, ...(await res.json()) };
   };
+  async function fakeRelay(init) {
+    const { ticket, proof, start, chunk } = JSON.parse(init.body);
+    const expected = crypto.createHmac('sha256', env.OUTFIT_DRIVE_READER_KEY).update('browser-photo-v1:' + ticket).digest('hex');
+    if (proof !== expected) return json({ error: 'denied' });
+    const command = JSON.parse(ticket);
+    if (command.expires <= Date.now()) return json({ error: 'drive_expired' });
+    if (command.operation === 'upload') {
+      const payload = Buffer.from(chunk, 'base64');
+      const out = await request(command.location, {
+        method: 'PUT',
+        headers: { 'Content-Range': `bytes ${start}-${start + payload.length - 1}/${command.size}` },
+        body: payload,
+      });
+      if (out.status === 308) return json({ offset: Number(out.headers.get('Range')?.split('-').at(-1)) + 1 });
+      const data = await out.json();
+      return json(out.ok ? { id: data.id } : {
+        error: data.error?.errors?.[0]?.reason === 'storageQuotaExceeded' ? 'drive_full' : out.status === 404 ? 'drive_expired' : 'drive',
+      });
+    }
+    const result = await call({ action: 'drivePhotoReadGrant', ticket, proof }, env.OUTFIT_DRIVE_READER_KEY);
+    if (!result.token) return json({ error: 'denied' });
+    const file = state.google.files.get(result.id);
+    const media = await request('https://www.googleapis.com/drive/v3/files/' + result.id + '?alt=media', {
+      headers: { Authorization: 'Bearer ' + result.token },
+    });
+    if (!media.ok || file.trashed || !file.parents.includes('appDataFolder') ||
+        file.appProperties?.outfit_key !== result.key) return json({ error: 'photo_invalid' });
+    return json({ image: Buffer.from(await media.arrayBuffer()).toString('base64'), mimeType: file.mimeType });
+  }
   /** 給前端 client 用的假 fetch：函式網址交給 handler，其他交給假 Supabase。 */
   const browserFetch = async (input, init = {}) => {
     const url = new URL(input);
+    if (url.href === RELAY_URL) return fakeRelay(init);
     if (url.pathname === '/functions/v1/outfit-sync') {
       if (init.headers?.apikey !== PUBLISHABLE) return json({}, 401);
       return handler(new Request(url, init));
@@ -455,10 +507,9 @@ export function createBackend({ password = 'correct-horse' } = {}) {
   };
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const backend = createBackend({ password: 'outfit-local-test' });
   const { state } = backend;
-  state.googleBase = 'http://localhost:5199/google';
   // 一般使用者 amy，綁定自己的試算表 AMYBOOK；另外分享一份還沒人用的 SPAREBOOK，測綁定。
   backend.state.books.AMYBOOK = newBook('Outfit-Amy');
   backend.state.books.SPAREBOOK = newBook('Outfit-Spare');
@@ -531,8 +582,8 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()
       const raw = Buffer.concat(chunks);
       // 照片是二進位，不能轉成文字；JSON 才轉。
       const text = /json|text|form/.test(req.headers['content-type'] ?? '');
-      const google = req.url.startsWith('/google/');
-      const out = await backend.browserFetch(google ? `https://www.googleapis.com${req.url.slice(7)}` : `https://project.test${req.url}`, {
+      const relay = req.url === '/google-relay';
+      const out = await backend.browserFetch(relay ? RELAY_URL : `https://project.test${req.url}`, {
         method: req.method,
         headers,
         ...(chunks.length ? { body: text ? raw.toString() : new Blob([raw]) } : {}),
@@ -540,7 +591,12 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()
       res.statusCode = out.status;
       const location = out.headers.get('Location');
       if (location) res.setHeader('Location', location);
-      res.end(Buffer.from(await out.arrayBuffer()));
+      const bytes = Buffer.from(await out.arrayBuffer());
+      if (req.url === '/functions/v1/outfit-sync') {
+        const response = JSON.parse(bytes);
+        if (response.url === RELAY_URL) return res.end(JSON.stringify({ ...response, url: 'http://localhost:5199/google-relay' }));
+      }
+      res.end(bytes);
     })
     .listen(5199, '127.0.0.1', () => console.log('http://localhost:5199'));
 }

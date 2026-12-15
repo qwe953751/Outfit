@@ -6,7 +6,7 @@ import { emptyWorkspace } from '../src/state/workspace.ts';
 import { appendChatMessage, applyChatStatus, chatPhotos } from '../src/cloud/chat.ts';
 import { normalizeSnapshot, backupContents } from '../src/state/migrate.ts';
 import { APPDATA_SCOPE, consensusIndices, validateResult } from '../supabase/functions/outfit-sync/chat-contract.mjs';
-import { appDataGrant, buildChatInput, manifestOf, createChatActions } from '../supabase/functions/outfit-sync/chat.mjs';
+import { appDataGrant, buildChatInput, manifestOf, createChatActions, createPreviewGrant } from '../supabase/functions/outfit-sync/chat.mjs';
 import { processClaim, workOffer } from '../worker/worker.mjs';
 
 const shirts = { item_id: 'top', category: '上衣', wear_status: '可穿', name: '白上衣' };
@@ -86,7 +86,7 @@ test('Worker 圖片逐張驗證後才執行模型，完成時刪除暫存檔，�
   const hash = createHash('sha256').update(photo).digest('hex');
   const input = makeInput();
   input.photos = [{ id: 'photo1', entityType: 'item', entityId: 'top', role: '主圖', fileId: 'fixture_file_1', hash }];
-  const claim = { input, drive: { token: 'synthetic' } };
+  const claim = { input, reader: { url: 'https://script.google.com/macros/s/synthetic/exec', proof: 'synthetic' } };
   const fresh = () => new AbortController().signal;
   const requests = [];
   let directory;
@@ -100,16 +100,18 @@ test('Worker 圖片逐張驗證後才執行模型，完成時刪除暫存檔，�
   };
   const request = async (url, init) => {
     requests.push([url, init]);
-    return new Response(photo);
+    return Response.json({ image: photo.toString('base64') });
   };
   const result = await processClaim('gpt', claim, fresh(), { provider, request });
   assert.equal(result.photoCount, 1);
-  assert.match(requests[0][0], /^https:\/\/www\.googleapis\.com\/drive\/v3\/files\//);
-  assert.equal(requests[0][1].redirect, 'error');
+  assert.equal(requests[0][0], claim.reader.url);
+  assert.equal(JSON.parse(requests[0][1].body).fileId, 'fixture_file_1');
+  assert.equal(requests[0][1].headers.Authorization, undefined);
+  assert.equal(requests[0][1].redirect, 'manual');
   await assert.rejects(stat(directory), { code: 'ENOENT' });
   await assert.rejects(processClaim('gpt', claim, fresh(), {
     provider: async () => assert.fail('不可送壞圖給模型'),
-    request: async () => new Response('wrong bytes'),
+    request: async () => Response.json({ image: Buffer.from('ffd8ff1d01', 'hex').toString('base64') }),
   }), { code: 'photo_invalid' });
 });
 
@@ -177,25 +179,44 @@ test('後端狀態與領件分屬帳號及裝置，版本不符拒收，只有�
   const id = randomUUID();
   const owner = { id: randomUUID(), app_metadata: { outfit_access: 'member', outfit_sheet: 's1',
     outfit_drive: { root: 'drive1', sheet: 's1', token: 'sealed' } } };
-  const run = { id, owner_id: owner.id, sheet_id: 's1', drive_root: 'drive1', input: { photos: [1], context: { constraints: [] } } };
+  const run = { id, owner_id: owner.id, sheet_id: 's1', drive_root: 'drive1', deadline: new Date(Date.now() + 120_000).toISOString(),
+    input: { photos: [{ fileId: 'fixture_preview' }], context: { constraints: [] } } };
   const device = { app_metadata: { outfit_worker_device: 'windows' } };
   const lease = randomUUID();
   let grantCalls = 0;
   let allowClaim = false;
-  const actions = createChatActions({
-    env: () => 'true', fail, driveOf: (u) => u.app_metadata.outfit_drive ?? {},
-    sheetOf: (u) => u.app_metadata.outfit_sheet,
-    supabase: async (path) => Response.json(path.includes('runs') ? [run] : []),
-    supabaseJson: async (path, body) => Response.json(path.endsWith('transition') && body.p_action === 'claim' && allowClaim ? { lease } : null),
-    admin: async () => ({ res: { ok: true }, data: owner }), unseal: async () => 'synthetic',
+  let wake = new Date(Date.now() + 60_000).toISOString();
+  const readerKey = 'a'.repeat(64);
+  const driveOf = (u) => u.app_metadata.outfit_drive ?? {};
+  const readGrant = createPreviewGrant({
+    fail, driveOf, unseal: async () => 'synthetic',
     googleGrant: async () => { grantCalls++; return { access_token: 'limited', scope: APPDATA_SCOPE, expires_in: 3600 }; },
+  });
+  const actions = createChatActions({
+    env: (name) => ({ OUTFIT_DRIVE_READER_KEY: readerKey, OUTFIT_DRIVE_READER_URL: 'https://script.google.com/macros/s/fixture/exec' })[name] ?? 'true',
+    fail, driveOf, readGrant,
+    sheetOf: (u) => u.app_metadata.outfit_sheet,
+    supabase: async (path) => Response.json(path.includes('runs') ? [run] : [{ state: 'working', model: 'gpt', device: 'windows', lease, wake_at: wake }]),
+    supabaseJson: async (path, body) => Response.json(path.endsWith('transition') && body.p_action === 'claim' && allowClaim ? { lease } : null),
+    admin: async () => ({ res: { ok: true }, data: owner }),
   });
   const body = { runId: id, model: 'gpt', version: 1, offer: randomUUID() };
   await assert.rejects(actions.chatStatus({ id }, { user: { ...owner, id: randomUUID() } }), { code: 'worker_run' });
+  body.version = 2;
   await assert.rejects(actions.chatDeviceClaim({ ...body, version: 0 }, { user: device }), { code: 'worker_version' });
   assert.deepEqual(await actions.chatDeviceClaim(body, { user: device }), { claim: null });
   assert.equal(grantCalls, 0);
   allowClaim = true;
-  assert.equal((await actions.chatDeviceClaim(body, { user: device })).claim.drive.token, 'limited');
+  const { claim } = await actions.chatDeviceClaim(body, { user: device });
+  assert.match(claim.reader.proof, /^[0-9a-f]{64}$/);
+  assert.equal(claim.drive, undefined);
+  assert.equal(grantCalls, 0);
+  const photo = { ...body, lease, device: 'windows', fileId: 'fixture_preview' };
+  const authorization = 'Bearer ' + readerKey;
+  await assert.rejects(actions.chatPhotoReadGrant(photo, { authorization: 'Bearer device-token' }), { code: 'auth' });
+  await assert.rejects(actions.chatPhotoReadGrant({ ...photo, fileId: 'another_preview' }, { authorization }), { code: 'forbidden' });
+  assert.equal((await actions.chatPhotoReadGrant(photo, { authorization })).token, 'limited');
   assert.equal(grantCalls, 1);
+  wake = new Date(Date.now() - 1).toISOString();
+  await assert.rejects(actions.chatPhotoReadGrant(photo, { authorization }), { code: 'forbidden' });
 });

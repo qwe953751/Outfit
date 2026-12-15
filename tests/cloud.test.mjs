@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { createBackend } from './support/fake-cloud.mjs';
 import { DRIVE_SCOPES as BACKEND_SCOPES, folderIdFrom as backendFolderId, SHEET_NAME, TABLES } from '../supabase/functions/outfit-sync/handler.js';
 import { COLUMNS, emptyRows, fromRows, indexRows, pendingOriginals, sameRows, toRows, withDriveFiles } from '../src/cloud/rows.ts';
-import { DRIVE_FULL, DRIVE_SCOPES, downloadFile, folderIdFrom, originalName, PREVIEW_SPACE, redirectUri, startDriveLink, takeDriveReturn, trashFile, uploadFile } from '../src/cloud/drive.ts';
+import { DRIVE_FULL, DRIVE_SCOPES, downloadFile, folderIdFrom, originalName, redirectUri, startDriveLink, takeDriveReturn, trashFile, uploadFile } from '../src/cloud/drive.ts';
 import { diffRows, forgetMissing, replaceValues, resolveCollisions, suspiciousLoss, threeWay } from '../src/cloud/merge.ts';
 import { OPEN_SIGNUP_LIMIT } from '../supabase/functions/outfit-sync/handler.js';
 import { CloudError, directory, login, lostLogin, register, session, SUPABASE } from '../src/cloud/client.ts';
@@ -773,42 +773,60 @@ test('後端沒設定 Google 授權時說清楚缺什麼，不用假值繼續，
   assert.equal((await frank.me()).googleClientId, '');
 });
 
-test('前端：原圖以原本格式上傳到使用者的原圖資料夾、重傳不重複；預覽圖放 App 專屬空間；刪除移到垃圾桶；空間不足明講；帳號之間看不到', async (t) => {
+test('瀏覽器只向 Outfit 和 Google 中繼服務傳送請求，原圖分段持久化，預覽圖只供自己讀取', async (t) => {
   const b = createBackend();
-  t.mock.method(globalThis, 'fetch', b.browserFetch);
-  const { access } = await linked(b);
-  const original = new File([Buffer.from('heic-original-bytes')], 'IMG_0492.HEIC', { type: 'image/heic' });
+  const browserHosts = new Set();
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    browserHosts.add(new URL(url).host);
+    if (new URL(url).host === 'script.google.com') {
+      assert.equal(init.headers['Content-Type'], 'text/plain');
+      assert.equal(init.credentials, 'omit');
+    }
+    return b.browserFetch(url, init);
+  });
+  const { api, access } = await linked(b);
+  assert.deepEqual(await api.drivePhotoStatus(), { linked: true, folderUrl: access.folderUrl });
+  const content = Buffer.alloc(2 * 1024 * 1024 + 53, 37);
+  const original = new File([content], 'IMG_0492.HEIC', { type: 'image/heic' });
   const key = hex('c');
-  const file = { parent: access.folders.item, name: originalName('PH-0103', original, {}), blob: original, mimeType: original.type, key };
-  const id = await uploadFile(access, file);
-  assert.equal(await uploadFile(access, file), id);
+  const file = { kind: 'item', name: originalName('PH-0103', original, {}), blob: original, mimeType: original.type, key };
+  const id = await uploadFile(api, file);
+  assert.equal(await uploadFile(api, file), id);
   const stored = b.state.google.files.get(id);
   assert.deepEqual(
-    [stored.name, stored.parents, stored.mimeType, stored.data.toString(), stored.account],
-    ['PH-0103.heic', [access.folders.item], 'image/heic', 'heic-original-bytes', 'frank-google']
+    [stored.name, stored.parents, stored.mimeType, stored.data, stored.account],
+    ['PH-0103.heic', [access.folders.item], 'image/heic', content, 'frank-google']
   );
 
-  const preview = await uploadFile(access, { parent: PREVIEW_SPACE, name: `${key}.jpg`, blob: new Blob(['small-jpeg']), mimeType: 'image/jpeg', key });
+  const preview = await uploadFile(api, { kind: 'preview', name: `${key}.jpg`, blob: new Blob(['small-jpeg']), mimeType: 'image/jpeg', key });
   assert.notEqual(preview, id);
-  assert.equal(await (await downloadFile(access, preview)).text(), 'small-jpeg');
+  assert.equal(await (await downloadFile(api, preview, key)).text(), 'small-jpeg');
+  assert.equal(await downloadFile(api, preview, hex('d')), null);
+  assert.equal(await downloadFile(api, id, key), null);
+  assert.deepEqual(await api.drivePhotoTrash(id, hex('d')), { trashed: false });
+  assert.equal(stored.trashed, false);
+  await trashFile(api, id, key);
+  assert.equal(stored.trashed, true);
+  assert.notEqual(await uploadFile(api, file), id);
 
-  await trashFile(access, id);
-  assert.equal(b.state.google.files.get(id).trashed, true);
-  await trashFile(access, 'gone');
-  // 重新上傳同一張（例如刪掉又加回來）會建立新檔，不沿用垃圾桶裡的。
-  assert.notEqual(await uploadFile(access, file), id);
-
-  // 使用者自己的雲端硬碟滿了：明講空間不足，不當成一般錯誤。
   b.setQuota('frank-google', 1);
   const big = { ...file, key: hex('d'), blob: new File([Buffer.alloc(64)], 'IMG_1.JPG', { type: 'image/jpeg' }) };
-  await assert.rejects(uploadFile(access, big), { code: 'drive_full', message: DRIVE_FULL });
+  await assert.rejects(uploadFile(api, big), { code: 'drive_full', message: DRIVE_FULL });
 
-  // Amy 的 Google 帳號拿不到 Frank 的檔案。
   b.addUser('amy@outfit.local', 'secret1', { outfit_access: 'member' });
   const amy = await linked(b, 'amy', 'secret1', 'amy-google');
-  assert.equal(await downloadFile(amy.access, preview), null);
-  // 憑證過期時回 drive_expired，前端會換一張再試。
-  await assert.rejects(downloadFile({ ...access, token: 'expired' }, preview), { code: 'drive_expired' });
+  assert.equal(await downloadFile(amy.api, preview, key), null);
+  const signed = await api.drivePhotoRead(preview, key);
+  const unauthenticated = await b.raw({ ...signed, action: 'drivePhotoReadGrant' });
+  assert.equal(unauthenticated.status, 401);
+  const forged = await b.raw({ ...signed, ticket: signed.ticket.replace(preview, id), action: 'drivePhotoReadGrant' },
+    b.env.OUTFIT_DRIVE_READER_KEY);
+  assert.equal(forged.status, 401);
+
+  await api.unlinkDrive();
+  const noLongerLinked = await b.raw({ ...signed, action: 'drivePhotoReadGrant' }, b.env.OUTFIT_DRIVE_READER_KEY);
+  assert.equal(noLongerLinked.status, 403);
+  assert.deepEqual([...browserHosts].sort(), [new URL(SUPABASE.url).host, 'script.google.com'].sort());
 });
 
 test('原圖檔名：照片編號加原本的副檔名', () => {

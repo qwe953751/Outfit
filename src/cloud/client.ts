@@ -86,6 +86,13 @@ export type DriveGrant =
       folders: { item: string; inspiration: string; wear: string };
       folderUrl: string;
     };
+/** 單一照片操作的短效授權。傳輸服務只接受後端簽發的操作。 */
+export interface DrivePhotoTicket {
+  url: string;
+  ticket: string;
+  proof: string;
+}
+export type DrivePhotoStatus = { linked: false; mode?: DriveMode } | { linked: true; folderUrl: string };
 export type LoginResult = Tokens & Me;
 
 export interface AccountSummary {
@@ -259,6 +266,11 @@ export function session(tokens: Tokens, store: TokenStore = NO_STORE) {
       send<{ mode: 'link'; folderUrl: string; name: string; sheetUrl: string }>('linkFolder', folder ? { folder } : {}),
     unlinkDrive: () => send<{ linked: false }>('unlinkDrive'),
     driveAccess: () => send<DriveGrant>('driveAccess'),
+    drivePhotoStatus: () => send<DrivePhotoStatus>('driveAccess', { relay: true }),
+    drivePhotoUploadStart: (body: { kind: string; name: string; mimeType: string; size: number; key: string }) =>
+      send<DrivePhotoTicket | { id: string }>('drivePhotoUploadStart', body),
+    drivePhotoRead: (id: string, key: string) => send<DrivePhotoTicket>('drivePhotoRead', { id, key }),
+    drivePhotoTrash: (id: string, key: string) => send<{ trashed: boolean }>('drivePhotoTrash', { id, key }),
     /** 只登出這台裝置。 */
     logout: async () => {
       const { status } = await request('/auth/v1/logout?scope=local', {
