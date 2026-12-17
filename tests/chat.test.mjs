@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import test from 'node:test';
 import { DEFAULT_OUTFIT_PROMPT, MAX_OUTFIT_PROMPT } from '../src/state/outfitPrompt.ts';
 import { emptyWorkspace } from '../src/state/workspace.ts';
 import { appendChatMessage, applyChatStatus, chatPhotos, outfitChatHistory } from '../src/cloud/chat.ts';
 import { normalizeSnapshot, backupContents } from '../src/state/migrate.ts';
-import { APPDATA_SCOPE, consensusIndices, validateResult } from '../supabase/functions/outfit-sync/chat-contract.mjs';
-import { appDataGrant, buildChatInput, manifestOf, createChatActions, createPreviewGrant } from '../supabase/functions/outfit-sync/chat.mjs';
-import { processClaim, workOffer } from '../worker/worker.mjs';
+import { WORKER_VERSION, consensusIndices, validateResult } from '../supabase/functions/outfit-sync/chat-contract.mjs';
+import { buildChatInput, manifestOf, createChatActions } from '../supabase/functions/outfit-sync/chat.mjs';
+import { processClaim, workOffer, workspaceReader } from '../worker/worker.mjs';
+import { createBackend } from './support/fake-cloud.mjs';
 
 const shirts = { item_id: 'top', category: '上衣', wear_status: '可穿', name: '白上衣' };
 const pants = { item_id: 'bottom', category: '褲裙', wear_status: '可穿', name: '灰褲' };
@@ -70,14 +71,6 @@ test('新提問與續聊讀取目前衣櫃的 Prompt，經既有後端契約後�
   }
 });
 
-test('Worker 的 Google 憑證只接受單一 App 專屬空間範圍、到期時間及 access token', () => {
-  const grant = { access_token: 'synthetic', scope: APPDATA_SCOPE, expires_in: 3599 };
-  assert.deepEqual(appDataGrant(grant), { token: 'synthetic', expiresIn: 3599 });
-  assert.equal(appDataGrant({ ...grant, scope: APPDATA_SCOPE + ' https://www.googleapis.com/auth/drive' }), null);
-  assert.equal(appDataGrant({ ...grant, scope: undefined }), null);
-  assert.equal(appDataGrant({ ...grant, expires_in: 100_000 }), null);
-});
-
 test('共識門檻排除必穿、指定疊穿，且必須上下身一致', () => {
   assert.deepEqual(consensusIndices([card()], [card(next)], [{ itemId: outer.item_id, role: 'must' }]), [0]);
   assert.deepEqual(consensusIndices([card(), card()], [card()], []), [0]);
@@ -102,40 +95,60 @@ test('GPT 只換鞋時拒絕其他部位改動，也拒絕未知、重複、錯�
   assert.equal(validateResult(answer(first.filter(({ slot }) => slot !== '外套')), makeInput()), null);
 });
 
-test('Worker 圖片逐張驗證後才執行模型，完成時刪除暫存檔，錯圖不送模型', async () => {
+test('GPT 和 Gemini 用各自的檢視者讀 Workspace 預覽，驗證檔案後才交給模型', async () => {
+  const b = createBackend();
+  const workspace = b.addWorkspace();
   const photo = Buffer.from('ffd8ff1d00', 'hex');
   const hash = createHash('sha256').update(photo).digest('hex');
   const input = makeInput();
   input.context.history = outfitChatHistory(emptyWorkspace());
-  input.photos = [{ id: 'photo1', entityType: 'item', entityId: 'top', role: '主圖', fileId: 'fixture_file_1', hash }];
-  const claim = { input, reader: { url: 'https://script.google.com/macros/s/synthetic/exec', proof: 'synthetic' } };
+  const fileId = 'fixture_file_1';
+  const file = { id: fileId, driveId: workspace.driveId, parents: [workspace.folders.preview],
+    mimeType: 'image/jpeg', trashed: false, account: 'frank-workspace-admin', data: photo };
+  b.state.google.files.set(file.id, file);
+  input.photos = [{ id: 'photo1', entityType: 'item', entityId: 'top', role: '主圖', fileId, hash }];
+  const claim = (device) => ({ input, workspace: {
+    rootId: workspace.rootId, driveId: workspace.driveId, previewId: workspace.folders.preview, viewerEmail: workspace.viewers[device],
+  } });
   const fresh = () => new AbortController().signal;
   const requests = [];
-  let directory;
-  const provider = async (model, prompt, images, dir) => {
-    assert.equal(model, 'gpt');
-    assert.match(prompt, /photo1/);
-    assert.ok(prompt.includes(DEFAULT_OUTFIT_PROMPT.split('\n')[0]));
-    assert.equal(images[0].name, '0001.jpg');
-    assert.ok((await stat(dir + '/0001.jpg')).isFile());
-    directory = dir;
-    return { modelName: 'synthetic', result: answer() };
-  };
-  const request = async (url, init) => {
+  const openReader = workspaceReader(workspace.viewerKeys, (url, init) => {
     requests.push([url, init]);
-    return Response.json({ image: photo.toString('base64') });
-  };
-  const result = await processClaim('gpt', claim, fresh(), { provider, request });
-  assert.equal(result.photoCount, 1);
-  assert.equal(requests[0][0], claim.reader.url);
-  assert.equal(JSON.parse(requests[0][1].body).fileId, 'fixture_file_1');
-  assert.equal(requests[0][1].headers.Authorization, undefined);
-  assert.equal(requests[0][1].redirect, 'manual');
-  await assert.rejects(stat(directory), { code: 'ENOENT' });
-  await assert.rejects(processClaim('gpt', claim, fresh(), {
-    provider: async () => assert.fail('不可送壞圖給模型'),
-    request: async () => Response.json({ image: Buffer.from('ffd8ff1d01', 'hex').toString('base64') }),
-  }), { code: 'photo_invalid' });
+    return b.request(url, init);
+  });
+  for (const [model, device] of [['gpt', 'windows'], ['gemini', 'mac']]) {
+    let directory;
+    const provider = async (called, prompt, images, dir) => {
+      assert.equal(called, model);
+      assert.match(prompt, /photo1/);
+      assert.ok(prompt.includes(DEFAULT_OUTFIT_PROMPT.split('\n')[0]));
+      assert.ok(!prompt.includes(workspace.viewers[device]));
+      assert.equal(images[0].name, '0001.jpg');
+      assert.deepEqual(model === 'gpt' ? await readFile(dir + '/0001.jpg') : images[0].bytes, photo);
+      directory = dir;
+      return { modelName: 'synthetic', result: answer() };
+    };
+    const result = await processClaim(model, claim(device), fresh(), { provider, openReader });
+    assert.equal(result.photoCount, 1);
+    await assert.rejects(stat(directory), { code: 'ENOENT' });
+  }
+  assert.deepEqual([...b.state.google.grants.values()], Object.values(workspace.viewers).map((account) => ({
+    account, scopes: ['https://www.googleapis.com/auth/drive.readonly'],
+  })));
+  assert.ok(requests.filter(([url]) => url.includes('alt=media')).every(([url, init]) =>
+    url.includes('supportsAllDrives=true') && init.redirect === 'error' && /^Bearer /.test(init.headers.Authorization)));
+
+  const options = { openReader, provider: async () => assert.fail('照片或權限核對失敗不可送模型') };
+  file.driveId = 'outside_fixture_drive';
+  const before = requests.filter(([url]) => url.includes('alt=media')).length;
+  await assert.rejects(processClaim('gpt', claim('windows'), fresh(), options), { code: 'photo_invalid' });
+  assert.equal(requests.filter(([url]) => url.includes('alt=media')).length, before);
+  file.driveId = workspace.driveId;
+  file.data = Buffer.from('ffd8ff1d01', 'hex');
+  await assert.rejects(processClaim('gpt', claim('windows'), fresh(), options), { code: 'photo_invalid' });
+  await assert.rejects(processClaim('gpt', claim('unconfigured'), fresh(), options), { code: 'drive_auth' });
+  b.state.google.files.get(workspace.driveId).editors.push(workspace.viewers.windows);
+  await assert.rejects(processClaim('gpt', claim('windows'), fresh(), options), { code: 'drive_auth' });
 });
 
 test('Worker 領件完成後只用該次租約回寫，租約被拒時回報未接受', async () => {
@@ -175,8 +188,12 @@ test('網站先顯示 GPT，重整續查遇到 Gemini 回覆時保留選卡與�
   const v7Snapshot = { ...fakeSnapshot, schemaVersion: 7, workspaces: {
     'USR-GUEST': { ...restored, outfitPrompt: '偏好深綠與米白' },
   } };
-  assert.equal(normalizeSnapshot(v7Snapshot).workspaces['USR-GUEST'].outfitPrompt, '偏好深綠與米白');
-  assert.equal(normalizeSnapshot(v7Snapshot).workspaces['USR-GUEST'].workerChat.input.id, id);
+  const v8Snapshot = normalizeSnapshot(v7Snapshot);
+  assert.equal(v8Snapshot.schemaVersion, 8);
+  assert.equal(v8Snapshot.workspaces['USR-GUEST'].outfitPrompt, '偏好深綠與米白');
+  assert.equal(v8Snapshot.workspaces['USR-GUEST'].workerChat.input.id, id);
+  const savedV8 = JSON.stringify(v8Snapshot);
+  assert.deepEqual(JSON.parse(JSON.stringify(normalizeSnapshot(JSON.parse(savedV8)))), JSON.parse(savedV8));
   assert.equal(backupContents(v7Snapshot).workspace.outfitPrompt, '偏好深綠與米白');
   assert.equal(backupContents(v7Snapshot).workspace.workerChat, undefined);
   const completeStatus = { ...status, gemini: { state: 'ok' }, consensus: [0] };
@@ -205,48 +222,65 @@ test('續聊結果只改原版，選單切到其他版本時保留對話而不�
   assert.equal(live.proposals[0].slots.find(({ slot }) => slot === '鞋履').itemId, 'shoe2');
 });
 
-test('後端狀態與領件分屬帳號及裝置，版本不符拒收，只有正確租約可取得照片憑證', async () => {
+test('後端依帳號與裝置派工，版本不符拒收，租約只附唯讀工作區位置', async () => {
   const id = randomUUID();
-  const owner = { id: randomUUID(), app_metadata: { outfit_access: 'member', outfit_sheet: 's1',
-    outfit_drive: { root: 'drive1', sheet: 's1', token: 'sealed' } } };
-  const run = { id, owner_id: owner.id, sheet_id: 's1', drive_root: 'drive1', deadline: new Date(Date.now() + 120_000).toISOString(),
+  const owner = { id: randomUUID(), app_metadata: { outfit_access: 'member' } };
+  const workspace = {
+    rootId: 'workspace-root', driveId: 'workspace-root', sheetId: 'workspace-sheet', folders: { preview: 'workspace-previews' },
+    viewers: { windows: 'windows-viewer', mac: 'mac-viewer' },
+  };
+  const run = { id, owner_id: owner.id, sheet_id: workspace.sheetId, drive_root: workspace.driveId,
     input: { photos: [{ fileId: 'fixture_preview' }], context: { constraints: [] } } };
   const device = { app_metadata: { outfit_worker_device: 'windows' } };
+  const mac = { app_metadata: { outfit_worker_device: 'mac' } };
   const lease = randomUUID();
-  let grantCalls = 0;
   let allowClaim = false;
-  let wake = new Date(Date.now() + 60_000).toISOString();
-  const readerKey = 'a'.repeat(64);
-  const driveOf = (u) => u.app_metadata.outfit_drive ?? {};
-  const readGrant = createPreviewGrant({
-    fail, driveOf, unseal: async () => 'synthetic',
-    googleGrant: async () => { grantCalls++; return { access_token: 'limited', scope: APPDATA_SCOPE, expires_in: 3600 }; },
-  });
+  let stillLinked = true;
+  const transitions = [];
   const actions = createChatActions({
-    env: (name) => ({ OUTFIT_DRIVE_READER_KEY: readerKey, OUTFIT_DRIVE_READER_URL: 'https://script.google.com/macros/s/fixture/exec' })[name] ?? 'true',
-    fail, driveOf, readGrant,
-    sheetOf: (u) => u.app_metadata.outfit_sheet,
-    supabase: async (path) => Response.json(path.includes('runs') ? [run] : [{ state: 'working', model: 'gpt', device: 'windows', lease, wake_at: wake }]),
-    supabaseJson: async (path, body) => Response.json(path.endsWith('transition') && body.p_action === 'claim' && allowClaim ? { lease } : null),
+    env: (name) => name === 'OUTFIT_WORKER_ENABLED' ? 'true' : '',
+    fail,
+    workspaces: { linked: (user) => stillLinked && user.id === owner.id ? workspace : undefined },
+    supabase: async (path) => Response.json(path.includes('runs') ? [run] : []),
+    supabaseJson: async (path, body) => {
+      transitions.push(body);
+      return Response.json(path.endsWith('transition') && body.p_action === 'claim' && allowClaim ? { lease } : null);
+    },
     admin: async () => ({ res: { ok: true }, data: owner }),
   });
-  const body = { runId: id, model: 'gpt', version: 1, offer: randomUUID() };
+  const body = { runId: id, model: 'gpt', version: WORKER_VERSION, offer: randomUUID() };
   await assert.rejects(actions.chatStatus({ id }, { user: { ...owner, id: randomUUID() } }), { code: 'worker_run' });
-  body.version = 2;
-  await assert.rejects(actions.chatDeviceClaim({ ...body, version: 0 }, { user: device }), { code: 'worker_version' });
+  await assert.rejects(actions.chatDeviceClaim({ ...body, version: WORKER_VERSION - 1 }, { user: device }), { code: 'worker_version' });
   assert.deepEqual(await actions.chatDeviceClaim(body, { user: device }), { claim: null });
-  assert.equal(grantCalls, 0);
   allowClaim = true;
   const { claim } = await actions.chatDeviceClaim(body, { user: device });
-  assert.match(claim.reader.proof, /^[0-9a-f]{64}$/);
-  assert.equal(claim.drive, undefined);
-  assert.equal(grantCalls, 0);
-  const photo = { ...body, lease, device: 'windows', fileId: 'fixture_preview' };
-  const authorization = 'Bearer ' + readerKey;
-  await assert.rejects(actions.chatPhotoReadGrant(photo, { authorization: 'Bearer device-token' }), { code: 'auth' });
-  await assert.rejects(actions.chatPhotoReadGrant({ ...photo, fileId: 'another_preview' }, { authorization }), { code: 'forbidden' });
-  assert.equal((await actions.chatPhotoReadGrant(photo, { authorization })).token, 'limited');
-  assert.equal(grantCalls, 1);
-  wake = new Date(Date.now() - 1).toISOString();
-  await assert.rejects(actions.chatPhotoReadGrant(photo, { authorization }), { code: 'forbidden' });
+  assert.deepEqual(claim, {
+    lease, input: run.input,
+    workspace: { rootId: workspace.rootId, driveId: workspace.driveId, previewId: workspace.folders.preview, viewerEmail: workspace.viewers.windows },
+  });
+  assert.equal((await actions.chatDeviceClaim({ ...body, model: 'gemini' }, { user: mac })).claim.workspace.viewerEmail, workspace.viewers.mac);
+  assert.equal(transitions.at(-1).p_device, 'mac');
+  assert.equal(actions.chatPhotoReadGrant, undefined);
+  stillLinked = false;
+  assert.deepEqual(await actions.chatDeviceClaim(body, { user: device }), { claim: null });
+  assert.equal(transitions.at(-1).p_action, 'finish');
+});
+
+test('個人 Frank 的兩個檢視者能讀原位置預覽，移出後停止讀取', async () => {
+  const b = createBackend();
+  const workspace = b.addWorkspace(undefined, { personal: true });
+  const { rootId, folders, viewers } = workspace;
+  const file = { id: 'personal-preview-fixture', driveId: null, parents: [folders.preview],
+    mimeType: 'image/jpeg', trashed: false, account: workspace.uploader.email, data: Buffer.from('ffd8ffAA', 'hex') };
+  b.state.google.files.set(file.id, file);
+  const open = workspaceReader(workspace.viewerKeys, b.request);
+  for (const device of ['windows', 'mac']) {
+    const signal = new AbortController().signal;
+    const reader = await open({ rootId, driveId: null, previewId: folders.preview, viewerEmail: viewers[device] }, signal);
+    assert.deepEqual(await reader({ fileId: file.id }, signal), file.data);
+    await assert.rejects(reader({ fileId: b.userFolder() }, signal), { code: 'photo_invalid' });
+  }
+  b.state.google.files.get(folders.preview).parents = [b.userFolder()];
+  await assert.rejects(open({ rootId, driveId: null, previewId: folders.preview, viewerEmail: viewers.windows },
+    new AbortController().signal), { code: 'drive_auth' });
 });

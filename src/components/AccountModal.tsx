@@ -6,7 +6,6 @@ import { switcherRows } from '../cloud/account';
 import { folderIdFrom } from '../cloud/drive';
 import { isGuest } from '../state/workspace';
 import { CloudPanel, type CloudPanelProps } from './CloudPanel';
-import { GOOGLE_WARNING, LINK_REQUIREMENT, ModeCards, type FolderMode } from './FolderChoice';
 import { AdminPanel, type AdminPanelProps } from './AdminPanel';
 
 const FIELD =
@@ -119,7 +118,6 @@ export const AccountModal: React.FC<{
   const [listState, setListState] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [signIn, setSignIn] = useState({ account: '', password: '' });
   const [form, setForm] = useState({ account: '', password: '', folder: '' });
-  const [mode, setMode] = useState<FolderMode>('link');
   const [deletePassword, setDeletePassword] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const signInForm = useSubmit();
@@ -271,9 +269,8 @@ export const AccountModal: React.FC<{
               void registerForm.run(async () => {
                 const folder = form.folder.trim();
                 if (folder && !folderIdFrom(folder)) throw new Error('請貼上 Google 雲端硬碟資料夾的網址（https://drive.google.com/drive/folders/…）');
-                await onRegister({ account, password: form.password, ...(folder ? { folder, mode } : {}) });
+                await onRegister({ account, password: form.password, ...(folder ? { mode: 'workspace', folder } : {}) });
                 setForm({ account: '', password: '', folder: '' });
-                setMode('link');
               });
             }}
           >
@@ -303,7 +300,7 @@ export const AccountModal: React.FC<{
               />
             </label>
             <label className="block">
-              <span className={LABEL}>Google 雲端硬碟資料夾網址</span>
+              <span className={LABEL}>Google Drive 資料夾連結（選填）</span>
               <input
                 type="url"
                 value={form.folder}
@@ -312,19 +309,14 @@ export const AccountModal: React.FC<{
                 className={FIELD}
               />
             </label>
-            <p className={HINT}>
-              帳號用 3～20 個英文字母或數字，切換使用者時就顯示這個名字；密碼至少 {MIN_PASSWORD} 個字。資料夾可以之後再填，沒填時衣櫃只存在登入的那台。
-            </p>
-            <p className={`${HINT} border-l-2 border-[var(--border-strong)] pl-2`}>{LINK_REQUIREMENT}</p>
-            <ModeCards value={mode} onChange={setMode} label="資料夾的連結方式" />
+            <p className={HINT}>資料夾權限核對後會自動連結。未填時可先在這台使用。</p>
             <button
               type="submit"
               disabled={registerForm.busy || !accountOk || form.password.length < MIN_PASSWORD}
               className="ui-accent-btn px-3.5 py-2 font-semibold disabled:opacity-50"
             >
-              {registerForm.busy ? '建立中…' : mode === 'oauth' && form.folder.trim() && !isOwner ? '建立並前往 Google 授權' : '建立帳號'}
+              {registerForm.busy ? '建立中…' : '建立帳號'}
             </button>
-            {mode === 'oauth' && <p className={HINT}>{isOwner ? '你是管理者：建立後不會切換，請對方用自己的帳號登入後，在「Google 雲端」按「授權 Google」。' : GOOGLE_WARNING}</p>}
             {!isOwner && <p className={HINT}>帳號未滿 10 個時任何人都能建立，滿了只有管理者 Frank 能新增；建立後這台會切換到新帳號。</p>}
             <ErrorLine text={registerForm.error} />
           </form>
@@ -397,7 +389,7 @@ export const AccountModal: React.FC<{
             {synced ? (
               <>
                 <li>對話、今日條件、提案、入庫草稿和筆記只留在這台；衣櫃、靈感、搭配、實穿和偏好會同步。</li>
-                <li>試算表和原圖都在你自己的 Google 雲端硬碟（連結時貼的資料夾）；原圖上傳前先留在拍照的裝置，清除瀏覽資料會一起刪掉。</li>
+                <li>連結專用工作區後，試算表存紀錄，Drive 存照片。上傳前，請保留拍照裝置的瀏覽資料。</li>
               </>
             ) : (
               <>

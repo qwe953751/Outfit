@@ -145,7 +145,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                     ? cloud.note
                     : cloud.kind === 'guest' || cloud.kind === 'local'
                       ? '資料只存在這台裝置的瀏覽器'
-                      : '文字和你的 Google 試算表同步，原圖存你的 Google 雲端硬碟'
+                      : '紀錄同步到 Google Sheets，照片同步到 Outfit 工作區'
                 }
               >
                 <span

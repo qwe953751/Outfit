@@ -1,3 +1,4 @@
+import { normalizeDrive } from '../cloud/client.ts';
 import type { AppData, ChatMessage, CloudLink, OutfitFeedback, OutfitProposal, SiteNote, UserProfile, WearLog, Workspace } from '../types';
 import { DEFAULT_PROFILE, demoWorkspace, emptyWorkspace, GUEST_PROFILE, isGuest } from './workspace.ts';
 import { normalizeOutfitPrompt } from './outfitPrompt.ts';
@@ -83,7 +84,7 @@ function fromV1(raw: Loose): AppData {
   const kept = profiles.filter((p) => workspaces[p.profileId]);
   const current = String(raw.currentUserId || '');
   return {
-    schemaVersion: 7,
+    schemaVersion: 8,
     savedAt: String(raw.savedAt || ''),
     currentUserId: workspaces[current] ? current : DEFAULT_PROFILE.profileId,
     profiles: kept,
@@ -109,7 +110,7 @@ function fromWorkspaces(raw: Loose): AppData | null {
     }
     const { workerChat, outfitPrompt: storedPrompt, ...stored } = ws;
     const outfitPrompt = normalizeOutfitPrompt(storedPrompt);
-    const pending = (raw.schemaVersion === 6 || raw.schemaVersion === 7) && isObject(workerChat) && isObject(workerChat.input) &&
+    const pending = [6, 7, 8].some((version) => raw.schemaVersion === version) && isObject(workerChat) && isObject(workerChat.input) &&
       typeof workerChat.input.id === 'string' && typeof workerChat.startedAt === 'string' &&
       Array.isArray(workerChat.input.photos) && isObject(workerChat.input.context);
     workspaces[p.profileId] = {
@@ -135,7 +136,7 @@ function fromWorkspaces(raw: Loose): AppData | null {
   }
   const current = String(raw.currentUserId || '');
   return {
-    schemaVersion: 7,
+    schemaVersion: 8,
     savedAt: String(raw.savedAt || ''),
     currentUserId: workspaces[current] ? current : profiles[0].profileId,
     profiles,
@@ -163,13 +164,12 @@ function toLink(raw: Loose, legacy: boolean): CloudLink {
     // 雲端硬碟連結狀態以後端為準，這裡只是畫面用的快取；格式不對就當作不知道，等下次向後端確認。
     ...(isObject(raw.drive) && typeof raw.drive.linked === 'boolean'
       ? {
-          drive: {
+          drive: normalizeDrive({
             linked: raw.drive.linked,
-            // 只用連結（2026-12-13 起）；舊資料沒有這欄，下次問後端時補上。
-            ...(raw.drive.mode === 'link' || raw.drive.mode === 'oauth' ? { mode: raw.drive.mode } : {}),
+            mode: text(raw.drive.mode),
             folderUrl: text(raw.drive.folderUrl),
             ready: raw.drive.ready === true,
-          },
+          }),
         }
       : {}),
   };
@@ -219,7 +219,7 @@ function withAccounts(data: AppData, rawCloud: unknown, legacy: boolean): AppDat
 }
 
 const parse = (raw: Loose): AppData | null => {
-  if ([2, 3, 4, 5, 6, 7].some((version) => raw.schemaVersion === version)) return fromWorkspaces(raw);
+  if ([2, 3, 4, 5, 6, 7, 8].some((version) => raw.schemaVersion === version)) return fromWorkspaces(raw);
   if (raw.schemaVersion === 1 && Array.isArray(raw.frankItems)) return fromV1(raw);
   return null;
 };
@@ -228,7 +228,7 @@ const parse = (raw: Loose): AppData | null => {
 export function normalizeSnapshot(raw: unknown): AppData | null {
   if (!isObject(raw)) return null;
   const data = parse(raw);
-  return data && withAccounts(data, raw.cloud, raw.schemaVersion !== 5 && raw.schemaVersion !== 6 && raw.schemaVersion !== 7);
+  return data && withAccounts(data, raw.cloud, [1, 2, 3, 4].some((version) => raw.schemaVersion === version));
 }
 
 /** 備份檔只還原一位使用者的衣櫃（舊版多人備份取當時使用中的那位）和筆記；帳號不跟著備份檔走。 */

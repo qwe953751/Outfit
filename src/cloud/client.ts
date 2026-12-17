@@ -58,17 +58,18 @@ export interface Me {
   serviceAccount: string;
   /** 本人的 Google 雲端硬碟資料夾，見 DriveStatus。 */
   drive: DriveStatus;
-  /** 連結雲端硬碟用的 Google OAuth 用戶端編號（公開的）；後端沒設定時是空字串。 */
-  googleClientId: string;
+  workspace?: GoogleWorkspace | null;
   workerEnabled?: boolean;
 }
 
-/**
- * 連結資料夾的方式：oauth＝授權 Google（資料和原圖都存雲端硬碟）；
- * link＝只用連結（資料夾開「知道連結的任何人＝編輯者」，試算表同步，原圖留在拍照的裝置）；''＝還沒連結。
- * linked＝已授權 Google；ready＝該模式要的東西都設定好了，才算真的在存。
- */
-export type DriveMode = 'oauth' | 'link' | '';
+export interface GoogleWorkspace {
+  folderUrl: string;
+  writerEmail: string;
+  type?: 'folder' | 'shared';
+  requested?: boolean;
+}
+
+export type DriveMode = 'workspace' | 'link' | 'legacy' | '';
 export interface DriveStatus {
   linked: boolean;
   mode?: DriveMode;
@@ -76,23 +77,20 @@ export interface DriveStatus {
   ready: boolean;
 }
 
-/** 後端發的 Google 存取憑證：這個使用者本人的，約一小時後過期。只用連結的帳號沒有（mode: 'link'）。 */
-export type DriveGrant =
-  | { linked: false; mode?: DriveMode }
-  | {
-      linked: true;
-      token: string;
-      expiresIn: number;
-      folders: { item: string; inspiration: string; wear: string };
-      folderUrl: string;
-    };
+/** 舊版後端送回的個人授權只供畫面提示遷移。 */
+export function normalizeDrive(drive: Omit<DriveStatus, 'mode'> & { mode?: string }): DriveStatus {
+  if (drive.mode === 'workspace') return { ...drive, mode: 'workspace' };
+  if (drive.mode === 'link') return { ...drive, mode: 'link', linked: false };
+  const legacy = drive.linked || drive.mode === 'oauth' || drive.mode === 'legacy';
+  return { ...drive, mode: legacy ? 'legacy' : '', linked: false, ready: false };
+}
+
 /** 單一照片操作的短效授權。傳輸服務只接受後端簽發的操作。 */
 export interface DrivePhotoTicket {
   url: string;
   ticket: string;
   proof: string;
 }
-export type DrivePhotoStatus = { linked: false; mode?: DriveMode } | { linked: true; folderUrl: string };
 export type LoginResult = Tokens & Me;
 
 export interface AccountSummary {
@@ -115,15 +113,14 @@ export interface NewAccount {
   sheet?: string;
   /** 選填：這個使用者自己能編輯的 Google 雲端硬碟資料夾網址。 */
   folder?: string;
-  /** 有填資料夾時：只用連結（預設，建立時就接好試算表）或授權 Google（建立後到 Google 授權）。 */
-  mode?: 'link' | 'oauth';
+  /** 專用工作區待管理者設定；只用連結可建立帳號時一併綁定。 */
+  mode?: 'link' | 'workspace';
 }
 
 /** 建立帳號的結果。link：只用連結時接資料夾的結果（失敗時 error 是原因，帳號照樣建立）。 */
 export interface Registered {
   account: string;
   email: string;
-  googleClientId?: string;
   mode?: DriveMode;
   link?: { error: string } | { mode: 'link'; folderUrl: string; name: string; sheetUrl: string };
 }
@@ -257,16 +254,13 @@ export function session(tokens: Tokens, store: TokenStore = NO_STORE) {
     deleteUser: (userId: string) => send<{ ok: true }>('deleteUser', { userId }),
     pull: () => send<PullResult>('pull'),
     push: (body: { rev: string; upserts: unknown; deletes: unknown }) => send<{ rev: string }>('push', body),
-    /** 把 Google 授權畫面給的授權碼交給後端，連結這個帳號本人的雲端硬碟。 */
-    /** 帶授權碼＝第一次連結（或重新授權）；不帶＝已授權時重新檢查綁定的資料夾。連結中不能換資料夾，解除連結後可以帶別的。 */
-    linkDrive: (body: { code?: string; redirectUri?: string; verifier?: string; folder?: string }) =>
-      send<{ linked: true; folderUrl: string; name: string; sheetUrl: string }>('linkDrive', body),
+    linkDrive: (folder?: string) =>
+      send<{ linked: true; folderUrl: string; name: string; sheetUrl: string }>('linkDrive', folder ? { folder } : {}),
     /** 只用連結：帶資料夾＝綁定（解除後可以改綁別的）；不帶＝重新檢查同一個資料夾。 */
     linkFolder: (folder?: string) =>
       send<{ mode: 'link'; folderUrl: string; name: string; sheetUrl: string }>('linkFolder', folder ? { folder } : {}),
     unlinkDrive: () => send<{ linked: false }>('unlinkDrive'),
-    driveAccess: () => send<DriveGrant>('driveAccess'),
-    drivePhotoStatus: () => send<DrivePhotoStatus>('driveAccess', { relay: true }),
+    drivePhotoStatus: () => send<DriveStatus>('driveAccess', { relay: true }).then(normalizeDrive),
     drivePhotoUploadStart: (body: { kind: string; name: string; mimeType: string; size: number; key: string }) =>
       send<DrivePhotoTicket | { id: string }>('drivePhotoUploadStart', body),
     drivePhotoRead: (id: string, key: string) => send<DrivePhotoTicket>('drivePhotoRead', { id, key }),

@@ -1,6 +1,6 @@
 import {
-  APPDATA_SCOPE, MAX_PHOTOS, MAX_PROMPT, WORKER_VERSION, consensusIndices,
-  isDriveId, isPhotoHash, isReaderUrl, validateResult, validateSlots,
+  MAX_PHOTOS, MAX_PROMPT, WORKER_VERSION, consensusIndices,
+  isDriveId, isPhotoHash, validateResult, validateSlots,
 } from './chat-contract.mjs';
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -19,38 +19,12 @@ const retryable = {
   model_invalid: '模型回覆未通過衣櫃與搭配限制核對',
   photo_invalid: 'Drive 預覽圖讀取失敗或雜湊不符，請同步或補齊照片',
   photo_limit: '完整照片集合超過模型輸入上限',
-  drive_scope: 'Google 未提供符合規格的限時照片權限',
-  drive_auth: 'Google 授權已失效，請重新連結',
+  drive_auth: 'Worker 無法以檢視者身分讀取 Outfit 專用 Google 工作區',
   lease: '裝置租約已失效',
 };
 
 export const isDeviceAction = (action) => DEVICE_ACTIONS.includes(action);
-export const readerKey = (env) => env('OUTFIT_DRIVE_READER_KEY') ?? '';
-export const workerEnabled = (env) => env('OUTFIT_WORKER_ENABLED') === 'true' &&
-  isReaderUrl(env('OUTFIT_DRIVE_READER_URL')) && /^[0-9a-f]{64}$/.test(readerKey(env)) &&
-  ['GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', 'OUTFIT_TOKEN_KEY'].every((name) => Boolean(env(name)));
-
-const utf8 = (text) => new TextEncoder().encode(text);
-export async function readerProof(secret, ids) {
-  const key = await crypto.subtle.importKey('raw', utf8(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const value = await crypto.subtle.sign('HMAC', key, utf8(ids.join(':')));
-  return [...new Uint8Array(value)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-export function readerAuthorized(authorization, secret) {
-  const expected = 'Bearer ' + secret;
-  if (typeof authorization !== 'string' || authorization.length !== expected.length) return false;
-  let difference = 0;
-  for (let index = 0; index < expected.length; index++) difference |= authorization.charCodeAt(index) ^ expected.charCodeAt(index);
-  return difference === 0;
-}
-
-export function appDataGrant(grant) {
-  const scope = String(grant?.scope ?? '').trim();
-  const expiresIn = Number(grant?.expires_in);
-  if (scope !== APPDATA_SCOPE || !grant.access_token || !(expiresIn > 30 && expiresIn <= 3600)) return null;
-  return { token: grant.access_token, expiresIn };
-}
+export const workerEnabled = (env) => env('OUTFIT_WORKER_ENABLED') === 'true';
 
 export function manifestOf(tables) {
   const entities = new Map(Object.entries(PHOTO_TYPES).map(([type, [table, id]]) => [
@@ -126,38 +100,7 @@ export function buildChatInput(body, tables, fail) {
   };
 }
 
-export function createPreviewGrant({ driveOf, googleGrant, unseal, fail }) {
-  const grants = new Map();
-  const readGrant = async (user) => {
-    const sealed = driveOf(user).token;
-    const stored = grants.get(user.id);
-    if (stored?.sealed === sealed && stored.until > Date.now()) return stored.promise;
-    if (grants.size >= 32) grants.delete(grants.keys().next().value);
-    const promise = fetchAppDataGrant(sealed);
-    const entry = { sealed, until: Date.now() + 30_000, promise };
-    grants.set(user.id, entry);
-    try {
-      const grant = await promise;
-      entry.until = Date.now() + Math.min(180, grant.expiresIn - 25) * 1000;
-      return grant;
-    } catch (error) {
-      if (grants.get(user.id) === entry) grants.delete(user.id);
-      throw error;
-    }
-  };
-  const fetchAppDataGrant = async (sealed) => {
-    const raw = await googleGrant({
-      grant_type: 'refresh_token', refresh_token: await unseal(sealed), scope: APPDATA_SCOPE,
-    }).catch((error) => { throw fail(error?.code === 'drive_auth' ? 'drive_auth' : 'drive_scope',
-      error?.code === 'drive_auth' ? retryable.drive_auth : retryable.drive_scope); });
-    const grant = appDataGrant(raw);
-    if (!grant) throw fail('drive_scope', retryable.drive_scope);
-    return grant;
-  };
-  return readGrant;
-}
-
-export function createChatActions({ env, supabase, supabaseJson, readBook, fail, driveOf, sheetOf, admin, readGrant }) {
+export function createChatActions({ env, supabase, supabaseJson, readBook, fail, workspaces, admin }) {
   const enabled = () => {
     if (!workerEnabled(env)) throw fail('worker_disabled', '訂閱 Worker 尚未啟用');
   };
@@ -175,12 +118,15 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
   };
   const getRun = async (id) => (await rows('runs', { id: eq(requireId(id)) }))[0];
   const getJobs = (id) => rows('jobs', { run_id: eq(id) });
-  const sameBinding = (run, user) => run && run.sheet_id === sheetOf(user) && run.drive_root === driveOf(user).root;
-  async function linkedOwner(run) {
+  const matchingWorkspace = (run, user) => {
+    const workspace = workspaces.linked(user);
+    return run && workspace && workspace.rootId === run.drive_root && workspace.sheetId === run.sheet_id ? workspace : undefined;
+  };
+  async function linkedWorkspace(run) {
     const { res, data: owner } = await admin('/users/' + encodeURIComponent(run.owner_id));
-    if (!res.ok || !['owner', 'member'].includes(owner?.app_metadata?.outfit_access) ||
-        !sameBinding(run, owner) || !driveOf(owner).token) throw fail('drive_auth', retryable.drive_auth);
-    return owner;
+    const workspace = res.ok && ['owner', 'member'].includes(owner?.app_metadata?.outfit_access) && matchingWorkspace(run, owner);
+    if (!workspace) throw fail('drive_auth', retryable.drive_auth);
+    return workspace;
   }
 
   function checkDevice(body, user) {
@@ -216,19 +162,19 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
   }
 
   return {
-    async chatStart(body, { user, sheet }) {
+    async chatStart(body, { user }) {
       enabled();
-      const saved = driveOf(user);
-      if (!saved.token || !saved.root || saved.mode === 'link' || !sheet || saved.sheet !== sheet) {
-        throw fail('worker_google', '請先授權 Google 並完成衣櫃同步');
+      const workspace = workspaces.linked(user);
+      if (!workspace?.viewers.windows || !workspace.viewers.mac) {
+        throw fail('worker_google', '請先連結 Outfit 工作區並請管理者設定兩台 Worker 的檢視者');
       }
+      const { sheetId, rootId } = workspace;
       const id = requireId(body.id);
       const existing = await getRun(id);
-      if (existing?.owner_id === user.id && sameBinding(existing, user)) return status(existing);
-      const book = await readBook(sheet);
+      if (existing?.owner_id === user.id && matchingWorkspace(existing, user)) return status(existing);
+      const book = await readBook(sheetId, () => workspaces.checkedSheetToken(workspace));
       const input = buildChatInput(body, book.tables, fail);
-      await readGrant(user);
-      if (!(await rpc('enqueue', { p_id: id, p_owner: user.id, p_sheet: sheet, p_root: saved.root, p_input: input }))) {
+      if (!(await rpc('enqueue', { p_id: id, p_owner: user.id, p_sheet: sheetId, p_root: rootId, p_input: input }))) {
         throw fail('worker_busy', '此帳號已有一輪穿搭任務，請等它完成再送出');
       }
       return status(await getRun(id));
@@ -237,7 +183,7 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
     async chatStatus(body, { user }) {
       enabled();
       const run = await getRun(body.id);
-      if (run?.owner_id !== user.id || !sameBinding(run, user)) throw fail('worker_run', '這輪任務已過期或無法讀取');
+      if (run?.owner_id !== user.id || !matchingWorkspace(run, user)) throw fail('worker_run', '這輪任務已過期或無法讀取');
       return status(run);
     },
 
@@ -257,36 +203,21 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
       if (!job) return { claim: null };
       try {
         const run = await getRun(id);
-        await linkedOwner(run);
-        const proof = await readerProof(readerKey(env), [id, model, device, job.lease]);
-        const reader = { url: env('OUTFIT_DRIVE_READER_URL'), runId: id, model, device, lease: job.lease, proof };
-        return { claim: { lease: job.lease, input: run.input, reader } };
+        if (!run) throw fail('lease', retryable.lease);
+        const workspace = await linkedWorkspace(run);
+        const viewerEmail = workspace.viewers[device];
+        if (!viewerEmail) throw fail('drive_auth', retryable.drive_auth);
+        return { claim: {
+          lease: job.lease,
+          input: run.input,
+          workspace: { rootId: workspace.rootId, driveId: workspace.driveId, previewId: workspace.folders.preview, viewerEmail },
+        } };
       } catch (error) {
         await transition('finish', id, model, device, job.lease, {
           p_error: retryable[error?.code] ?? '照片授權暫時無法使用',
         });
         return { claim: null };
       }
-    },
-
-    // Apps Script can exchange a live lease for a Drive credential. The worker never calls this route with its own credentials.
-    async chatPhotoReadGrant(body, { authorization }) {
-      if (!workerEnabled(env) || !readerAuthorized(authorization, readerKey(env))) {
-        throw fail('auth', '照片讀取服務無法驗證');
-      }
-      const [id, model] = identity(body);
-      const lease = requireId(body.lease);
-      if (!['windows', 'mac'].includes(body.device) || !isDriveId(body.fileId)) throw fail('bad_request', '照片識別碼無效');
-      const job = (await getJobs(id)).find((entry) => entry.model === model && entry.device === body.device);
-      if (job?.state !== 'working' || job.lease !== lease || !(Date.parse(job.wake_at) > Date.now())) {
-        throw fail('forbidden', '照片已不在有效租約內');
-      }
-      const run = await getRun(id);
-      if (!run || !(Date.parse(run.deadline) > Date.now()) || !run.input.photos.some((photo) => photo.fileId === body.fileId)) {
-        throw fail('forbidden', '照片不在本輪清單');
-      }
-      const grant = await readGrant(await linkedOwner(run));
-      return { token: grant.token, fileId: body.fileId };
     },
 
     async chatDeviceRenew(body, { user }) {

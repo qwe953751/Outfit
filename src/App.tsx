@@ -47,7 +47,6 @@ import { forget, needsLogin, profileOf, signIn, signOut } from './cloud/account'
 import { accountEmail, accountOf, directory, login, register, session, type NewAccount } from './cloud/client';
 import { emptyRows } from './cloud/rows';
 import { AccountModal } from './components/AccountModal';
-import { startDriveLink } from './cloud/drive';
 import { LoginGate } from './components/LoginGate';
 import {
   allPhotoIds,
@@ -350,7 +349,7 @@ export function App() {
   const currentKey = useMemo(() => conditionKey(ws, weather), [ws, weather]);
   const stale = ws.run?.conditionKey !== currentKey;
 
-  const workerMode = Boolean(cloud.link?.workerEnabled && cloud.link.loginId && cloud.link.drive?.linked);
+  const workerMode = Boolean(cloud.link?.workerEnabled && cloud.link.loginId && cloud.link.drive?.mode === 'workspace' && cloud.link.drive.linked);
   const workerProgress = useWorkerChat(ws.workerChat, cloud.link?.loginId, profileId, cloud.api, save, addVersion);
   const startingChat = useRef(false);
 
@@ -875,7 +874,7 @@ export function App() {
   /**
    * 新增使用者＝在雲端建立帳號。管理者建立後不切換；其他人建立後這台切換到新帳號。
    * 只用連結：後端建立時就接好資料夾裡的試算表（資料夾不能編輯時帳號照樣建立，跳出原因）；
-   * 授權 Google：自己建立的人接著到 Google 授權，回到網站再建檔。
+   * 授權 Google：專用工作區設定完成後，帳號本人從 Outfit 內連結。
    */
   const registerAccount = async (form: NewAccount) => {
     const owner = loggedIn && account?.role === 'owner';
@@ -887,17 +886,15 @@ export function App() {
       : '';
     if (owner) {
       showToast(
-        created.mode === 'oauth'
-          ? `已建立帳號 ${created.account}；請對方登入後在「Google 雲端」按「授權 Google」`
+        created.mode === 'workspace'
+          ? `已建立帳號 ${created.account}；專用工作區設定後即可連結`
           : `已建立帳號 ${created.account}${linkNote ? `；${linkNote}` : '，請對方用這個帳號登入'}`
       );
       return;
     }
     await signInAccount(form.account, form.password);
-    const now = getData();
-    const loginId = now.cloud?.[now.currentUserId]?.loginId;
-    if (created.mode === 'oauth' && form.folder && created.googleClientId && loginId) {
-      window.location.assign(await startDriveLink(created.googleClientId, { profileId: now.currentUserId, loginId, folder: form.folder }));
+    if (created.mode === 'workspace') {
+      showToast('已建立帳號，指定資料夾的權限核對後會自動連結');
       return;
     }
     if (linkNote) showToast(`已建立並登入 ${created.account}；${linkNote}`);
@@ -1209,9 +1206,9 @@ export function App() {
             cloud.unbindSheet().then(() => showToast('已解除綁定'), (e) => showToast(e instanceof Error ? e.message : '解除失敗'));
           },
           onSync: (mode) => void cloud.sync(mode),
-          googleClientId: cloud.googleClientId,
+          googleWorkspace: cloud.googleWorkspace,
+          serviceAccount: cloud.serviceAccount,
           onLinkDrive: async (folder) => {
-            const before = getData().cloud?.[profileId];
             try {
               await cloud.linkDrive(folder);
             } catch (err) {
@@ -1219,8 +1216,7 @@ export function App() {
               showToast(err instanceof Error ? err.message : 'Google 操作失敗');
               throw err;
             }
-            // 還沒授權時已經整頁導到 Google，不會走到這裡。
-            if (before?.drive?.linked) showToast('資料夾檢查通過，試算表和原圖資料夾都建好了，開始同步');
+            showToast('Outfit 專用工作區檢查通過，開始同步');
           },
           onLinkFolder: async (folder) => {
             try {

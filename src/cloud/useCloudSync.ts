@@ -4,8 +4,8 @@ import { emptyWorkspace } from '../state/workspace';
 import { resolvedPhotoUrl } from '../utils/assets';
 import { contentKey, pruneOriginals, readOriginal, readPhoto, readStoredCloud, storeCloudPhoto, type PendingPhoto } from '../utils/storage';
 import { applyMe, setDrive, setSheet, signedOut } from './account';
-import { CloudError, lostLogin, session, type PullResult } from './client';
-import { downloadFile, folderIdFrom, originalName, redirectUri, startDriveLink, takeDriveReturn, trashFile, uploadFile } from './drive';
+import { CloudError, lostLogin, session, type GoogleWorkspace, type PullResult } from './client';
+import { clearRetiredDriveReturn, downloadFile, folderIdFrom, originalName, trashFile, uploadFile } from './drive';
 import { diffRows, forgetMissing, replaceValues, resolveCollisions, suspiciousLoss, threeWay } from './merge';
 import { fromRows, indexRows, isStoredPhoto, pendingOriginals, sameRows, toRows, withDriveFiles, type Row } from './rows';
 
@@ -34,12 +34,12 @@ export function useCloudSync(
   getData: () => AppData,
   profileId: string,
   ready: boolean,
-  /** 給使用者看的一句話（例如從 Google 授權畫面回來後）。 */
+  /** 顯示從舊 Google 授權頁返回時的提示。 */
   notify: (text: string) => void = () => undefined
 ) {
   const [state, setState] = useState<CloudState>({ kind: 'guest' });
   const [serviceAccount, setServiceAccount] = useState('');
-  const [googleClientId, setGoogleClientId] = useState('');
+  const [workspaceSetup, setWorkspaceSetup] = useState<{ loginId: string; workspace: GoogleWorkspace | null }>();
   /** 上次跳出來的異常提醒（例如雲端硬碟滿了）；同一件事每分鐘重試時不重複跳。 */
   const alerted = useRef('');
   const [, redraw] = useState(0);
@@ -48,6 +48,7 @@ export function useCloudSync(
   const queued = useRef<(() => Promise<void>) | null>(null);
   const ws = data.workspaces[profileId];
   const link = data.cloud?.[profileId];
+  const googleWorkspace = workspaceSetup?.loginId === link?.loginId ? workspaceSetup?.workspace ?? null : null;
 
   /** 交易內以最新資料套用；回傳的 promise 完成後 getData() 已是新資料。 */
   const patch = useCallback(
@@ -93,34 +94,20 @@ export function useCloudSync(
       const snapshot = () => getData().workspaces[profileId] ?? emptyWorkspace();
       setState({ kind: 'syncing', text: '同步中' });
 
-      /* 使用者本人的 Google 雲端硬碟：這次同步要用到才向後端拿憑證；沒連結是 null。 */
+      /* 專用工作區的照片傳輸只使用短效操作票據。 */
       let access: { folderUrl: string } | null | undefined;
       /** 只用連結（使用者 2026-12-13 指定）：試算表照常同步，原圖留在拍照的裝置，不算待處理。 */
       let linkOnly = false;
-      let driveNote = '';
-      let folderProblem = '';
       const drive = async (fresh = false): Promise<{ folderUrl: string } | null> => {
         if (!fresh && access !== undefined) return access;
-        // 授權還在但資料夾打不開時是 linked、沒 ready：換個資料夾就好，不用再到 Google 授權。
-        let authorized = false;
-        try {
-          const grant = await api.drivePhotoStatus();
-          access = grant.linked ? grant : null;
-          authorized = grant.linked;
-          linkOnly = !grant.linked && grant.mode === 'link';
-        } catch (e) {
-          // 授權失效或資料夾打不開：照片先等，試算表照常同步。
-          if (!(e instanceof CloudError && (e.code === 'drive_auth' || e.code === 'drive_folder'))) throw e;
-          access = null;
-          authorized = e.code === 'drive_folder';
-          driveNote = e.message;
-          if (e.code === 'drive_folder') folderProblem = e.message;
-        }
+        const status = await api.drivePhotoStatus();
+        access = status.mode === 'workspace' && status.linked && status.ready ? status : null;
+        linkOnly = status.mode === 'link' && status.ready;
         still();
         const known = getData().cloud?.[profileId]?.drive;
-        if (!linkOnly && (authorized !== Boolean(known?.linked) || Boolean(access) !== Boolean(known?.ready))) {
-          const folderUrl = access?.folderUrl ?? known?.folderUrl ?? '';
-          await commit((prev) => setDrive(prev, profileId, { linked: authorized, mode: authorized ? 'oauth' : '', folderUrl, ready: Boolean(access) }));
+        if (status.mode !== known?.mode || status.linked !== known?.linked ||
+            status.ready !== known?.ready || status.folderUrl !== known?.folderUrl) {
+          await commit((prev) => setDrive(prev, profileId, status));
         }
         return access;
       };
@@ -152,7 +139,7 @@ export function useCloudSync(
       }
       if (renamed.size) await patch((w) => ({ ws: replaceValues(w, renamed) }), photos);
 
-      // 原圖在這台的照片：原圖上傳到使用者雲端硬碟的原圖資料夾，縮小版放 App 專屬空間給其他裝置顯示。
+      // 原圖在這台的照片：原圖上傳到專用工作區的原圖資料夾，縮小版放同一工作區的預覽資料夾給其他裝置顯示。
       // 原圖不在這台的不上傳縮小版（雲端硬碟只放原圖，不拿縮小版充當原圖）。
       const todo: { key: string; row: Row; original?: Blob; preview?: Blob }[] = [];
       const seen = new Set<string>();
@@ -167,7 +154,7 @@ export function useCloudSync(
       }
       let waiting = 0;
       let uploadError = '';
-      let full = false;
+      let uploadAlert = '';
       // 只用連結：沒有地方放原圖，留在這台，不顯示「上傳原圖」。
       if (todo.length) {
         // 這裡只是先問是哪一種；暫時的錯誤留給下面上傳時再試、記成「原圖上傳失敗」。
@@ -204,7 +191,7 @@ export function useCloudSync(
         } catch (e) {
           if (isStop(e)) throw e;
           uploadError = e instanceof Error ? e.message : '原圖上傳失敗';
-          full = e instanceof CloudError && e.code === 'drive_full';
+          if (e instanceof CloudError && ['drive_full', 'drive_folder', 'drive_auth'].includes(e.code)) uploadAlert = uploadError;
           break;
         }
       }
@@ -301,15 +288,13 @@ export function useCloudSync(
       const unlinked = access === null && !linkOnly && (waiting > 0 || missing.length > 0);
       // 雲端硬碟滿了要主動跳提醒（使用者 2026-12-12 指定），同一件事不重複跳。
       // 綁定的資料夾打不開也要跳出原因，讓使用者自己排查（使用者 2026-12-13 指定）。
-      const alert = full ? uploadError : folderProblem;
-      if (alert && alerted.current !== alert) notify(alert);
-      alerted.current = alert;
+      if (uploadAlert && alerted.current !== uploadAlert) notify(uploadAlert);
+      alerted.current = uploadAlert;
       // 走到這裡資料已經同步完；照片的問題放在 note（畫面顯示「照片待處理」），不說成沒同步。
       const note = [
         uploadError ? `原圖上傳失敗：${uploadError}` : '',
         failed ? `${failed} 張照片下載失敗` : '',
-        driveNote,
-        unlinked && !driveNote ? '照片要連結 Google 才會上傳與下載' : '',
+        unlinked ? '照片要連結 Google 才會上傳與下載' : '',
         waiting && !linkOnly ? `${waiting} 張原圖還在這台，等待上傳` : '',
         absent && !linkOnly ? `${absent} 張照片的原圖不在雲端硬碟（拍照的裝置連上後會上傳；找不到原圖請重新上傳）` : '',
       ].filter(Boolean).join('；');
@@ -366,33 +351,30 @@ export function useCloudSync(
           ? prev.kind === 'login' ? prev : { kind: 'login' }
           : link.sheetUrl ? { kind: 'syncing', text: '同步中' } : { kind: 'local' }
     );
+    if (clearRetiredDriveReturn()) notify('Google 授權方式已更新，請從「Google 雲端」連結 Outfit 專用工作區');
     if (!link?.loginId) return;
     void run(async () => {
       if (!getData().cloud?.[profileId]?.loginId) return;
       const { api, started } = connection();
-      // 剛從 Google 授權畫面回來：把授權碼交給後端，在使用者的資料夾裡建好試算表與原圖資料夾。
-      const back = takeDriveReturn();
-      if (back.kind === 'cancelled') notify('已取消連結 Google');
-      if (back.kind === 'code' && back.profileId === profileId && back.loginId === started.loginId) {
+      const stillSignedIn = () => getData().cloud?.[profileId]?.loginId === started.loginId;
+      let me = await api.me();
+      if (!stillSignedIn()) return;
+      if (me.workspace?.requested) {
         try {
-          const done = await api.linkDrive({
-            code: back.code,
-            verifier: back.verifier,
-            redirectUri: redirectUri(),
-            ...(back.folder ? { folder: back.folder } : {}),
-          });
-          notify(`已連結 Google：試算表「${done.name}」和原圖資料夾都在你的雲端硬碟`);
-        } catch (e) {
-          if (lostLogin(e)) throw e;
-          notify(e instanceof Error ? `連結 Google 沒有完成：${e.message}` : '連結 Google 沒有完成');
+          await api.linkDrive(me.workspace.folderUrl);
+          if (!stillSignedIn()) return;
+          me = await api.me();
+          notify('Outfit 已連結指定資料夾');
+        } catch (error) {
+          if (lostLogin(error)) throw error;
+          if (stillSignedIn()) notify(error instanceof Error ? error.message : 'Google 資料夾尚未連結');
         }
       }
-      const me = await api.me();
-      if (getData().cloud?.[profileId]?.loginId !== started.loginId) return;
+      if (!stillSignedIn()) return;
       setServiceAccount(me.serviceAccount);
-      setGoogleClientId(me.googleClientId ?? '');
+      setWorkspaceSetup({ loginId: started.loginId, workspace: me.workspace ?? null });
       await commit((prev) => applyMe(prev, profileId, me));
-      if (me.sheetUrl) await syncOnce('stop');
+      if (me.sheetUrl && (!me.workspace || (me.drive?.mode === 'workspace' && me.drive.linked))) await syncOnce('stop');
       else setState({ kind: 'local' });
     });
     const wake = () => {
@@ -436,32 +418,24 @@ export function useCloudSync(
     setState({ kind: 'local' });
   }, [connection, commit, profileId]);
 
-  /**
-   * 連結 Google（使用者 2026-12-13 指定）：
-   * - 沒連結時帶任意資料夾網址（上次綁定的或別的），整頁導到 Google 授權畫面，回到網站再建檔。
-   * - 連結中不能換資料夾：不帶網址，就是「重新檢查」同一個資料夾，出問題回原因讓使用者自己排查；要換請先解除連結。
-   */
+  /** 連結或重新檢查管理者為此帳號核准的工作區。 */
   const linkDrive = useCallback(
     async (folder?: string) => {
-      const link = getData().cloud?.[profileId];
-      if (!link?.loginId) throw new CloudError('auth', '請先登入');
-      if (link.drive?.linked) {
-        const done = await connection().api.linkDrive({});
-        await commit((prev) =>
-          setDrive(setSheet(prev, profileId, { name: done.name, sheetUrl: done.sheetUrl }), profileId, { linked: true, mode: 'oauth', folderUrl: done.folderUrl, ready: true })
-        );
-        void sync();
-        return;
-      }
-      if (!folderIdFrom(folder ?? '')) throw new Error('請貼上 Google 雲端硬碟資料夾的網址（https://drive.google.com/drive/folders/…）');
-      if (!googleClientId) throw new Error('後端還沒設定 Google 授權，請管理者完成設定');
-      window.location.assign(await startDriveLink(googleClientId, { profileId, loginId: link.loginId, folder }));
+      const { api, still } = connection();
+      const done = await api.linkDrive(folder);
+      still();
+      await commit((prev) =>
+        setDrive(setSheet(prev, profileId, { name: done.name, sheetUrl: done.sheetUrl }), profileId, {
+          linked: true, mode: 'workspace', folderUrl: done.folderUrl, ready: true,
+        })
+      );
+      void sync();
     },
-    [getData, profileId, googleClientId, connection, commit, sync]
+    [profileId, connection, commit, sync]
   );
 
   /**
-   * 只用連結（使用者 2026-12-13 指定）：資料夾開「知道連結的任何人＝編輯者」，不授權 Google。
+   * 只用連結：透過資料夾的 Google 共用設定讓指定服務帳號編輯試算表。
    * 帶網址＝綁定（解除連結後可以改貼別的）；不帶＝「重新檢查」同一個資料夾。出問題時丟出原因讓使用者排查。
    */
   const linkFolder = useCallback(
@@ -487,7 +461,7 @@ export function useCloudSync(
     await commit((prev) =>
       setDrive(setSheet(prev, profileId, { name: '', sheetUrl: '' }), profileId, {
         linked: false,
-        mode: '',
+        mode: prev.cloud?.[profileId]?.drive?.mode === 'workspace' ? 'workspace' : '',
         folderUrl: prev.cloud?.[profileId]?.drive?.folderUrl ?? '',
         ready: false,
       })
@@ -512,7 +486,7 @@ export function useCloudSync(
     state: pending ? ({ kind: 'pending' } as const) : state,
     link,
     serviceAccount,
-    googleClientId,
+    googleWorkspace,
     sync,
     bindSheet,
     unbindSheet,
