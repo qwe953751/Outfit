@@ -233,6 +233,7 @@ export interface Workspace {
   run?: RunInfo;
   manualTemperature?: number;
   intakeDraft?: IntakeDraft;
+  outfitPrompt?: string;
   workerChat?: import('./cloud/chat').PendingChat;
 }
 
@@ -278,7 +279,7 @@ export interface CloudLink {
 }
 
 export interface AppData {
-  schemaVersion: 6;
+  schemaVersion: 7;
   savedAt: string;
   currentUserId: string;
   profiles: UserProfile[];

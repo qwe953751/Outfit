@@ -1,5 +1,6 @@
 import type { AppData, ChatMessage, CloudLink, OutfitFeedback, OutfitProposal, SiteNote, UserProfile, WearLog, Workspace } from '../types';
 import { DEFAULT_PROFILE, demoWorkspace, emptyWorkspace, GUEST_PROFILE, isGuest } from './workspace.ts';
+import { normalizeOutfitPrompt } from './outfitPrompt.ts';
 import { isSiteNote } from './notes.ts';
 import { emptyRows } from '../cloud/rows.ts';
 
@@ -82,7 +83,7 @@ function fromV1(raw: Loose): AppData {
   const kept = profiles.filter((p) => workspaces[p.profileId]);
   const current = String(raw.currentUserId || '');
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     savedAt: String(raw.savedAt || ''),
     currentUserId: workspaces[current] ? current : DEFAULT_PROFILE.profileId,
     profiles: kept,
@@ -106,14 +107,16 @@ function fromWorkspaces(raw: Loose): AppData | null {
       workspaces[p.profileId] = base;
       continue;
     }
-    const { workerChat, ...stored } = ws;
-    const pending = raw.schemaVersion === 6 && isObject(workerChat) && isObject(workerChat.input) &&
+    const { workerChat, outfitPrompt: storedPrompt, ...stored } = ws;
+    const outfitPrompt = normalizeOutfitPrompt(storedPrompt);
+    const pending = (raw.schemaVersion === 6 || raw.schemaVersion === 7) && isObject(workerChat) && isObject(workerChat.input) &&
       typeof workerChat.input.id === 'string' && typeof workerChat.startedAt === 'string' &&
       Array.isArray(workerChat.input.photos) && isObject(workerChat.input.context);
     workspaces[p.profileId] = {
       ...base,
       ...(stored as Partial<Workspace>),
       ...(pending ? { workerChat: workerChat as unknown as Workspace['workerChat'] } : {}),
+      ...(outfitPrompt ? { outfitPrompt } : {}),
       items: list(ws.items),
       inspirations: list(ws.inspirations),
       constraints: list(ws.constraints),
@@ -132,7 +135,7 @@ function fromWorkspaces(raw: Loose): AppData | null {
   }
   const current = String(raw.currentUserId || '');
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     savedAt: String(raw.savedAt || ''),
     currentUserId: workspaces[current] ? current : profiles[0].profileId,
     profiles,
@@ -216,7 +219,7 @@ function withAccounts(data: AppData, rawCloud: unknown, legacy: boolean): AppDat
 }
 
 const parse = (raw: Loose): AppData | null => {
-  if (raw.schemaVersion === 2 || raw.schemaVersion === 3 || raw.schemaVersion === 4 || raw.schemaVersion === 5 || raw.schemaVersion === 6) return fromWorkspaces(raw);
+  if ([2, 3, 4, 5, 6, 7].some((version) => raw.schemaVersion === version)) return fromWorkspaces(raw);
   if (raw.schemaVersion === 1 && Array.isArray(raw.frankItems)) return fromV1(raw);
   return null;
 };
@@ -225,7 +228,7 @@ const parse = (raw: Loose): AppData | null => {
 export function normalizeSnapshot(raw: unknown): AppData | null {
   if (!isObject(raw)) return null;
   const data = parse(raw);
-  return data && withAccounts(data, raw.cloud, raw.schemaVersion !== 5 && raw.schemaVersion !== 6);
+  return data && withAccounts(data, raw.cloud, raw.schemaVersion !== 5 && raw.schemaVersion !== 6 && raw.schemaVersion !== 7);
 }
 
 /** 備份檔只還原一位使用者的衣櫃（舊版多人備份取當時使用中的那位）和筆記；帳號不跟著備份檔走。 */

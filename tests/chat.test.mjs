@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import test from 'node:test';
+import { DEFAULT_OUTFIT_PROMPT, MAX_OUTFIT_PROMPT } from '../src/state/outfitPrompt.ts';
 import { emptyWorkspace } from '../src/state/workspace.ts';
-import { appendChatMessage, applyChatStatus, chatPhotos } from '../src/cloud/chat.ts';
+import { appendChatMessage, applyChatStatus, chatPhotos, outfitChatHistory } from '../src/cloud/chat.ts';
 import { normalizeSnapshot, backupContents } from '../src/state/migrate.ts';
 import { APPDATA_SCOPE, consensusIndices, validateResult } from '../supabase/functions/outfit-sync/chat-contract.mjs';
 import { appDataGrant, buildChatInput, manifestOf, createChatActions, createPreviewGrant } from '../supabase/functions/outfit-sync/chat.mjs';
@@ -49,6 +50,26 @@ test('完整照片清單同時包含衣櫃、靈感與實穿，附圖不同或�
   assert.equal(chatPhotos({ ...emptyWorkspace(), items: [{ itemId: 'top', photos: [], tags: [], wearStatus: '可穿' }] }), null);
 });
 
+test('新提問與續聊讀取目前衣櫃的 Prompt，經既有後端契約後仍保留全文與原問題', () => {
+  const ws = { ...emptyWorkspace(), messages: Array.from({ length: 9 }, (_, i) => ({ role: 'user', text: '問題 ' + i })) };
+  const tables = { ...emptyTables(), Items: [shirts], Photos: [{
+    photo_id: 'PH-01', entity_id: shirts.item_id, entity_type: 'item', role: '主圖',
+    preview_file_id: 'fixture_file_1', photo_key: '0'.repeat(64),
+  }] };
+  const outfitPrompt = '偏'.repeat(MAX_OUTFIT_PROMPT - 1) + '好';
+  const before = outfitChatHistory(ws);
+  const latest = outfitChatHistory({ ...ws, outfitPrompt });
+  for (const [kind, prompt, history] of [['generate', '今天怎麼穿？', before], ['followup', '只換鞋', latest]]) {
+    const input = buildChatInput({ kind, prompt, photos: manifestOf(tables), context: {
+      history, target: { version: 1, code: '原版', slots: [] },
+    } }, tables, fail);
+    assert.equal(input.prompt, prompt);
+    assert.deepEqual(input.context.history, history);
+    assert.ok(history[0].text.endsWith(kind === 'generate' ? DEFAULT_OUTFIT_PROMPT : outfitPrompt));
+    assert.deepEqual(history.slice(1), ws.messages.slice(-7));
+  }
+});
+
 test('Worker 的 Google 憑證只接受單一 App 專屬空間範圍、到期時間及 access token', () => {
   const grant = { access_token: 'synthetic', scope: APPDATA_SCOPE, expires_in: 3599 };
   assert.deepEqual(appDataGrant(grant), { token: 'synthetic', expiresIn: 3599 });
@@ -85,6 +106,7 @@ test('Worker 圖片逐張驗證後才執行模型，完成時刪除暫存檔，�
   const photo = Buffer.from('ffd8ff1d00', 'hex');
   const hash = createHash('sha256').update(photo).digest('hex');
   const input = makeInput();
+  input.context.history = outfitChatHistory(emptyWorkspace());
   input.photos = [{ id: 'photo1', entityType: 'item', entityId: 'top', role: '主圖', fileId: 'fixture_file_1', hash }];
   const claim = { input, reader: { url: 'https://script.google.com/macros/s/synthetic/exec', proof: 'synthetic' } };
   const fresh = () => new AbortController().signal;
@@ -93,6 +115,7 @@ test('Worker 圖片逐張驗證後才執行模型，完成時刪除暫存檔，�
   const provider = async (model, prompt, images, dir) => {
     assert.equal(model, 'gpt');
     assert.match(prompt, /photo1/);
+    assert.ok(prompt.includes(DEFAULT_OUTFIT_PROMPT.split('\n')[0]));
     assert.equal(images[0].name, '0001.jpg');
     assert.ok((await stat(dir + '/0001.jpg')).isFile());
     directory = dir;
@@ -148,7 +171,14 @@ test('網站先顯示 GPT，重整續查遇到 Gemini 回覆時保留選卡與�
   const fakeSnapshot = { schemaVersion: 6, profiles: [{ profileId: 'USR-GUEST', displayName: '訪客' }],
     currentUserId: 'USR-GUEST', workspaces: { 'USR-GUEST': { ...primary, selectedProposalId: chosen } } };
   const restored = normalizeSnapshot(fakeSnapshot).workspaces['USR-GUEST'];
-  assert.equal(backupContents(fakeSnapshot).workspace.workerChat, undefined);
+  assert.equal(restored.workerChat.input.id, id);
+  const v7Snapshot = { ...fakeSnapshot, schemaVersion: 7, workspaces: {
+    'USR-GUEST': { ...restored, outfitPrompt: '偏好深綠與米白' },
+  } };
+  assert.equal(normalizeSnapshot(v7Snapshot).workspaces['USR-GUEST'].outfitPrompt, '偏好深綠與米白');
+  assert.equal(normalizeSnapshot(v7Snapshot).workspaces['USR-GUEST'].workerChat.input.id, id);
+  assert.equal(backupContents(v7Snapshot).workspace.outfitPrompt, '偏好深綠與米白');
+  assert.equal(backupContents(v7Snapshot).workspace.workerChat, undefined);
   const completeStatus = { ...status, gemini: { state: 'ok' }, consensus: [0] };
   const done = applyChatStatus(restored, completeStatus, adjust);
   assert.equal(done.selectedProposalId, chosen);

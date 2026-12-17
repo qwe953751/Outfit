@@ -24,6 +24,7 @@ import { InspirationView, type InspirationDraft, type InspirationPhoto } from '.
 import { ArchiveDiaryView } from './components/ArchiveDiaryView';
 import { NotesView } from './components/NotesView';
 import { saveSiteNote } from './state/notes';
+import { DEFAULT_OUTFIT_PROMPT, normalizeOutfitPrompt } from './state/outfitPrompt';
 import {
   ItemDetailModal,
   PreferenceConfirmModal,
@@ -40,7 +41,7 @@ import type { ProcessedPhoto } from './utils/assets';
 import { buildBackup, pendingPhoto, readBackup, requestPersistentStorage } from './utils/storage';
 import { useAppData } from './state/useAppData';
 import { useCloudSync } from './cloud/useCloudSync';
-import { appendChatMessage, chatPhotos, MAX_CHAT_PROMPT, type PendingChat } from './cloud/chat';
+import { appendChatMessage, chatPhotos, MAX_CHAT_PROMPT, outfitChatHistory, type PendingChat } from './cloud/chat';
 import { useWorkerChat } from './cloud/useWorkerChat';
 import { forget, needsLogin, profileOf, signIn, signOut } from './cloud/account';
 import { accountEmail, accountOf, directory, login, register, session, type NewAccount } from './cloud/client';
@@ -391,7 +392,7 @@ export function App() {
             temperatureSource: ws.manualTemperature !== undefined ? '手動' : weather.source === 'fallback' ? '參考' : '目前體感',
             precipProb: weather.precipProb, weather: weather.conditionLabel,
             constraints: ws.constraints, inspirationId: ws.attachedInspirationId,
-            history: ws.messages.slice(-8).map(({ role, text }) => ({ role, text })),
+            history: [],
             target: version && target ? {
               version: version.version, code: target.code,
               slots: version.slots.map(({ slot, itemId }) => ({ slot, itemId: itemId ?? '' })),
@@ -400,7 +401,14 @@ export function App() {
         },
       };
       startingChat.current = true;
-      void save((w) => w.workerChat ? w : appendChatMessage({ ...w, occasion, workerChat: pending }, pending, 'user', prompt))
+      void save((w) => {
+        if (w.workerChat) return w;
+        const task = {
+          ...pending,
+          input: { ...pending.input, context: { ...pending.input.context, history: outfitChatHistory(w) } },
+        };
+        return appendChatMessage({ ...w, occasion, workerChat: task }, task, 'user', prompt);
+      })
         .catch(() => showToast('無法保存這次提問，請重試。'))
         .finally(() => { startingChat.current = false; });
       return true;
@@ -1045,6 +1053,16 @@ export function App() {
         {activePage === 'notes' && (
           <NotesView
             notes={data.notes}
+            promptOwner={profileId}
+            outfitPrompt={ws.outfitPrompt ?? DEFAULT_OUTFIT_PROMPT}
+            onSavePrompt={(text, previous) => save((w) => {
+              const outfitPrompt = normalizeOutfitPrompt(text);
+              if (!outfitPrompt) throw new Error('請輸入 1 至 1,500 字的 Prompt。');
+              if ((w.outfitPrompt ?? DEFAULT_OUTFIT_PROMPT) !== previous) {
+                throw new Error('其他分頁已更新 Prompt。請重新開啟頁籤後再編輯。');
+              }
+              return { ...w, outfitPrompt };
+            })}
             initialSection={notesTab === 'exceptions' ? 'incidents' : 'maintenance'}
             onSave={(content, previous) => commit((current) => ({
               ...current, notes: saveSiteNote(current.notes, content, profile.displayName, previous),

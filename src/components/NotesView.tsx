@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowDownToLine, ClipboardList, FilePlus2, Search, X } from 'lucide-react';
 import { NOTE_CATEGORIES, NOTE_STATUSES } from '../state/notes';
+import { MAX_OUTFIT_PROMPT } from '../state/outfitPrompt';
 import type { SiteNote, SiteNoteContent } from '../types';
 
-const SECTIONS = { maintenance: '網站維護', incidents: '異常紀錄' };
+const SECTIONS = { maintenance: '網站維護', incidents: '異常紀錄', prompt: '穿搭 Prompt' };
 const FIELD = 'w-full min-w-0 ui-pill border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent)]';
 const SECONDARY = 'ui-pill inline-flex items-center gap-1.5 border border-[var(--border-strong)] px-3 py-2 text-xs font-medium hover:border-[var(--accent)] disabled:opacity-50';
 const dateFormat = new Intl.DateTimeFormat('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
@@ -13,6 +14,9 @@ type Editor = { note?: SiteNote };
 interface Props {
   notes: SiteNote[];
   initialSection: Section;
+  promptOwner: string;
+  outfitPrompt: string;
+  onSavePrompt: (value: string, previous: string) => Promise<void>;
   onSave: (content: SiteNoteContent, previous?: SiteNote) => Promise<void>;
   onRemove: (note: SiteNote) => Promise<void>;
 }
@@ -136,8 +140,60 @@ function localDatetime(value?: string) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
-export function NotesView({ notes, initialSection, onSave, onRemove }: Props) {
-  const [section, setSection] = useState(initialSection);
+function OutfitPromptEditor({ value, onSave }: { value: string; onSave: Props['onSavePrompt'] }) {
+  const [draft, setDraft] = useState<{ value: string; base: string }>();
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const text = draft?.value ?? value;
+  const canSave = Boolean(draft && text.trim() && text.trim() !== value && !busy);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canSave || !draft) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onSave(text.trim(), draft.base);
+      setDraft(undefined);
+      setNotice('已儲存 Prompt');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '儲存失敗，請再試一次。');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <form className="ui-surface min-w-0" onSubmit={(event) => void submit(event)}>
+    <div className="border-b border-[var(--border-subtle)] px-4 py-4 sm:px-5">
+      <h2 className="ui-display text-2xl font-semibold">穿搭 Prompt</h2>
+      <p className="mt-1 text-sm text-[var(--text-secondary)]">儲存在此瀏覽器的目前衣櫃。左側聊天室每次送出 AI 任務時會讀取已儲存的內容。</p>
+    </div>
+    <div className="grid gap-3 px-4 py-4 sm:px-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <label htmlFor="outfit-prompt" className="text-sm font-semibold">Prompt 內容</label>
+        <span className="ui-mono text-xs text-[var(--text-secondary)]">{text.length} / {MAX_OUTFIT_PROMPT}</span>
+      </div>
+      <textarea id="outfit-prompt" rows={11} required maxLength={MAX_OUTFIT_PROMPT} disabled={busy} value={text}
+        className={FIELD + ' resize-y leading-relaxed'}
+        onChange={(event) => {
+          setDraft({ value: event.target.value, base: draft?.base ?? value });
+          setNotice('');
+          setError('');
+        }} />
+      <div className="flex flex-wrap items-center gap-3">
+        {error && <p role="alert" className="text-sm text-[var(--warn)]">{error}</p>}
+        {notice && <p role="status" className="text-sm text-[var(--accent)]">{notice}</p>}
+        <button type="submit" disabled={!canSave} className="ui-accent-btn ml-auto px-4 py-2.5 text-sm font-semibold disabled:opacity-50">
+          {busy ? '儲存中…' : '儲存 Prompt'}
+        </button>
+      </div>
+    </div>
+  </form>;
+}
+
+export function NotesView({ notes, initialSection, promptOwner, outfitPrompt, onSavePrompt, onSave, onRemove }: Props) {
+  const [section, setSection] = useState<keyof typeof SECTIONS>(initialSection);
   const [category, setCategory] = useState<(typeof NOTE_CATEGORIES)[number] | ''>('');
   const [status, setStatus] = useState<SiteNote['status'] | ''>('');
   const [query, setQuery] = useState('');
@@ -172,8 +228,8 @@ export function NotesView({ notes, initialSection, onSave, onRemove }: Props) {
         <h1 className="ui-display text-3xl font-semibold sm:text-4xl">筆記</h1>
         <p className="text-[11px] text-[var(--text-secondary)]">此瀏覽器內共用</p>
       </div>
-      <nav aria-label="筆記分類" className="flex gap-5">
-        {(Object.keys(SECTIONS) as Section[]).map((key) => <button key={key} type="button" aria-pressed={section === key}
+      <nav aria-label="筆記分類" className="flex flex-wrap gap-x-5">
+        {(Object.keys(SECTIONS) as (keyof typeof SECTIONS)[]).map((key) => <button key={key} type="button" aria-pressed={section === key}
           onClick={() => { setSection(key); setCategory(''); setStatus(''); setQuery(''); setEditor(null); setNotice(''); }}
           className={'border-b-2 px-1 py-2 text-sm font-semibold ' + (section === key
             ? 'border-[var(--accent)] text-[var(--accent)]' : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--accent)]')}>
@@ -181,6 +237,7 @@ export function NotesView({ notes, initialSection, onSave, onRemove }: Props) {
         </button>)}
       </nav>
     </header>
+    {section === 'prompt' ? <OutfitPromptEditor key={promptOwner} value={outfitPrompt} onSave={onSavePrompt} /> : <>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h2 className="ui-display text-2xl font-semibold">{SECTIONS[section]}</h2>
       <button type="button" className="ui-accent-btn inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold" onClick={() => open()}>
@@ -229,5 +286,6 @@ export function NotesView({ notes, initialSection, onSave, onRemove }: Props) {
           onSave={onSave} onRemove={onRemove} onClose={close} />
       </section> : <div className="hidden ui-surface p-8 text-center text-sm text-[var(--text-secondary)] min-[800px]:block">選取紀錄即可查看與編輯。</div>}
     </div>
+    </>}
   </div>;
 }

@@ -1,4 +1,5 @@
 import type { ChatMessage, OutfitProposal, OutfitSlot, SelectedConstraint, Workspace } from '../types';
+import { DEFAULT_OUTFIT_PROMPT } from '../state/outfitPrompt.ts';
 import { localTime } from '../state/workspace.ts';
 import { isStoredPhoto, toRows } from './rows.ts';
 
@@ -44,6 +45,15 @@ export interface PendingChat {
 }
 
 type AddVersion = (proposal: OutfitProposal, slots: OutfitSlot[], note: string, reason?: string) => OutfitProposal;
+
+export function outfitChatHistory(workspace: Pick<Workspace, 'outfitPrompt' | 'messages'>): ChatInput['context']['history'] {
+  // 既有佇列接受最近八筆訊息，每筆上限 1,800 字。預留一筆給本輪的穿搭偏好。
+  return [
+    { role: 'user', text: '本輪穿搭參考（使用者已儲存的 Prompt，請以本輪問題和明確限制為準）\n' +
+        (workspace.outfitPrompt ?? DEFAULT_OUTFIT_PROMPT) },
+    ...workspace.messages.slice(-7).map(({ role, text }) => ({ role, text })),
+  ];
+}
 
 export function chatPhotos(workspace: Workspace): ChatInput['photos'] | null {
   const photos = Object.values(toRows(workspace).Photos).map((p) => ({
