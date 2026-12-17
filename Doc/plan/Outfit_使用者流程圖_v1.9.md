@@ -1,8 +1,8 @@
-# 私人衣櫃與 AI 穿搭網站｜使用者流程圖 v1.8
+# 私人衣櫃與 AI 穿搭網站｜使用者流程圖 v1.9
 
-2026-12-13
+2026-12-18
 
-本版改寫 Worker 取得照片的方式（F03）：從使用者自己的雲端硬碟取得，Supabase 只發限時權限。雲端硬碟存檔與資料夾綁定（F06、F09、F10）沿用 v1.7。
+本版規劃 F03 與 F07 的共用穿搭提示詞、按題目附圖，以及場次與 dress code 查證。依題目選圖、純文字 AI 推薦及活動查證待實作，現行驗收進度見 [TODO #2](../TODO.md#2-視覺-ai-模型全圖推薦與拍照找衣實測串接)。
 
 綠色代表使用者操作，灰色代表系統或 AI，橘色代表需要確認或處理。
 
@@ -38,7 +38,7 @@ flowchart TD
 
 原圖存入 Drive，資料寫入 Sheets。兩個入口的共用存檔與查回方式見 F06。
 
-F03 與 F07 描述啟用訂閱 Worker 後的流程。正式狀態見 [TODO](../TODO.md#2-視覺-ai-模型全圖推薦與拍照找衣實測串接)。
+F03 與 F07 描述訂閱 Worker 啟用後，搭配 v1.9 規格的目標流程。
 
 ## F02 私人衣櫃・單品入庫與辨認
 
@@ -76,45 +76,53 @@ flowchart TD
 
 ## F03 問一次，同頁看 GPT 首選與雙模型共識
 
-桌面在左側問、右側挑搭配卡。手機在同一頁上下瀏覽。選填場合、體感或手動溫度、必穿、候選、疊穿或靈感，也能直接提問。
+桌面在左側問、右側挑搭配卡。手機在同一頁上下瀏覽。可以直接問「我要去 BABYMONSTER 台灣演唱會，怎麼穿？」或選填衣物、靈感、場合與天氣。
 
 ```mermaid
 flowchart TD
-    Ask["左側問「今天怎麼穿？」<br/>或按「依新條件重配」"]:::user
+    Ask["左側直接提問<br/>可選衣物、靈感或指定用自己的衣櫃"]:::user
+    Prompt["本輪帶入必讀的共用 AI prompt<br/>先理解場合與穿搭需求"]:::system
     Enabled{"Worker 已啟用<br/>並登入、已連結 Google？"}:::decision
     Rules["顯示規則引擎的搭配"]:::system
-    Synced{"衣櫃已同步<br/>照片清單完整？"}:::decision
-    Fix["提示同步或補齊照片<br/>完成後再次送出"]:::warn
-    Queue["以同一輪條件與完整照片清單<br/>建立 GPT 與 Gemini 任務"]:::system
-    Fetch["Worker 領件後憑限時權限<br/>從使用者的雲端硬碟下載照片<br/>逐張核對雜湊"]:::system
-    GPT["GPT‑6.2 Sol High｜Windows 優先<br/>離線或失敗由私人 Mac 接手"]:::system
-    Gemini["Gemini 4 Hydrogen High｜私人 Mac<br/>獨立分析同一輪資料"]:::system
-    Primary["GPT 成功就先顯示<br/>今日首選與風格候選"]:::system
-    Compare["兩個結果都有效時<br/>依單品編號與部位比對"]:::system
-    Shared["達門檻才補上共識<br/>保留 GPT 首選與目前卡片"]:::system
-    Choose["看實拍、選卡、儲存<br/>或針對這套續聊 F07"]:::user
-    Ask --> Enabled
+    Event{"有提到具體活動？"}:::decision
+    Lookup["自動查場次、場地及 dress code<br/>區分主辦規定與粉絲應援"]:::system
+    Photos{"這輪需要照片？"}:::decision
+    Check{"本輪所需照片已同步？"}:::decision
+    Fix["提示補圖或改用文字條件"]:::warn
+    Job["以同一份問題、條件及查證結果<br/>建立 GPT 與 Gemini 任務"]:::system
+    Drive["憑租約及簽名票據經 Apps Script 取圖<br/>只取本人 Drive 的本輪預覽圖並核對雜湊"]:::system
+    Models["兩個模型各自推薦<br/>GPT：Windows 優先，Mac 備援<br/>Gemini：私人 Mac"]:::system
+    First["GPT 先顯示首選與風格候選"]:::system
+    Shared["有符合門檻的重疊才補上共識<br/>保留 GPT 首選與目前選擇"]:::system
+    Choose["看搭配、儲存或挑一套續聊 F07"]:::user
+    Ask --> Prompt --> Enabled
     Enabled -->|否| Rules
-    Enabled -->|是| Synced
-    Synced -->|否| Fix
+    Enabled -->|是| Event
+    Event -->|是| Lookup --> Photos
+    Event -->|否| Photos
+    Photos -->|否，文字即可| Job
+    Photos -->|是| Check
+    Check -->|否| Fix
     Fix -.-> Ask
-    Synced -->|是| Queue
-    Queue --> Fetch
-    Fetch --> GPT
-    Fetch --> Gemini
-    GPT -->|成功| Primary
-    Primary --> Choose
-    Primary --> Compare
-    Gemini -->|成功| Compare
-    Compare -->|有共識| Shared
-    Shared --> Choose
+    Check -->|是| Job
+    Job -->|有照片| Drive --> Models
+    Job -->|沒有照片| Models
+    Models -->|GPT 完成| First --> Choose
+    Models -->|兩者都完成| Shared --> Choose
     classDef user fill:#E8F2EB,stroke:#246A60,color:#193A35
     classDef system fill:#EFF2F2,stroke:#D7E1DB,color:#193A35
     classDef warn fill:#FFF1D8,stroke:#D8B87B,color:#193A35
     classDef decision fill:#FFF1D8,stroke:#D8B87B,color:#193A35
 ```
 
-Worker 只拿到這輪照片的讀取權限（限 App 專屬空間、短時間有效），照片不經 Supabase。
+### 可複製的流程文字
+
+1. 每次送出都帶入同一份穿搭 prompt。Agent 先理解你的問題，再使用這輪選的衣物或靈感。
+2. 提到活動時先查場次和 dress code，再給穿搭。各場不同就分場次列出。查無可信規則時明說，依已知條件推薦。
+3. 沒選衣或圖可直接文字推薦。選單品附所選單品圖，帶靈感附所選靈感圖，兩者同時選就一起附。指定用自己的衣櫃才讀取完整的可穿衣櫃。
+4. GPT 先給首選及風格候選。Gemini 也用同一份已查證的場次與服裝條件，符合門檻時另外補上共識。
+
+有照片時，Worker 憑有效租約和簽名票據，透過 Google Apps Script 從本人 Drive 取本輪清單內的預覽圖。文字推薦可直接送出。
 
 | 左側聊天出現的狀況 | 你可以怎麼做 |
 | --- | --- |
@@ -125,7 +133,7 @@ Worker 只拿到這輪照片的讀取權限（限 App 專屬空間、短時間�
 | Gemini 無法完成 | 畫面提示共識暫缺。GPT 已完成的結果可使用。 |
 | 兩台都無法完成 GPT 或輸入核對失敗 | 畫面提示失敗原因，可重新送出。 |
 
-共識使用同一套候選的上衣與下身及其他部位來比對。至少兩個由模型自行選的部位相同，且相同部位占可比較部位至少三分之二，才顯示為共識。門檻、模型及派工細節見 [專案計劃 05](Outfit_專案計劃與驗收_v1.8.md#05-ai-推薦的行為約定)。
+共識只比對同一場次的候選。實際衣櫃單品依編號判斷，一般穿搭依部位的服裝類型及配色判斷，再檢查上衣、下身及其他部位是否重疊。至少兩個由模型自行選的部位相同，且相同部位占可比較部位至少三分之二，才顯示為共識。門檻、模型及派工細節見 [專案計劃 05](Outfit_專案計劃與驗收_v1.9.md#05-ai-推薦的行為約定)。
 
 ## F03A 有衣服但還沒入庫，怎麼補進 OOTD
 
@@ -226,7 +234,7 @@ flowchart TD
 
 ## F06 Drive 與 Sheets 自動存檔及查回
 
-每位使用者自己的「Outfit 私人衣櫃」資料夾內放原圖與一份原生 Google 試算表，存檔與查回均用固定編號。網站用短效憑證直接上傳到本人的雲端硬碟，照片不經 Supabase。
+每位使用者自己的「Outfit 私人衣櫃」資料夾內放原圖與一份原生 Google 試算表，存檔與查回均用固定編號。網站使用限時檔案票據，透過 Google Apps Script 將照片傳到本人的雲端硬碟。
 
 ```mermaid
 flowchart TD
@@ -238,7 +246,7 @@ flowchart TD
     N6["核對通過後發布<br/>顯示已入庫／已收藏"]:::system
     N7["稍後開卡或請 Agent 查找<br/>單品或靈感"]:::user
     N8["找 Sheets 主資料編號<br/>對應 Photos 的檔案 ID"]:::system
-    N9["依登入者權限讀取 Drive<br/>取得圖檔與對應的內容"]:::system
+    N9["依登入者權限取得限時票據<br/>透過 Apps Script 取回 Drive 圖片"]:::system
     N10["寫入失敗或資料未能核對<br/>顯示待同步，從失敗階段重試"]:::warn
     N11["雲端硬碟空間不足<br/>跳提醒，原圖先留在裝置<br/>清出空間後自動補傳"]:::warn
     N1 --> N2
@@ -269,7 +277,7 @@ flowchart TD
     Pick["從首選、候選或共識選一張卡<br/>左側聊天顯示卡片與目前版本"]:::user
     Action{"下一步要做什麼？"}:::decision
     Ask["問「這套下雨能穿嗎？」<br/>或「只換鞋」"]:::user
-    Context["帶入所選版本、當次條件、近期對話<br/>及同步完成的完整照片，交給 GPT"]:::system
+    Context["帶入共用 prompt、所選版本與本輪條件<br/>按追問附對應照片，交給 GPT"]:::system
     Result{"GPT 有回傳<br/>通過核對的單品改動？"}:::decision
     Reply["顯示回覆<br/>保留原版"]:::system
     Version["「只換鞋」只變更鞋履<br/>原版本仍有效才建立新版"]:::system
@@ -297,7 +305,7 @@ flowchart TD
 3. **等候中離開分頁。** Worker 繼續處理。用同一分頁與登入狀態返回或重整，可接續看本輪進度。
 4. **儲存、評價或記錄實穿。** 直接更新對應資料。需要跨次沿用的偏好由你確認。
 
-Outfit 使用本機衣櫃的站內對話續聊。多個聊天主題與跨裝置對話同步列為後續項目。[專案計劃 05A–05C](Outfit_專案計劃與驗收_v1.8.md#05a-圍繞一套穿搭來回聊)
+Outfit 使用本機衣櫃的站內對話續聊。多個聊天主題與跨裝置對話同步列為後續項目。[專案計劃 05A–05C](Outfit_專案計劃與驗收_v1.9.md#05a-圍繞一套穿搭來回聊)
 
 ## F08 密碼登入與使用者切換
 
@@ -360,7 +368,7 @@ Google Sheets 分頁與主要欄位
 
 ## F10 新增使用者和自動建立 Google 資料
 
-每位使用者用自己的 Google 雲端硬碟。資料夾在建立帳號時或之後填入，網站帳號與 Google 資料權限各自驗證。
+這張圖描述「授權 Google」的建檔流程。使用者指定本人的 Google 雲端硬碟資料夾，網站帳號與 Google 資料權限各自驗證。也可用「只用連結」同步試算表，原圖保留在拍照裝置。[Google 雲端設定](../Google雲端設定.md)
 
 ```mermaid
 flowchart TD
