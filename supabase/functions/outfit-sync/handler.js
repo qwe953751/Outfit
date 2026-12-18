@@ -327,7 +327,7 @@ export function createHandler(env, request = fetch) {
       linked: Boolean(workspace),
       mode,
       folderUrl: folderLink(saved.root || saved.requestedRoot),
-      ready: Boolean(workspace) || (mode === 'link' && Boolean(saved.root && saved.sheet && saved.sheet === sheet)),
+      ready: Boolean(workspace) || (mode === 'link' && Boolean((saved.root || saved.requestedRoot) && saved.sheet && saved.sheet === sheet)),
     };
   }
 
@@ -451,11 +451,11 @@ export function createHandler(env, request = fetch) {
       return { mode: 'link', folderUrl: folderLink(workspace.rootId), name: book.title, sheetUrl: book.url };
     }
     if (personal.configured(user)) {
-      const root = asked || saved.root;
+      const root = asked || saved.root || saved.requestedRoot;
       if (!root) throw fail('bad_request', '請貼上原 Outfit 試算表所在的 Google Drive 資料夾');
-      const { sheetId } = await personal.recordTarget(user, root, sheetOf(user));
+      const { sheetId } = personal.recordTarget(user, root, sheetOf(user));
       const book = await openBook(sheetId, personal.sheetToken);
-      await setMeta(user, { outfit_sheet: sheetId, outfit_drive: { mode: 'link', root, sheet: sheetId } });
+      await setMeta(user, { outfit_sheet: sheetId, outfit_drive: { mode: 'link', requestedRoot: root, sheet: sheetId } });
       return { mode: 'link', folderUrl: folderLink(root), name: book.title, sheetUrl: book.url };
     }
     if (saved.mode === 'workspace' || saved.token) throw fail('drive_folder_locked', '請先完成指定 Outfit 資料夾的設定');
@@ -500,11 +500,7 @@ export function createHandler(env, request = fetch) {
       const sheetOnly = configured && saved.mode === 'link' && saved.root === configured.rootId &&
         saved.sheet === configured.sheetId && ctx.sheet === configured.sheetId;
       if (!configured && personal.configured(ctx.user) && ctx.sheet) {
-        return { id: ctx.sheet, token: async () => {
-          const rootId = saved.root || (await workspaces.metadata(await personal.sheetToken(), ctx.sheet))?.parents?.[0];
-          const { token } = await personal.recordTarget(ctx.user, rootId, ctx.sheet);
-          return token;
-        } };
+        return { id: ctx.sheet, token: personal.sheetToken };
       }
       const workspace = sheetOnly ? configured : workspaces.requireLinked(ctx.user);
       return { id: workspace.sheetId, token: () => workspaces.checkedSheetToken(workspace) };
@@ -625,7 +621,7 @@ export function createHandler(env, request = fetch) {
     async startPersonalDrive({ folder }, { user, sheet }) {
       const workspace = workspaces.forUser(user);
       if (workspace && workspace.transport !== 'edge') throw fail('drive_settings', '請使用目前工作區的連結設定');
-      return personal.start(user, folder ? folderIdFrom(folder) : driveOf(user).root, sheet);
+      return personal.start(user, folder ? folderIdFrom(folder) : driveOf(user).root || driveOf(user).requestedRoot, sheet);
     },
 
     async finishPersonalDrive({ state, code, picked }, { user, sheet }) {

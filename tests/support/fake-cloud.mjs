@@ -402,7 +402,8 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       name: file.name,
       mimeType: file.mimeType,
       trashed: file.trashed,
-      parents: file.parents,
+      parents: file.hideParentUntilNamed && account !== file.account &&
+        !g.files.get(file.parents[0])?.viewers?.includes(account) ? undefined : file.parents,
       driveId: file.driveId,
       appProperties: file.appProperties,
       owners: [{ emailAddress: file.account }],

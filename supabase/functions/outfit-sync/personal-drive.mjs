@@ -66,44 +66,24 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
   const denied = () => fail('drive_auth', '請用原 Gmail 選取 Frank 資料夾、原試算表和四個照片資料夾');
   const accountChanged = () => fail('drive_folder_locked', '請沿用 Frank 的原資料夾與試算表');
 
-  async function recordTarget(user, rootId, currentSheet) {
+  function recordTarget(user, rootId, currentSheet) {
     if (!configured(user)) throw fail('drive_settings', '正式站還未設定 Frank 的 Google 照片授權');
     const sheetId = fixedSheet(user);
-    if (!isDriveId(rootId) || (currentSheet && currentSheet !== sheetId) ||
-        (user.app_metadata.outfit_drive?.root && user.app_metadata.outfit_drive.root !== rootId)) throw accountChanged();
-    const token = await sheetToken();
-    const sheet = await getFile(token, sheetId);
-    if (!sheet) throw fail('drive_sheet', 'Outfit 服務帳號無法讀取原試算表');
-    if (sheet.id !== sheetId || sheet.mimeType !== SHEET_TYPE || !inRoot(sheet, rootId)) throw accountChanged();
-    if (sheet.capabilities?.canEdit !== true) throw fail('drive_sheet', 'Outfit 服務帳號目前無法編輯原試算表');
-    return { token, rootId, sheetId };
+    const bound = user.app_metadata.outfit_drive?.root;
+    if (!isDriveId(rootId) || (currentSheet && currentSheet !== sheetId) || (bound && bound !== rootId)) throw accountChanged();
+    return { rootId, sheetId };
   }
 
   async function plan(user, rootId, currentSheet) {
-    const { token, sheetId } = await recordTarget(user, rootId, currentSheet);
-    const root = await getFile(token, rootId);
-    const ownerEmail = root?.owners?.[0]?.emailAddress;
-    if (!isRoot(root, rootId) || !isGoogleUserEmail(ownerEmail)) throw accountChanged();
-    const folders = {};
-    let pageToken;
-    do {
-      const query = new URLSearchParams({
-        q: "'" + rootId + "' in parents and mimeType = '" + PHOTO_FOLDER_TYPE + "' and trashed = false and (" +
-          Object.values(PHOTO_FOLDER_NAMES).map((name) => "name = '" + name + "'").join(' or ') + ')',
-        fields: 'nextPageToken,files(id,name,mimeType,parents,driveId,trashed)', pageSize: '100',
-        ...(pageToken ? { pageToken } : {}),
-      });
-      const page = await drive(token, '/files?' + query);
-      for (const file of page?.files ?? []) {
-        const kind = FOLDER_KINDS.find((key) => PHOTO_FOLDER_NAMES[key] === file.name);
-        if (!kind || !isDriveId(file.id) || !isRoot(file, file.id) || !inRoot(file, rootId)) continue;
-        if (folders[kind] && folders[kind] !== file.id) throw fail('drive_folder', 'Frank 有同名的照片資料夾，請聯絡管理者核對');
-        folders[kind] = file.id;
-      }
-      pageToken = page?.nextPageToken;
-    } while (pageToken);
-    if (!FOLDER_KINDS.every((kind) => folders[kind])) throw fail('drive_folder', 'Frank 缺少指定的原圖或預覽資料夾');
-    return { rootId, sheetId, email: ownerEmail.toLowerCase(), folders };
+    const target = recordTarget(user, rootId, currentSheet);
+    const sheet = await getFile(await sheetToken(), target.sheetId);
+    if (sheet?.id !== target.sheetId || sheet.mimeType !== SHEET_TYPE || sheet.trashed !== false) {
+      throw fail('drive_sheet', 'Outfit 服務帳號無法讀取原試算表');
+    }
+    if (sheet.parents?.length && (sheet.parents.length !== 1 || sheet.parents[0] !== rootId)) throw accountChanged();
+    const ownerEmail = sheet.owners?.[0]?.emailAddress;
+    if (!isGoogleUserEmail(ownerEmail)) throw fail('drive_auth', '無法核對原試算表的 Google 擁有者');
+    return { ...target, email: ownerEmail.toLowerCase() };
   }
 
   async function start(user, rootId, currentSheet) {
@@ -117,7 +97,6 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
       state, code_challenge: challenge, code_challenge_method: 'S256', login_hint: setup.email,
       access_type: 'offline', prompt: 'consent', include_granted_scopes: 'false',
       trigger_onepick: 'true', allow_multiple: 'true', allow_folder_selection: 'true',
-      file_ids: [setup.rootId, setup.sheetId, ...FOLDER_KINDS.map((kind) => setup.folders[kind])].join(','),
       mimetypes: [PHOTO_FOLDER_TYPE, SHEET_TYPE].join(','),
     });
     return { state, url: url.href };
@@ -180,12 +159,12 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
     const entry = await codec.open(state, 'drive-oauth', user.id);
     if (!entry || !entry.setup || !(entry.expires > Date.now()) || typeof code !== 'string' || !code || code.length > 2048) throw denied();
     const { setup, verifier } = entry;
-    const wanted = [setup.rootId, setup.sheetId, ...FOLDER_KINDS.map((kind) => setup.folders[kind])];
     if (typeof picked !== 'string' || picked.length > 1300) throw denied();
-    const selected = picked.split(',');
-    if (selected.length !== wanted.length || !wanted.every((id) => selected.includes(id))) throw denied();
+    const wanted = picked.split(',');
+    if (wanted.length !== FOLDER_KINDS.length + 2 || new Set(wanted).size !== wanted.length ||
+        !wanted.every(isDriveId) || !wanted.includes(setup.rootId) || !wanted.includes(setup.sheetId)) throw denied();
     const current = await plan(user, setup.rootId, currentSheet);
-    if (current.email !== setup.email || FOLDER_KINDS.some((kind) => current.folders[kind] !== setup.folders[kind])) throw accountChanged();
+    if (current.email !== setup.email || current.sheetId !== setup.sheetId) throw accountChanged();
     const client = oauth();
     const grant = await driveFileGrant({
       grant_type: 'authorization_code', client_id: client.clientId, client_secret: client.clientSecret,
@@ -193,10 +172,19 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
     }, setup.email, request).catch(() => { throw denied(); });
     if (typeof grant.refresh_token !== 'string' || !grant.refresh_token) throw denied();
     const token = grant.access_token;
-    await checkAccess(setup, token);
+    const selected = wanted.filter((id) => id !== setup.rootId && id !== setup.sheetId);
+    const photos = await Promise.all(selected.map((id) => getFile(token, id)));
+    const folders = {};
+    for (const file of photos) {
+      const kind = FOLDER_KINDS.find((key) => PHOTO_FOLDER_NAMES[key] === file?.name);
+      if (!kind || folders[kind] || !selected.includes(file.id) || !inRoot(file, setup.rootId)) throw denied();
+      folders[kind] = file.id;
+    }
+    const approved = { ...setup, folders };
+    await checkAccess(approved, token);
 
     // Verify original rows before making any changes to Google sharing.
-    await beforeShare({ ...setup, readToken: () => Promise.resolve(token), transport: 'edge', driveId: null });
+    await beforeShare({ ...approved, readToken: () => Promise.resolve(token), transport: 'edge', driveId: null });
 
     const rootPermissions = await permissions(token, setup.rootId);
     if (rootPermissions.some((entry) => entry.type === 'domain')) {
@@ -212,7 +200,7 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
       if ((await permissions(token, id)).some(broadShare)) throw fail('drive_folder', 'Frank 內仍有個別檔案的公開共用權限，請管理者檢查');
     }
     const credential = await codec.seal({ refreshToken: grant.refresh_token, email: setup.email }, 'drive-credential', user.id);
-    return { rootId: setup.rootId, sheetId: setup.sheetId, folders: setup.folders, credential };
+    return { rootId: setup.rootId, sheetId: setup.sheetId, folders, credential };
   }
 
   let cached;

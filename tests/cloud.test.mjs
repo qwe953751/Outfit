@@ -980,6 +980,8 @@ test('Frank 可在同一份 Sheets 切換紀錄與照片，網站及 Worker 只�
   env.OUTFIT_SPREADSHEET_ID = 'unused-default-sheet';
   state.users['frank@outfit.local'].app_metadata.outfit_sheet = sheet;
   b.addBook(sheet, 'Outfit-Frank');
+  state.google.files.get(sheet).editors = [env.GOOGLE_SHEETS_CLIENT_EMAIL];
+  state.google.files.get(sheet).hideParentUntilNamed = true;
   const folders = ['單品原圖', '靈感原圖', '實穿原圖', '預覽'].map((name) => b.userFolder(gmail, { name, parent: root }));
   const ids = [root, sheet, ...folders];
   const callback = (code, state, items = ids) => ({ code, state, picked: items.join(',') });
@@ -1002,14 +1004,15 @@ test('Frank 可在同一份 Sheets 切換紀錄與照片，網站及 Worker 只�
   assert.equal((await frank.pull()).name, 'Outfit-Frank');
   assert.equal((await frank.drivePhotoStatus()).mode, 'link');
   assert.equal((await b.raw({ action: 'startPersonalDrive', folder: url(root) }, other)).error, 'drive_settings');
-  await assert.rejects(frank.startPersonalDrive(url(wrongRoot)), { code: 'drive_folder_locked' });
+  const wrongFolder = await frank.startPersonalDrive(url(wrongRoot));
+  await assert.rejects(frank.finishPersonalDrive(callback('scoped-photo-code', wrongFolder.state)), { code: 'drive_auth' });
   const pending = await frank.startPersonalDrive(url(root));
   const picker = new URL(pending.url);
   assert.equal(picker.origin, 'https://accounts.google.com');
   assert.equal(picker.searchParams.get('scope'), 'https://www.googleapis.com/auth/drive.file');
   assert.equal(picker.searchParams.get('trigger_onepick'), 'true');
   assert.equal(picker.searchParams.get('code_challenge_method'), 'S256');
-  assert.equal(picker.searchParams.get('file_ids'), ids.join(','));
+  assert.equal(picker.searchParams.get('allow_folder_selection'), 'true');
   await assert.rejects(frank.finishPersonalDrive(callback('scoped-photo-code', pending.state, [...ids.slice(0, -1), wrongRoot])), { code: 'drive_auth' });
   await assert.rejects(frank.finishPersonalDrive(callback('scoped-photo-code', pending.state.slice(1))), { code: 'drive_auth' });
   assert.equal((await frank.drivePhotoStatus()).mode, 'link');
