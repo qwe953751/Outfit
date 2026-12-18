@@ -86,6 +86,21 @@ export function workspaceReader(keys, request = fetch) {
   };
 }
 
+export function edgeWorkspaceReader(api) {
+  return async ({ rootId, ownerId } = {}) => {
+    if (!isDriveId(rootId) || typeof ownerId !== 'string') throw new WorkerError('drive_auth');
+    return async ({ fileId, hash }, signal) => {
+      signal.throwIfAborted();
+      const result = await api.call('chatDevicePhotoRead', { ownerId, rootId, id: fileId, key: hash });
+      signal.throwIfAborted();
+      if (typeof result.image !== 'string' || result.image.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) {
+        throw new WorkerError('photo_invalid');
+      }
+      return Buffer.from(result.image, 'base64');
+    };
+  };
+}
+
 async function workerKeys() {
   const paths = (process.env.OUTFIT_WORKER_GOOGLE_KEY_FILES ?? '').split(delimiter).filter(Boolean);
   if (!paths.length || paths.some((path) => !isAbsolute(path))) throw new WorkerError('worker_config');
@@ -387,11 +402,18 @@ async function main() {
   if (!Object.hasOwn(ALLOWED, device) || Object.values(options).some((value) => !value)) {
     throw new WorkerError('worker_config');
   }
-  const openReader = workspaceReader(await workerKeys());
+  const api = workerApi(options);
+  const openEdge = edgeWorkspaceReader(api);
+  const openGoogle = process.env.OUTFIT_WORKER_GOOGLE_KEY_FILES ? workspaceReader(await workerKeys()) : null;
+  const openReader = (workspace, signal) => {
+    if (workspace?.transport === 'edge') return openEdge(workspace, signal);
+    if (!openGoogle) throw new WorkerError('drive_auth');
+    return openGoogle(workspace, signal);
+  };
   const controller = new AbortController();
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => controller.abort());
   report(device + ' 已啟動｜' + ALLOWED[device].join(' + '));
-  return runWorker(device, workerApi(options), controller.signal, openReader);
+  return runWorker(device, api, controller.signal, openReader);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

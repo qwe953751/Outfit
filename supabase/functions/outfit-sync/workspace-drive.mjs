@@ -11,7 +11,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const allDifferent = (values) => new Set(values).size === values.length;
 const isId = (value) => typeof value === 'string' && isDriveId(value);
 
-export function workspaceDirectory({ env, drive, request, fail }) {
+export function workspaceDirectory({ env, drive, request, fail, personal }) {
   let entries;
   function configured() {
     if (entries) return entries;
@@ -61,7 +61,7 @@ export function workspaceDirectory({ env, drive, request, fail }) {
     return entries;
   }
 
-  const forUser = (user) => configured().get(user?.id);
+  const forUser = (user) => configured().get(user?.id) ?? personal?.workspace(user);
   const registered = (user) => user?.app_metadata?.outfit_drive;
   const linked = (user) => {
     const workspace = forUser(user);
@@ -160,7 +160,7 @@ export function workspaceDirectory({ env, drive, request, fail }) {
     if (!originals.size && !previews.size) return;
     const migrationRequired = () => fail('drive_migration', '試算表仍引用舊工作區的照片，請先完成照片遷移');
     if (![...originals, ...previews].every(isId) || [...previews].some((id) => originals.has(id))) throw migrationRequired();
-    const token = await workspace.writeToken();
+    const token = await (workspace.transport === 'edge' ? workspace.readToken() : workspace.writeToken());
     const { folders, driveId } = workspace;
     await Promise.all(FILE_KINDS.map(async (kind) => {
       const missing = kind === 'preview' ? previews : originals;

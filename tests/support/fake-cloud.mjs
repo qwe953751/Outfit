@@ -117,12 +117,14 @@ export function createBackend({ password = 'correct-horse' } = {}) {
         if (r) r.revoked = true;
         return json({});
       }
-      if (body.get('grant_type') === 'refresh_token') {
-        const grant = g.uploadGrants.get(body.get('refresh_token'));
+      if (['authorization_code', 'refresh_token'].includes(body.get('grant_type'))) {
+        const code = body.get('grant_type') === 'authorization_code';
+        const refresh = body.get(code ? 'code' : 'refresh_token');
+        const grant = g.uploadGrants.get(refresh);
         if (!grant) return json({}, 400);
         const token = crypto.randomUUID();
         g.grants.set(token, { account: grant.account, scopes: [grant.scope], picked: grant.picked });
-        return json({ access_token: token, expires_in: 3599, scope: grant.scope });
+        return json({ access_token: token, expires_in: 3599, scope: grant.scope, ...(code ? { refresh_token: refresh } : {}) });
       }
       if (body.get('grant_type') !== 'urn:ietf:params:oauth:grant-type:jwt-bearer') return json({}, 400);
       const [head, claim, signature] = body.get('assertion').split('.');
@@ -343,17 +345,24 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       if (selectedDrive && (!g.drives.has(selectedDrive) || !role(g.files.get(selectedDrive)))) return error(404, 'Shared drive not found');
       const parent = /'([^']+)' in parents/.exec(q)?.[1];
       const key = /value='([^']+)'/.exec(q)?.[1];
-      const name = /name = '([^']+)'/.exec(q)?.[1];
+      const names = [...q.matchAll(/(?:^|\W)name = '([^']+)'/g)].map((match) => match[1]);
       const mimeType = /mimeType = '([^']+)'/.exec(q)?.[1];
       const files = [...g.files.values()].filter(
         (f) =>
           role(f) && !f.trashed && (parent === undefined || f.parents.includes(parent)) &&
           (!selectedDrive || f.driveId === selectedDrive) &&
           (key === undefined || f.appProperties?.outfit_key === key) &&
-          (name === undefined || f.name === name) &&
+          (!names.length || names.includes(f.name)) &&
           (mimeType === undefined || f.mimeType === mimeType)
       );
-      return json({ files: files.map(({ id, mimeType, trashed, parents, driveId }) => ({ id, mimeType, trashed, parents, driveId })) });
+      return json({ files: files.map(({ id, name, mimeType, trashed, parents, driveId }) => ({ id, name, mimeType, trashed, parents, driveId })) });
+    }
+    const [_, changedFile, changedPermission] = /^\/drive\/v3\/files\/([^/]+)\/permissions\/([^/]+)$/.exec(path) ?? [];
+    if (changedFile && method === 'DELETE') {
+      const f = g.files.get(changedFile);
+      if (!canEdit(f) || changedPermission !== 'anyone') return error(403, 'Cannot update permissions');
+      delete f.anyone;
+      return new Response(null, { status: 204 });
     }
     const share = /^\/drive\/v3\/files\/([^/]+)\/permissions$/.exec(path)?.[1];
     if (share && method === 'GET') {
@@ -363,7 +372,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
         { type: 'user', role: 'owner', emailAddress: file.account },
         ...(file.editors ?? []).map((emailAddress) => ({ type: 'user', role: 'writer', emailAddress })),
         ...(file.viewers ?? []).map((emailAddress) => ({ type: 'user', role: 'reader', emailAddress })),
-        ...(file.anyone ? [{ type: 'anyone', role: file.anyone }] : []),
+        ...(file.anyone ? [{ id: 'anyone', type: 'anyone', role: file.anyone }] : []),
         ...file.parents.flatMap((parent) => g.files.has(parent) ? describe(g.files.get(parent)) : []),
       ];
       return json({ permissions: describe(item) });
@@ -375,7 +384,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       (file.shares ??= []).push({ ...body, notify: url.searchParams.get('sendNotificationEmail') !== 'false' });
       // 試算表分享給 service account 之後，後端才打得開。
       if (body.emailAddress === SERVICE_ACCOUNT && file.mimeType === SPREADSHEET) state.books[file.id] ??= newBook(file.name);
-      else if (body.role === 'writer') (file.editors ??= []).push(body.emailAddress);
+      if (body.role === 'writer') (file.editors ??= []).push(body.emailAddress);
       else (file.viewers ??= []).push(body.emailAddress);
       return json({ id: `perm-${crypto.randomUUID()}` });
     }
@@ -396,8 +405,9 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       parents: file.parents,
       driveId: file.driveId,
       appProperties: file.appProperties,
+      owners: [{ emailAddress: file.account }],
       size: file.data?.length,
-      capabilities: { canEdit: canEdit(file), canAddChildren: file.mimeType === FOLDER && canEdit(file), canListChildren: file.mimeType === FOLDER },
+      capabilities: { canEdit: canEdit(file), canShare: canEdit(file), canAddChildren: file.mimeType === FOLDER && canEdit(file), canListChildren: file.mimeType === FOLDER },
     });
   }
 
@@ -411,9 +421,10 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     OUTFIT_DRIVE_READER_URL: RELAY_URL,
     OUTFIT_DRIVE_READER_KEY: crypto.randomBytes(32).toString('hex'),
   };
-  const handler = createHandler((name) => env[name] ?? '', request);
+  let handler;
+  const handle = (req) => (handler ??= createHandler((name) => env[name] ?? '', request))(req);
   const call = async (body, access) => {
-    const res = await handler(
+    const res = await handle(
       new Request('https://project.test/functions/v1/outfit-sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(access ? { Authorization: `Bearer ${access}` } : {}) },
@@ -458,7 +469,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     if (url.href === RELAY_URL) return fakeRelay(init);
     if (url.pathname === '/functions/v1/outfit-sync') {
       if (init.headers?.apikey !== PUBLISHABLE) return json({}, 401);
-      return handler(new Request(url, init));
+      return handle(new Request(url, init));
     }
     return request(url.href, init);
   };

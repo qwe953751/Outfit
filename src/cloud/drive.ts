@@ -11,7 +11,7 @@ export function folderIdFrom(text: string): string {
 }
 const CHUNK_BYTES = 2 * 1024 * 1024;
 
-type PhotoApi = Pick<ReturnType<typeof session>, 'drivePhotoUploadStart' | 'drivePhotoRead' | 'drivePhotoTrash'>;
+type PhotoApi = Pick<ReturnType<typeof session>, 'drivePhotoUploadStart' | 'drivePhotoUploadChunk' | 'drivePhotoRead' | 'drivePhotoTrash'>;
 export type PhotoFolder = 'item' | 'inspiration' | 'wear' | 'preview';
 
 export const DRIVE_FULL = 'Outfit 工作區的雲端空間不足。原圖先留在這台，清出空間後會在下次同步重傳';
@@ -60,7 +60,9 @@ export async function uploadFile(
   for (let start = 0; start < blob.size; start += CHUNK_BYTES) {
     const end = Math.min(blob.size, start + CHUNK_BYTES);
     const chunk = encodedChunk(new Uint8Array(await blob.slice(start, end).arrayBuffer()));
-    const result = await relay(session, { start, chunk });
+    const result = 'transport' in session
+      ? await api.drivePhotoUploadChunk({ ticket: session.ticket, start, chunk })
+      : await relay(session, { start, chunk });
     if (result.id && end === blob.size) return result.id;
     if (result.error || result.offset !== end || end === blob.size) {
       throw new CloudError('drive', `上傳「${file.name}」失敗，下次同步會再試`);
@@ -70,7 +72,8 @@ export async function uploadFile(
 }
 
 export async function downloadFile(api: PhotoApi, id: string, key: string): Promise<Blob | null> {
-  const result = await relay(await api.drivePhotoRead(id, key));
+  const ticket = await api.drivePhotoRead(id, key);
+  const result = 'transport' in ticket ? ticket : await relay(ticket);
   if (!result.image) return null;
   const bytes = Uint8Array.from(atob(result.image), (c) => c.charCodeAt(0));
   return new Blob([bytes], { type: result.mimeType ?? 'image/jpeg' });
@@ -88,6 +91,38 @@ export function originalName(photoId: string, original: Blob, fallback: { name?:
     /^image\/([a-z0-9]+)/.exec(original.type || fallback.mimeType || '')?.[1]?.replace('jpeg', 'jpg') ??
     'jpg';
   return `${photoId}.${ext.toLowerCase()}`;
+}
+
+const PERSONAL_LINK_KEY = 'outfit-photo-oauth';
+
+export function redirectToPhotoAuthorization(result: { state: string; url: string }, loginId: string): void {
+  const url = new URL(result.url);
+  if (url.origin !== 'https://accounts.google.com' || url.pathname !== '/o/oauth2/v2/auth' ||
+      url.searchParams.get('state') !== result.state) {
+    throw new CloudError('drive_auth', 'Google 照片授權入口無法核對');
+  }
+  sessionStorage.setItem(PERSONAL_LINK_KEY, JSON.stringify({ state: result.state, loginId }));
+  location.assign(url.href);
+}
+
+export function takePhotoAuthorization(loginId: string) {
+  const pending = sessionStorage.getItem(PERSONAL_LINK_KEY);
+  const params = new URLSearchParams(location.search);
+  const state = params.get('state');
+  const code = params.get('code');
+  if (!pending || !state || (!code && !params.has('error'))) return null;
+  sessionStorage.removeItem(PERSONAL_LINK_KEY);
+  const stored = JSON.parse(pending) as { state: string; loginId: string };
+  const picked = params.get('picked_file_ids') ?? '';
+  for (const name of ['code', 'state', 'scope', 'error', 'error_description', 'picked_file_ids', 'authuser', 'prompt', 'hd', 'iss']) {
+    params.delete(name);
+  }
+  const remaining = params.toString();
+  history.replaceState(null, '', location.pathname + (remaining ? '?' + remaining : '') + location.hash);
+  if (stored.state !== state || stored.loginId !== loginId || !code || !picked) {
+    throw new CloudError('drive_auth', 'Google 照片授權未完成，請選取 Frank 的指定資料夾與原試算表後再試');
+  }
+  return { state, code, picked };
 }
 
 /** 已開啟的舊 OAuth 頁面可能在改版後才返回。清除舊交易與授權碼。 */

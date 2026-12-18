@@ -5,7 +5,7 @@ import {
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PHOTO_TYPES = { item: ['Items', 'item_id'], inspiration: ['Inspirations', 'inspiration_id'], wear: ['WearLogs', 'wear_id'] };
-const DEVICE_ACTIONS = ['chatDeviceOffers', 'chatDeviceClaim', 'chatDeviceRenew', 'chatDeviceFinish'];
+const DEVICE_ACTIONS = ['chatDeviceOffers', 'chatDeviceClaim', 'chatDeviceRenew', 'chatDeviceFinish', 'chatDevicePhotoRead'];
 const list = (value) => Array.isArray(value) ? value : [];
 const str = (value, length) => typeof value === 'string' ? value.trim().slice(0, length) : '';
 const fields = (row, keys) => Object.fromEntries(keys.map((key) => [key, str(row[key], 1200)]));
@@ -165,7 +165,7 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
     async chatStart(body, { user }) {
       enabled();
       const workspace = workspaces.linked(user);
-      if (!workspace?.viewers.windows || !workspace.viewers.mac) {
+      if (!workspace || (workspace.transport !== 'edge' && (!workspace.viewers.windows || !workspace.viewers.mac))) {
         throw fail('worker_google', '請先連結 Outfit 工作區並請管理者設定兩台 Worker 的檢視者');
       }
       const { sheetId, rootId } = workspace;
@@ -206,11 +206,13 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
         if (!run) throw fail('lease', retryable.lease);
         const workspace = await linkedWorkspace(run);
         const viewerEmail = workspace.viewers[device];
-        if (!viewerEmail) throw fail('drive_auth', retryable.drive_auth);
+        if (!viewerEmail && workspace.transport !== 'edge') throw fail('drive_auth', retryable.drive_auth);
         return { claim: {
           lease: job.lease,
           input: run.input,
-          workspace: { rootId: workspace.rootId, driveId: workspace.driveId, previewId: workspace.folders.preview, viewerEmail },
+          workspace: workspace.transport === 'edge'
+            ? { transport: 'edge', rootId: workspace.rootId, ownerId: run.owner_id }
+            : { rootId: workspace.rootId, driveId: workspace.driveId, previewId: workspace.folders.preview, viewerEmail },
         } };
       } catch (error) {
         await transition('finish', id, model, device, job.lease, {

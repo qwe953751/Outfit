@@ -5,7 +5,7 @@ import { resolvedPhotoUrl } from '../utils/assets';
 import { contentKey, pruneOriginals, readOriginal, readPhoto, readStoredCloud, storeCloudPhoto, type PendingPhoto } from '../utils/storage';
 import { applyMe, setDrive, setSheet, signedOut } from './account';
 import { CloudError, lostLogin, session, type GoogleWorkspace, type PullResult } from './client';
-import { clearRetiredDriveReturn, downloadFile, folderIdFrom, originalName, trashFile, uploadFile } from './drive';
+import { clearRetiredDriveReturn, downloadFile, folderIdFrom, originalName, redirectToPhotoAuthorization, takePhotoAuthorization, trashFile, uploadFile } from './drive';
 import { diffRows, forgetMissing, replaceValues, resolveCollisions, suspiciousLoss, threeWay } from './merge';
 import { fromRows, indexRows, isStoredPhoto, pendingOriginals, sameRows, toRows, withDriveFiles, type Row } from './rows';
 
@@ -357,7 +357,19 @@ export function useCloudSync(
       if (!getData().cloud?.[profileId]?.loginId) return;
       const { api, started } = connection();
       const stillSignedIn = () => getData().cloud?.[profileId]?.loginId === started.loginId;
+      let authorized = false;
+      try {
+        const callback = takePhotoAuthorization(started.loginId);
+        if (callback) {
+          await api.finishPersonalDrive(callback);
+          authorized = true;
+        }
+      } catch (error) {
+        if (lostLogin(error)) throw error;
+        if (stillSignedIn()) notify(error instanceof Error ? error.message : 'Google 照片授權未完成');
+      }
       let me = await api.me();
+      if (authorized && stillSignedIn()) notify('Google 照片授權完成，開始同步紀錄與照片');
       if (!stillSignedIn()) return;
       if (me.workspace?.requested) {
         try {
@@ -374,7 +386,7 @@ export function useCloudSync(
       setServiceAccount(me.serviceAccount);
       setWorkspaceSetup({ loginId: started.loginId, workspace: me.workspace ?? null });
       await commit((prev) => applyMe(prev, profileId, me));
-      if (me.sheetUrl && (!me.workspace || (me.drive?.mode === 'workspace' && me.drive.linked) || (me.drive?.mode === 'link' && me.drive.ready))) await syncOnce('stop');
+      if (me.sheetUrl && (!me.workspace || me.drive.mode !== 'workspace' || me.drive.linked)) await syncOnce('stop');
       else setState({ kind: 'local' });
     });
     const wake = () => {
@@ -421,8 +433,19 @@ export function useCloudSync(
   /** 連結或重新檢查管理者為此帳號核准的工作區。 */
   const linkDrive = useCallback(
     async (folder?: string) => {
-      const { api, still } = connection();
-      const done = await api.linkDrive(folder);
+      const { api, still, started } = connection();
+      const authorize = async () => {
+        const result = await api.startPersonalDrive(folder);
+        still();
+        redirectToPhotoAuthorization(result, started.loginId);
+        return false;
+      };
+      if (googleWorkspace?.ownerAuthorization && !googleWorkspace.authorized) return authorize();
+      const done = await api.linkDrive(folder).catch((error) => {
+        if (googleWorkspace?.ownerAuthorization && error instanceof CloudError && error.code === 'drive_auth') return null;
+        throw error;
+      });
+      if (!done) return authorize();
       still();
       await commit((prev) =>
         setDrive(setSheet(prev, profileId, { name: done.name, sheetUrl: done.sheetUrl }), profileId, {
@@ -430,8 +453,9 @@ export function useCloudSync(
         })
       );
       void sync();
+      return true;
     },
-    [profileId, connection, commit, sync]
+    [profileId, connection, commit, sync, googleWorkspace]
   );
 
   /**
@@ -457,7 +481,10 @@ export function useCloudSync(
 
   /** 解除連結：撤銷 Google 授權、停止同步試算表，之後衣櫃只存在這台；雲端硬碟裡的檔案不動。 */
   const unlinkDrive = useCallback(async () => {
-    await connection().api.unlinkDrive();
+    const { api, started } = connection();
+    await api.unlinkDrive();
+    const me = await api.me();
+    setWorkspaceSetup({ loginId: started.loginId, workspace: me.workspace ?? null });
     await commit((prev) =>
       setDrive(setSheet(prev, profileId, { name: '', sheetUrl: '' }), profileId, {
         linked: false,

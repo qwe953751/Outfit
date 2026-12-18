@@ -1211,7 +1211,7 @@ export function App() {
           serviceAccount: cloud.serviceAccount,
           onLinkDrive: async (folder) => {
             try {
-              await cloud.linkDrive(folder);
+              if (!(await cloud.linkDrive(folder))) return;
             } catch (err) {
               // 跳出原因讓使用者自己排查；面板上也留著同一段說明。
               showToast(err instanceof Error ? err.message : 'Google 操作失敗');

@@ -125,7 +125,7 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
       >
         <label className="block">
           <span className={HINT}>Google Drive 資料夾連結</span>
-          <input type="url" required value={folder} onChange={(event) => setFolder(event.target.value)}
+          <input type="url" required value={folder} readOnly={Boolean(approved)} onChange={(event) => setFolder(event.target.value)}
             placeholder="https://drive.google.com/drive/folders/…" className={FIELD} />
         </label>
         {approved && <p className={HINT}>{driveLink(approved)}</p>}
@@ -143,10 +143,16 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
         {mode === 'link' && !connected && !legacySheet && serviceAccount && (
           <p className={HINT}>請將編輯權限直接分享給 Outfit 服務帳號 <span className="break-all">{serviceAccount}</span>。</p>
         )}
-        {mode === 'workspace' && !googleWorkspace && <p className={HINT}>照片同步需完成一次 Google 照片授權。</p>}
+        {mode === 'workspace' && !googleWorkspace && <p className={HINT}>此帳號的照片工作區尚未設定。</p>}
+        {mode === 'workspace' && googleWorkspace?.ownerAuthorization && !googleWorkspace.authorized && (
+          <p className={HINT}>
+            請用原 Gmail 選取 Frank、原試算表和四個照片資料夾。完成後，Frank 改用具名共用。
+          </p>
+        )}
         <button type="submit" disabled={busy || !folder.trim() || (mode === 'workspace' && !googleWorkspace)}
           className="ui-accent-btn px-3.5 py-2 font-semibold disabled:opacity-50">
-          {busy ? '檢查中…' : '套用同步設定'}
+          {busy ? '檢查中…' : mode === 'workspace' && googleWorkspace?.ownerAuthorization && !googleWorkspace.authorized
+            ? '授權 Google 並同步' : '套用同步設定'}
         </button>
       </form>
 

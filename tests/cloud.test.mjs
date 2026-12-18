@@ -965,3 +965,94 @@ test('名稱、密碼與連結只會提出綁定請求，後端仍要求經核�
   assert.equal((await alex.linkDrive(me.workspace.folderUrl)).linked, true);
   assert.equal((await alex.me()).workspace.requested, false);
 });
+
+test('Frank 可在同一份 Sheets 切換紀錄與照片，網站及 Worker 只能讀寫指定資料夾', async (t) => {
+  const b = createBackend();
+  const { env, state } = b;
+  env.GOOGLE_SHEETS_CLIENT_EMAIL = 'writer@project-test.iam.gserviceaccount.com';
+  env.GOOGLE_OAUTH_CLIENT_ID = 'photo-client';
+  env.GOOGLE_OAUTH_CLIENT_SECRET = 'photo-client-secret';
+  env.OUTFIT_WORKER_ENABLED = 'true';
+  const gmail = 'frank@example.test';
+  const root = b.userFolder(gmail, { name: 'Frank', anyone: 'writer' });
+  const wrongRoot = b.userFolder(gmail, { name: '其他位置', anyone: 'writer' });
+  const sheet = b.userSheet(gmail, root, 'Outfit-Frank');
+  env.OUTFIT_SPREADSHEET_ID = sheet;
+  b.addBook(sheet, 'Outfit-Frank');
+  const folders = ['單品原圖', '靈感原圖', '實穿原圖', '預覽'].map((name) => b.userFolder(gmail, { name, parent: root }));
+  const ids = [root, sheet, ...folders];
+  const callback = (code, state, items = ids) => ({ code, state, picked: items.join(',') });
+  state.google.uploadGrants.set('scoped-photo-code', {
+    account: gmail, scope: 'https://www.googleapis.com/auth/drive.file', picked: new Set(ids),
+  });
+  t.mock.method(globalThis, 'fetch', (url, init) => b.browserFetch(url, init));
+  const frankAccess = await b.login();
+  const frank = session({ access: frankAccess, refresh: '' });
+  const workerId = b.addUser('windows@outfit.local', 'worker-test', { outfit_worker_device: 'windows' });
+  assert.ok(workerId);
+  const worker = await b.login('windows@outfit.local', 'worker-test');
+  b.addUser('amy@outfit.local', 'secret1', { outfit_access: 'member' });
+  const other = await b.login('amy@outfit.local', 'secret1');
+  const ownerId = state.users['frank@outfit.local'].id;
+  const url = (folder) => 'https://drive.google.com/drive/folders/' + folder;
+
+  assert.equal((await frank.me()).workspace.authorized, false);
+  const records = await frank.linkFolder(url(root));
+  assert.equal((await frank.pull()).name, 'Outfit-Frank');
+  assert.equal((await frank.drivePhotoStatus()).mode, 'link');
+  assert.equal((await b.raw({ action: 'startPersonalDrive', folder: url(root) }, other)).error, 'drive_settings');
+  await assert.rejects(frank.startPersonalDrive(url(wrongRoot)), { code: 'drive_folder_locked' });
+  const pending = await frank.startPersonalDrive(url(root));
+  const picker = new URL(pending.url);
+  assert.equal(picker.origin, 'https://accounts.google.com');
+  assert.equal(picker.searchParams.get('scope'), 'https://www.googleapis.com/auth/drive.file');
+  assert.equal(picker.searchParams.get('trigger_onepick'), 'true');
+  assert.equal(picker.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(picker.searchParams.get('file_ids'), ids.join(','));
+  await assert.rejects(frank.finishPersonalDrive(callback('scoped-photo-code', pending.state, [...ids.slice(0, -1), wrongRoot])), { code: 'drive_auth' });
+  await assert.rejects(frank.finishPersonalDrive(callback('scoped-photo-code', pending.state.slice(1))), { code: 'drive_auth' });
+  assert.equal((await frank.drivePhotoStatus()).mode, 'link');
+  assert.equal(state.google.files.get(root).anyone, 'writer');
+
+  const linked = await frank.finishPersonalDrive(callback('scoped-photo-code', pending.state));
+  assert.equal(linked.sheetUrl, records.sheetUrl);
+  assert.equal((await frank.me()).workspace.authorized, true);
+  assert.equal(state.google.files.get(root).anyone, undefined);
+  assert.deepEqual(state.google.files.get(root).viewers, [env.GOOGLE_SHEETS_CLIENT_EMAIL]);
+  assert.deepEqual(state.google.files.get(sheet).editors, [env.GOOGLE_SHEETS_CLIENT_EMAIL]);
+  assert.ok(!JSON.stringify(state.users['frank@outfit.local'].app_metadata).includes('scoped-photo-code'));
+
+  const before = await frank.pull();
+  const upserts = { Items: [{ item_id: 'ITM-999', name: '只在原試算表寫入的測試單品' }] };
+  await frank.push({ rev: before.rev, upserts, deletes: {} });
+  assert.equal((await frank.pull()).tables.Items[0].item_id, 'ITM-999');
+
+  const previewBits = Buffer.from('private Outfit preview');
+  const key = crypto.createHash('sha256').update(previewBits).digest('hex');
+  const previewId = await uploadFile(frank, { kind: 'preview', blob: new Blob([previewBits]),
+    mimeType: 'image/jpeg', name: key + '.jpg', key });
+  const original = Buffer.alloc(2 * 1024 * 1024 + 17, 37);
+  const originalId = await uploadFile(frank, { kind: 'item', blob: new Blob([original]),
+    mimeType: 'image/heic', name: 'PH-999.heic', key });
+  const otherDevice = session({ access: await b.login(), refresh: '' });
+  assert.equal(await (await downloadFile(otherDevice, previewId, key)).text(), previewBits.toString());
+  assert.equal(await downloadFile(otherDevice, originalId, key), null);
+  assert.deepEqual(state.google.files.get(previewId).parents, [folders.at(-1)]);
+  assert.deepEqual(state.google.files.get(originalId).parents, [folders[0]]);
+  assert.equal(state.google.files.get(originalId).data.length, original.length);
+  for (const access of [worker, frankAccess, other]) {
+    const preview = await b.raw({ action: 'chatDevicePhotoRead', id: previewId, key, rootId: root, ownerId, version: 5 }, access);
+    if (access === worker) assert.equal(preview.image, previewBits.toString('base64'));
+    else assert.equal(preview.status, 403);
+  }
+  assert.equal((await b.raw({ action: 'chatDevicePhotoRead', id: previewId, key, rootId: wrongRoot, ownerId, version: 5 }, worker)).status, 403);
+  const outside = b.userFolder(gmail, { name: '非 Outfit', parent: wrongRoot });
+  assert.equal(await downloadFile(frank, outside, key), null);
+  const pendingUpload = await frank.drivePhotoUploadStart({ kind: 'item', size: 3, mimeType: 'image/jpeg', name: 'PH-pending.jpg', key: hex('f') });
+  assert.ok(!JSON.stringify(pendingUpload).includes('upload_id'));
+
+  await frank.linkFolder(url(root));
+  assert.equal((await frank.pull()).tables.Items[0].item_id, 'ITM-999');
+  await assert.rejects(frank.drivePhotoUploadChunk({ ticket: pendingUpload.ticket, start: 0, chunk: 'YWJj' }), { code: 'drive_auth' });
+  assert.equal((await frank.linkDrive(url(root))).sheetUrl, records.sheetUrl);
+});

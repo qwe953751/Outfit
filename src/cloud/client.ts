@@ -67,6 +67,8 @@ export interface GoogleWorkspace {
   writerEmail: string;
   type?: 'folder' | 'shared';
   requested?: boolean;
+  ownerAuthorization?: boolean;
+  authorized?: boolean;
 }
 
 export type DriveMode = 'workspace' | 'link' | 'legacy' | '';
@@ -90,6 +92,20 @@ export interface DrivePhotoTicket {
   url: string;
   ticket: string;
   proof: string;
+}
+export interface EdgePhotoUpload {
+  transport: 'edge';
+  ticket: string;
+}
+export interface EdgePhotoRead {
+  transport: 'edge';
+  image?: string;
+  mimeType?: string;
+}
+export interface PhotoChunkResult {
+  id?: string;
+  offset?: number;
+  error?: string;
 }
 export type LoginResult = Tokens & Me;
 
@@ -256,14 +272,19 @@ export function session(tokens: Tokens, store: TokenStore = NO_STORE) {
     push: (body: { rev: string; upserts: unknown; deletes: unknown }) => send<{ rev: string }>('push', body),
     linkDrive: (folder?: string) =>
       send<{ linked: true; folderUrl: string; name: string; sheetUrl: string }>('linkDrive', folder ? { folder } : {}),
-    /** 只用連結：帶資料夾＝綁定（解除後可以改綁別的）；不帶＝重新檢查同一個資料夾。 */
+    startPersonalDrive: (folder?: string) => send<{ state: string; url: string }>('startPersonalDrive', folder ? { folder } : {}),
+    finishPersonalDrive: (values: { state: string; code: string; picked: string }) =>
+      send<{ linked: true; folderUrl: string; name: string; sheetUrl: string }>('finishPersonalDrive', values),
+    /** 只同步紀錄；帶資料夾是套用設定，不帶則重新檢查。 */
     linkFolder: (folder?: string) =>
       send<{ mode: 'link'; folderUrl: string; name: string; sheetUrl: string }>('linkFolder', folder ? { folder } : {}),
     unlinkDrive: () => send<{ linked: false }>('unlinkDrive'),
     drivePhotoStatus: () => send<DriveStatus>('driveAccess', { relay: true }).then(normalizeDrive),
     drivePhotoUploadStart: (body: { kind: string; name: string; mimeType: string; size: number; key: string }) =>
-      send<DrivePhotoTicket | { id: string }>('drivePhotoUploadStart', body),
-    drivePhotoRead: (id: string, key: string) => send<DrivePhotoTicket>('drivePhotoRead', { id, key }),
+      send<DrivePhotoTicket | EdgePhotoUpload | { id: string }>('drivePhotoUploadStart', body),
+    drivePhotoUploadChunk: (body: { ticket: string; start: number; chunk: string }) =>
+      send<PhotoChunkResult>('drivePhotoUploadChunk', body),
+    drivePhotoRead: (id: string, key: string) => send<DrivePhotoTicket | EdgePhotoRead>('drivePhotoRead', { id, key }),
     drivePhotoTrash: (id: string, key: string) => send<{ trashed: boolean }>('drivePhotoTrash', { id, key }),
     /** 只登出這台裝置。 */
     logout: async () => {

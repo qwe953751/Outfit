@@ -4,8 +4,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { WORKER_VERSION } from '../supabase/functions/outfit-sync/chat-contract.mjs';
 
-const recordedVersion = 4;
-const recordedFingerprint = 'b87daba1496a46e41242db289793b0944cc861b3690bbfe07e457b1e99bae52d';
+const recordedVersion = 5;
+const recordedFingerprint = '287c04e8b66c90d5cafd1bda3b62097b50668099f40cb50a3be68c6afe2aaf8d';
 const root = new URL('../', import.meta.url);
 const shared = ['chat-contract.mjs', 'google-account.mjs'].map((name) => 'supabase/functions/outfit-sync/' + name);
 const worker = readdirSync(new URL('worker/', root)).filter((name) => name.endsWith('.mjs')).map((name) => 'worker/' + name);

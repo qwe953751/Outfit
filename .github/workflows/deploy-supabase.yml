@@ -10,6 +10,10 @@ on:
         description: 這次部署的原因
         required: false
         default: 手動部署 outfit-sync
+      require_frank_photos:
+        description: 部署前確認 Frank 正式網站的 Google 照片授權設定
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -47,18 +51,25 @@ jobs:
           npm test
 
       - name: 確認 Edge Function secrets 都在
+        env:
+          REQUIRE_FRANK_PHOTOS: ${{ inputs.require_frank_photos }}
         run: |
           names=$(curl -sSf -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
             "https://api.supabase.com/v1/projects/$PROJECT_REF/secrets" | jq -r '.[].name')
           for n in GOOGLE_SHEETS_CLIENT_EMAIL GOOGLE_SHEETS_PRIVATE_KEY OUTFIT_SPREADSHEET_ID; do
             grep -qx "$n" <<<"$names" || { echo "::error::PersionProjects 缺少 secret $n"; exit 1; }
           done
+          if [ "$REQUIRE_FRANK_PHOTOS" = true ]; then
+            for n in GOOGLE_OAUTH_CLIENT_ID GOOGLE_OAUTH_CLIENT_SECRET OUTFIT_TOKEN_KEY; do
+              grep -qx "$n" <<<"$names" || { echo "::error::Frank 照片授權缺少正式 secret $n"; exit 1; }
+            done
+          fi
           if grep -qx OUTFIT_WORKSPACES <<<"$names"; then
             for n in OUTFIT_DRIVE_READER_URL OUTFIT_DRIVE_READER_KEY; do
               grep -qx "$n" <<<"$names" || { echo "::error::Outfit 工作區的照片傳輸缺少 secret $n"; exit 1; }
             done
           else
-            echo "::warning::尚未設定 Outfit 專用工作區，授權 Google 選項會停用"
+            echo "::warning::尚未設定額外的 Outfit 工作區；Frank 可使用正式網站的 Google 檔案授權"
           fi
 
       - uses: supabase/setup-cli@v1

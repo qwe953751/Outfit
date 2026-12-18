@@ -4,7 +4,7 @@
 
 | # | 待辦 | 狀態 |
 |---|---|---|
-| 1 | [Google Drive / Sheets 真實授權與後端自動建檔](#1-google-drive--sheets-真實授權與後端自動建檔) | 🟡 正式站可同步 Sheets。Frank 照片模式待完成原 Gmail 授權、具名共用與正式驗收 |
+| 1 | [Google Drive / Sheets 真實授權與後端自動建檔](#1-google-drive--sheets-真實授權與後端自動建檔) | 🟡 正式站可同步 Sheets。Frank 待以原 Gmail 完成指定檔案授權及正式站實測 |
 | 2 | [視覺 AI 模型全圖推薦與拍照找衣實測串接](#2-視覺-ai-模型全圖推薦與拍照找衣實測串接) | 🟡 F03／F07 已串接，Windows 已驗證，待正式 Drive 權限與常駐裝置驗收，Prompt 編輯已串接，依題目附圖及活動查證待實作 |
 | 3 | [獨立帳號密碼後端驗證與多使用者隔離](#3-獨立帳號密碼後端驗證與多使用者隔離) | 🟡 每人帳號、各自試算表與照片 2026-12-12 已發布，待正式站帳號操作實測 |
 | 4 | [HEIC 手機原圖後端轉檔與衍生快取驗證](#4-heic-手機原圖後端轉檔與衍生快取驗證) | ⚪ 未開始 |
@@ -13,9 +13,9 @@
 
 ## 1. Google Drive / Sheets 真實授權與後端自動建檔
 
-- Sheets 存衣櫃紀錄，Drive 存原圖與預覽。「同步紀錄與照片」依 Outfit 帳號連結指定資料夾。Frank 沿用個人 Drive 原連結和試算表，網站用原 Gmail 的 `drive.file` 上傳照片，Windows 和 Mac 各用檢視者。每個帳號的試算表和四個照片資料夾由後端固定 ID。處理方式見 [Google 雲端設定](Google雲端設定.md)。
+- Sheets 存衣櫃紀錄，Drive 存原圖與預覽。「同步紀錄與照片」依 Outfit 帳號連結指定資料夾。Frank 沿用個人 Drive 原連結和試算表，網站用原 Gmail 的 `drive.file` 上傳照片，Windows 和 Mac 各用裝置帳號經後端唯讀存取。每個帳號的試算表和四個照片資料夾由後端固定 ID。處理方式見 [Google 雲端設定](Google雲端設定.md)。
 - 「只同步紀錄」保留既有只同步試算表的模式。一般使用者可將特定資料夾直接分享給舊版 Outfit 服務帳號，照片由拍照裝置保存。登入、帳號角色、短期聊天任務由 Supabase 處理。
-- 待完成原 Gmail 的 `drive.file`、四個資料夾選取與具名共用設定。沿用 Frank 資料夾與既有試算表。正式切換前備份並核對原圖與預覽的引用。
+- 待在正式站完成原 Gmail 的 `drive.file` 和指定檔案選取，核對具名共用結果。沿用 Frank 資料夾與既有試算表。正式切換前備份並核對原圖與預覽的引用。
 - Windows 本機驗證使用模擬 Google API。正式仍要用 Windows 與 iPhone 檢查固定試算表讀寫、上傳原圖及跨裝置預覽，並用工作區外的測試檔核對 Google 存取拒絕。
 - 過往照片若僅剩縮小圖，補回原圖後再同步。舊 `outfit-photos` bucket 的移除另待確認。ChatSessions、Messages、Runs、Feedback 分頁待評估。
 
@@ -33,7 +33,7 @@
 ### 待實作及驗收
 - 目前 Worker 要求完整且有照片的衣櫃清單。待實作本輪選圖、零照片的模型請求與場次查證流程，並依 v1.10 驗收。
 - Windows 的 GPT 與 Gemini 合成實圖驗證已通過。GPT‑6.2 Sol 由本機 ChatGPT 帳號拒絕，改用可用的預設 High；Gemini 4 Hydrogen High 通過。私人 Mac 的常駐服務待驗收。
-- 待正式照片中繼 v5、原 Gmail 授權和具名檢視者備妥、Windows Drive API 連線恢復，再以 v4 Worker 驗收 GPT 首選、Gemini 共識、選卡續聊與 Mac 接手。見 [Drive API 設定](Google雲端設定.md#網站與-worker-的-drive-api)。
+- 待 Frank 正式 Google 授權及兩台裝置帳號備妥，以 v5 Worker 驗收 GPT 首選、Gemini 共識、選卡續聊與 Mac 接手。見 [Drive API 設定](Google雲端設定.md#網站與-worker-的-drive-api)。
 - P1 實測 100／300／500 張圖片的耗時、費用與命中率（目標先訂 10 次至少 7 次願穿，待實測確認）。
 
 ---
