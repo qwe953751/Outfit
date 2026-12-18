@@ -892,7 +892,7 @@ test('選擇授權 Google 的新帳號等待核准工作區，保留本機使用
 
 test('沿用個人 Frank 資料夾時，只有核准的上傳帳號和子資料夾能建立原圖與預覽', async (t) => {
   const b = createBackend();
-  const workspace = b.addWorkspace(undefined, { personal: true });
+  const workspace = b.addWorkspace(undefined, { personal: true, uploaderOwnsFolder: true });
   const root = b.state.google.files.get(workspace.rootId);
   const book = b.state.google.files.get(workspace.sheetId);
   const uploaderGrant = b.state.google.uploadGrants.get(workspace.uploader.refreshToken);
@@ -907,7 +907,7 @@ test('沿用個人 Frank 資料夾時，只有核准的上傳帳號和子資料�
   await assert.rejects(frank.linkDrive(folderUrl(workspace.rootId)), { code: 'drive_folder' });
   delete book.anyone;
   await assert.rejects(frank.linkDrive(folderUrl(b.userFolder())), { code: 'drive_folder_locked' });
-  uploaderGrant.account = 'original-owner@example.test';
+  uploaderGrant.account = 'other-account@example.test';
   await assert.rejects(frank.linkDrive(folderUrl(workspace.rootId)), { code: 'drive_auth' });
   uploaderGrant.account = workspace.uploader.email;
   uploaderGrant.scope = DRIVE_WRITE;
@@ -918,7 +918,14 @@ test('沿用個人 Frank 資料夾時，只有核准的上傳帳號和子資料�
   assert.deepEqual(b.state.users['frank@outfit.local'].app_metadata, previous);
   uploaderGrant.picked.add(workspace.folders.preview);
 
+  const records = await frank.linkFolder(folderUrl(workspace.rootId));
+  assert.equal(records.name, 'Outfit-Frank');
+  assert.equal((await frank.drivePhotoStatus()).linked, false);
+  assert.equal((await frank.drivePhotoStatus()).ready, true);
+  await assert.rejects(frank.drivePhotoUploadStart({ kind: 'preview' }), { code: 'drive_auth' });
+  assert.equal((await frank.pull()).name, 'Outfit-Frank');
   const result = await frank.linkDrive(folderUrl(workspace.rootId));
+  assert.equal(result.sheetUrl, records.sheetUrl);
   assert.equal(result.name, 'Outfit-Frank');
   const pulled = await frank.pull();
   await frank.push({ rev: pulled.rev, upserts: { Items: [{ item_id: 'ITM-1', name: '藍外套' }] }, deletes: {} });
@@ -940,6 +947,9 @@ test('沿用個人 Frank 資料夾時，只有核准的上傳帳號和子資料�
     mimeType: 'image/jpeg', key }), { code: 'drive_folder' });
   await trashFile(frank, preview, key);
   assert.equal(stored.trashed, false);
+  await frank.linkFolder(folderUrl(workspace.rootId));
+  assert.equal((await frank.pull()).tables.Items[0].name, '藍外套');
+  assert.equal((await frank.drivePhotoStatus()).linked, false);
 });
 
 test('名稱、密碼與連結只會提出綁定請求，後端仍要求經核准帳號與根目錄', async (t) => {

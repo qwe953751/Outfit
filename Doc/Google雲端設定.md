@@ -2,25 +2,27 @@
 
 ## Outfit/Frank 雲端
 
-「授權 Google」將登入的 Outfit 帳號連結到指定資料夾。Frank 使用現有的個人 Google Drive 資料夾與試算表。網站既有帳號可在「Google 雲端」貼指定連結。新增使用者填寫名稱、密碼和資料夾連結。後端核對該 Outfit 帳號、資料夾和 Google 權限後自動接上同步。
+在「Google 雲端」選「只同步紀錄」或「同步紀錄與照片」。兩種模式都可使用現有試算表，照片模式需完成指定資料夾的 Google 權限設定。Frank 使用現有的個人 Google Drive 資料夾與試算表。網站既有帳號可在「Google 雲端」貼指定連結。新增使用者填寫名稱、密碼和資料夾連結。後端核對該 Outfit 帳號、資料夾和 Google 權限後自動接上同步。
 
 | 位置或身分 | 資料與權限 |
 |---|---|
 | Google Sheets | 指定資料夾下的原生試算表。同步單品、靈感、照片索引、搭配、實穿與偏好，分頁為 Items、Inspirations、Photos、Outfits、WearLogs、Preferences |
 | Google Drive | 指定資料夾下的四個資料夾，分別放單品原圖、靈感原圖、實穿原圖、預覽。Photos 的 `drive_file_id` 和 `preview_file_id` 指向原圖與預覽 |
 | 網站服務帳號 | Frank 的具名「編輯者」，透過 Sheets API 讀寫試算表，經 Drive API 核對並讀取照片。共用雲端硬碟模式使用內容管理員 |
-| 專用上傳帳號 | 一般 Google 帳號，只共用 Frank 的編輯權。用 `drive.file` 授權四個照片資料夾，持有新上傳的原圖與預覽並承擔容量 |
+| 照片上傳帳號 | Frank 使用原有 Gmail。用 `drive.file` 授權四個照片資料夾，持有新上傳的原圖與預覽並承擔容量 |
 | Windows 和 Mac Worker | 各有 Google「檢視者」身分，使用 `drive.readonly` 讀取同一個指定位置。Supabase 租約只管理派工。Worker 處理當輪照片時另外核對預覽資料夾、Drive ID 與 SHA-256 |
 | Supabase | 帳號、角色、綁定與短期搭配任務。照片由 Google 保存 |
 | 拍照的裝置 | IndexedDB 保存衣櫃、預覽快取與待上傳的原圖。Google 回報容量不足時保留原圖，下次同步再試 |
 
-Google 以具名共用權限限制對 Frank 資料夾的存取。Outfit 再核對試算表與四個子資料夾的 ID 和實際父資料夾。個人資料夾模式在綁定時核對根目錄、試算表和照片資料夾的共用權限，並確認專用上傳帳號及 `drive.file` 範圍。正式切換才調整舊資料的共用權限。
+Google 以具名共用權限限制對 Frank 資料夾的存取。Outfit 再核對試算表與四個子資料夾的 ID 和實際父資料夾。個人資料夾模式在綁定時核對根目錄、試算表和照片資料夾的共用權限，並確認上傳帳號身分、角色及 `drive.file` 範圍。正式切換才調整舊資料的共用權限。
+
+照片模式僅在後端已設定工作區時開放，還須通過 Google 權限核對。正式站發布後，若尚未完成設定，仍可用紀錄模式同步既有試算表。
 
 ### 維護者一次性設定
 
-1. 準備一個 Outfit 專用的一般 Google 帳號，以及網站編輯者和 Windows、Mac 兩個檢視者服務帳號。啟用 Drive API、Sheets API 和 Google Picker API。
-2. 在現有 Frank 資料夾中使用原試算表，為單品原圖、靈感原圖、實穿原圖和預覽準備四個直屬資料夾。將網站服務帳號和專用上傳帳號加為編輯者，兩台 Worker 各加為檢視者。一般存取權設為「限制」。如果根目錄下的試算表或照片資料夾另有公開或網域共用，將其恢復為限制存取。專用上傳帳號的具名角色為編輯者，Frank 保有資料夾及現有試算表所有權。
-3. 在 Google Cloud 建立桌面版 OAuth 用戶端，為 Picker 設定可從 `http://127.0.0.1:5198/*` 使用的 API key。建立 repo 外的私有 JSON，內容有 `email`、`clientId`、`clientSecret`、`projectNumber`、`pickerKey`、`rootId` 與下方格式的 `folders`。維護者在 Outfit worktree、可以連到 Google Drive API 的裝置執行下方命令。它會顯示本機授權網址，使用專用帳號登入並選定四個照片資料夾後，產出 `uploader` 欄位用的秘密 JSON。出錯時回報頁面的錯誤文字。密碼和金鑰留在私有設定中。
+1. 使用 Frank 原本的 Gmail 當上傳帳號，另準備網站編輯者和 Windows、Mac 兩個檢視者服務帳號。啟用 Drive API、Sheets API 和 Google Picker API。
+2. 在現有 Frank 資料夾中使用原試算表，為單品原圖、靈感原圖、實穿原圖和預覽準備四個直屬資料夾。將網站服務帳號加為編輯者，兩台 Worker 各加為檢視者。一般存取權設為「限制」。如果根目錄下的試算表或照片資料夾另有公開或網域共用，將其恢復為限制存取。Frank 的 Gmail 保有資料夾及現有試算表的擁有者角色。
+3. 在 Google Cloud 建立桌面版 OAuth 用戶端，為 Picker 設定可從 `http://127.0.0.1:5198/*` 使用的 API key。建立 repo 外的私有 JSON，內容有 `email`、`role`（Frank 設為 `owner`）、`clientId`、`clientSecret`、`projectNumber`、`pickerKey`、`rootId` 與下方格式的 `folders`。維護者在 Outfit worktree、可以連到 Google Drive API 的裝置執行下方命令。它會顯示本機授權網址，使用原 Gmail 登入並選定四個照片資料夾後，產出 `uploader` 欄位用的秘密 JSON。出錯時回報頁面的錯誤文字。密碼和金鑰留在私有設定中。
 
 ```powershell
 node scripts/authorize-drive-uploader.mjs "<私有設定 JSON 的完整路徑>" "<輸出秘密 JSON 的完整路徑>"
@@ -43,7 +45,8 @@ node scripts/authorize-drive-uploader.mjs "<私有設定 JSON 的完整路徑>" 
     "writer": { "email": "<網站服務帳號 client_email>", "privateKey": "<網站服務帳號 private_key>" },
     "viewers": { "windows": "<Windows 檢視者 email>", "mac": "<Mac 檢視者 email>" },
     "uploader": {
-      "email": "<專用一般 Google 帳號 email>",
+      "email": "<原 Gmail email>",
+      "role": "owner",
       "clientId": "<桌面 OAuth 用戶端 ID>",
       "clientSecret": "<桌面 OAuth 用戶端機密>",
       "refreshToken": "<授權工具輸出的 refresh token>"
@@ -71,9 +74,9 @@ Worker v4 以自己的 Google 服務帳號向 `oauth2.googleapis.com` 取得短�
 
 Windows 已在系統信任庫設定下探測到 OAuth 權杖端點有 HTTP 回應，Drive 端點則回 `ECONNRESET`。驗收時在使用組織核准網路或 Proxy 的同一個 Windows Worker 帳號下重試，並檢查 Mac 接手 GPT 的派工。
 
-## 只用連結
+## 只同步紀錄
 
-既有 Sheets 專用流程可直接把指定資料夾分享給畫面列出的 Outfit 舊版服務帳號，權限選「編輯者」。在資料夾建立原生試算表並貼資料夾連結。網站會沿用資料夾裡符合條件的試算表。照片留在拍照的裝置。已指定專用工作區的帳號使用「授權 Google」。
+既有 Sheets 專用流程可直接把指定資料夾分享給畫面列出的 Outfit 舊版服務帳號，權限選「編輯者」。在資料夾建立原生試算表並貼資料夾連結。網站會沿用資料夾裡符合條件的試算表。照片留在拍照的裝置。已設定工作區的帳號同樣可選「只同步紀錄」，並沿用該工作區指定的試算表。
 
 ## 正式部署與驗收
 

@@ -24,7 +24,7 @@ async function privatePath(path) {
 
 function pickerPage({ rootId, projectNumber, pickerKey }, accessToken) {
   const data = JSON.stringify({ rootId, projectNumber, pickerKey, accessToken }).replaceAll('<', '\\u003c');
-  return '<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><title>設定 Outfit 專用上傳帳號</title>' +
+  return '<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><title>設定 Outfit Outfit 上傳帳號</title>' +
     '<h1>選取指定的四個照片資料夾</h1><p>在 Frank 資料夾內勾選單品原圖、靈感原圖、實穿原圖與預覽。</p>' +
     '<button type="button" id="open" disabled>選取資料夾</button><p id="status" role="status">正在載入 Google Picker…</p>' +
     '<script src="https://apis.google.com/js/api.js"></script><script>' +
@@ -77,9 +77,9 @@ async function main() {
   await privatePath(await realpath(source));
   const output = await privatePath(process.argv[3]);
   const config = JSON.parse(await readFile(source, 'utf8'));
-  const { email, clientId, clientSecret, projectNumber, pickerKey, rootId, folders } = config;
+  const { email, clientId, clientSecret, projectNumber, pickerKey, rootId, folders, role = 'writer' } = config;
   const approved = ['item', 'inspiration', 'wear', 'preview'].map((kind) => folders?.[kind]);
-  if (!isGoogleUserEmail(email) || !/^[0-9]+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId) ||
+  if (!['owner', 'writer'].includes(role) || !isGoogleUserEmail(email) || !/^[0-9]+-[a-zA-Z0-9_-]+\.apps\.googleusercontent\.com$/.test(clientId) ||
       typeof clientSecret !== 'string' || !clientSecret || !/^[0-9]{6,20}$/.test(projectNumber) ||
       !/^[a-zA-Z0-9_-]{20,100}$/.test(pickerKey) || ![rootId, ...approved].every(isDriveId) ||
       new Set([rootId, ...approved]).size !== 5) throw new Error('請核對 Google OAuth、Picker 與指定資料夾設定');
@@ -120,15 +120,17 @@ async function main() {
         if (!current.refresh_token) throw new Error();
       } catch {
         current = undefined;
-        return respond(res, 403, '無法核對專用上傳帳號與 drive.file 權限，請重新執行本機設定');
+        return respond(res, 403, '無法核對Outfit 上傳帳號與 drive.file 權限，請重新執行本機設定');
       }
       return respond(res, 303, '', {
-        Location: '/pick', 'Set-Cookie': COOKIE + '=' + session + '; HttpOnly; SameSite=Strict; Path=/',
+        Location: '/pick', 'Set-Cookie': COOKIE + '=' + session + '; HttpOnly; SameSite=Lax; Path=/',
       });
     }
-    if (!current || !req.headers.cookie?.split('; ').includes(COOKIE + '=' + session)) return respond(res, 403, '請先用專用帳號授權');
+    if (!current || !req.headers.cookie?.split('; ').includes(COOKIE + '=' + session)) return respond(res, 403, '請先用指定的 Google 帳號授權');
     if (req.method === 'GET' && url.pathname === '/pick') {
-      return respond(res, 200, pickerPage(config, current.access_token), { 'Content-Type': 'text/html; charset=utf-8' });
+      return respond(res, 200, pickerPage(config, current.access_token), {
+        'Content-Type': 'text/html; charset=utf-8', 'Referrer-Policy': 'strict-origin',
+      });
     }
     if (req.method !== 'POST' || url.pathname !== '/confirm' || req.headers.origin !== ORIGIN || finishing) {
       return respond(res, 403, '無法確認 Google Picker 選擇');
@@ -159,15 +161,15 @@ async function main() {
         item.parents[0] !== rootId || item.mimeType !== FOLDER || item.trashed !== false || item.capabilities?.canAddChildren !== true)) {
         throw new Error();
       }
-      const saved = { email, clientId, clientSecret, refreshToken: current.refresh_token };
+      const saved = { email, role, clientId, clientSecret, refreshToken: current.refresh_token };
       await writeFile(output, JSON.stringify(saved, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
     } catch {
       finishing = false;
       return respond(res, 400, 'Google 無法核對資料夾或輸出檔已存在。請檢查設定及終端機網路');
     }
     current = undefined;
-    respond(res, 200, '已完成專用上傳帳號設定。可關閉視窗。');
-    console.log('已將專用上傳帳號憑證寫入指定的私人檔案。');
+    respond(res, 200, '已完成Outfit 上傳帳號設定。可關閉視窗。');
+    console.log('已將Outfit 上傳帳號憑證寫入指定的私人檔案。');
     server.close();
   }
 
@@ -179,7 +181,7 @@ async function main() {
     console.error('無法在本機啟動 Outfit 上傳授權，請確認連接埠 5198 可用。');
     process.exitCode = 1;
   });
-  server.listen(5198, '127.0.0.1', () => console.log('以專用上傳帳號開啟 ' + ORIGIN + '/start'));
+  server.listen(5198, '127.0.0.1', () => console.log('以Outfit 上傳帳號開啟 ' + ORIGIN + '/start'));
   setTimeout(() => server.close(), 10 * 60_000).unref();
 }
 

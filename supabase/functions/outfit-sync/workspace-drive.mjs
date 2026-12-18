@@ -28,7 +28,8 @@ export function workspaceDirectory({ env, drive, request, fail }) {
         const ids = [rootId, sheetId, ...Object.values(folders)];
         const serviceEmails = [writer?.email, ...Object.values(viewers)];
         const identities = [...serviceEmails, ...(personal ? [uploader?.email] : [])].map((email) => email?.toLowerCase());
-        const uploadReady = !personal || (isGoogleUserEmail(uploader?.email) &&
+        const uploaderRole = uploader?.role ?? 'writer';
+        const uploadReady = !personal || (['owner', 'writer'].includes(uploaderRole) && isGoogleUserEmail(uploader?.email) &&
           ['clientId', 'clientSecret', 'refreshToken'].every((key) => typeof uploader[key] === 'string' && uploader[key].trim()));
         if (!['shared', 'folder'].includes(mode) || !uploadReady || !UUID.test(ownerId) ||
             !ids.every(isId) || !allDifferent(ids) || distinctDrives.has(rootId) ||
@@ -49,7 +50,7 @@ export function workspaceDirectory({ env, drive, request, fail }) {
         const personalToken = personal ? uploadAccountToken({ credentials: uploader, request }) : null;
         found.set(ownerId, {
           rootId, driveId, sheetId, folders, viewers, writerEmail: writer.email,
-          uploaderEmail: personal ? uploader.email : '', uploadToken, writeToken,
+          uploaderEmail: personal ? uploader.email : '', uploaderRole, uploadToken, writeToken,
           readToken: safeToken(tokenFor(DRIVE_READ)),
         });
       }
@@ -101,23 +102,23 @@ export function workspaceDirectory({ env, drive, request, fail }) {
   }
 
   async function checkPersonalFolder(workspace, token) {
-    const { rootId, writerEmail, uploaderEmail, viewers, sheetId, folders } = workspace;
+    const { rootId, writerEmail, uploaderEmail, uploaderRole, viewers, sheetId, folders } = workspace;
     const root = await metadata(token, rootId);
     if (root?.id !== rootId || root.driveId || root.mimeType !== FOLDER || root.trashed !== false ||
         root.capabilities?.canAddChildren !== true) throw fail('drive_folder', '請直接將指定的 Frank 資料夾分享給網站服務帳號');
     const rootPermissions = await permissions(token, rootId);
     const role = (email) => rootPermissions.find((entry) =>
       entry.type === 'user' && entry.emailAddress?.toLowerCase() === email.toLowerCase())?.role;
-    if (role(writerEmail) !== 'writer' || role(uploaderEmail) !== 'writer' ||
+    if (role(writerEmail) !== 'writer' || role(uploaderEmail) !== uploaderRole ||
         Object.values(viewers).some((email) => role(email) !== 'reader')) {
-      throw fail('drive_folder', '請對 Frank 資料夾直接授予網站和專用上傳帳號編輯權，並授予 Worker 檢視權');
+      throw fail('drive_folder', '請核對 Frank 的上傳帳號角色、網站編輯權及 Worker 檢視權');
     }
     await Promise.all([sheetId, ...Object.values(folders)].map((id) => permissions(token, id)));
     const uploadToken = await workspace.uploadToken();
     const picked = await Promise.all(FILE_KINDS.map((kind) => metadata(uploadToken, folders[kind])));
     if (picked.some((file, index) => !child(file, folders[FILE_KINDS[index]], rootId, null, FOLDER) ||
         file.capabilities?.canAddChildren !== true)) {
-      throw fail('drive_auth', '請用 Outfit 專用上傳帳號授權四個指定照片資料夾');
+      throw fail('drive_auth', '請用指定的上傳 Gmail 授權四個照片資料夾');
     }
   }
 

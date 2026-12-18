@@ -480,7 +480,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     addUser: (email, pw, app_metadata = {}, user_metadata = {}) => (state.users[email] = newUser(pw, app_metadata, user_metadata)).id,
     /** 分享一份新的試算表給 service account。 */
     addBook: (id, title) => (state.books[id] = newBook(title)),
-    addWorkspace(email = OWNER, { personal = false } = {}) {
+    addWorkspace(email = OWNER, { personal = false, uploaderOwnsFolder = false } = {}) {
       const user = state.users[email];
       const account = email.split('@')[0];
       const rootId = (personal ? 'personal-' : 'workspace-') + account;
@@ -492,9 +492,11 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       const viewerKeys = Object.values(viewers).map((email) => ({ email, privateKey }));
       const folders = Object.fromEntries(['item', 'inspiration', 'wear', 'preview'].map((kind) =>
         [kind, 'workspace-' + account + '-' + kind]));
-      const rootOwner = account + '-workspace-admin';
+      const rootOwner = uploaderOwnsFolder ? account + '-owner@example.test' : account + '-workspace-admin';
       const uploader = personal ? {
-        email: account + '-photos@example.test', clientId: 'test-client',
+        email: uploaderOwnsFolder ? rootOwner : account + '-photos@example.test',
+        ...(uploaderOwnsFolder ? { role: 'owner' } : {}),
+        clientId: 'test-client',
         clientSecret: 'test-client-secret', refreshToken: 'test-refresh-' + account,
       } : undefined;
       if (uploader) state.google.uploadGrants.set(uploader.refreshToken, {
@@ -502,7 +504,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       });
       else state.google.drives.set(driveId, { membersOnly: true });
       state.google.files.set(rootId, { id: rootId, driveId, mimeType: FOLDER, account: rootOwner,
-        parents: [], editors: [writer.email, ...(uploader ? [uploader.email] : [])], viewers: Object.values(viewers), trashed: false });
+        parents: [], editors: [writer.email, ...(uploader && !uploaderOwnsFolder ? [uploader.email] : [])], viewers: Object.values(viewers), trashed: false });
       for (const [name, id] of Object.entries(folders)) {
         state.google.files.set(id, { id, driveId, name, mimeType: FOLDER, account: rootOwner, parents: [rootId], trashed: false });
       }

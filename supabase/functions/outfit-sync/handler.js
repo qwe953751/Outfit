@@ -323,7 +323,7 @@ export function createHandler(env, request = fetch) {
       linked: Boolean(workspace),
       mode,
       folderUrl: folderLink(saved.root || saved.requestedRoot),
-      ready: Boolean(workspace) || (mode === 'link' && !usesWorkspace(user) && Boolean(saved.root && saved.sheet && saved.sheet === sheet)),
+      ready: Boolean(workspace) || (mode === 'link' && Boolean(saved.root && saved.sheet && saved.sheet === sheet)),
     };
   }
 
@@ -432,8 +432,21 @@ export function createHandler(env, request = fetch) {
    */
   async function linkFolderOf(user, folder) {
     const saved = driveOf(user);
-    if (usesWorkspace(user) || saved.token) throw fail('drive_folder_locked', '這個帳號請使用「授權 Google」連結專用工作區');
     const asked = folder ? folderIdFrom(folder) : '';
+    const workspace = workspaces.forUser(user);
+    if (workspace) {
+      if (asked && asked !== workspace.rootId) throw fail('drive_folder_locked', '請使用管理者指定的 Outfit 資料夾連結');
+      const previousSheet = sheetOf(user) || saved.sheet;
+      if (previousSheet && previousSheet !== workspace.sheetId) {
+        throw fail('drive_migration', '請確認原有的 Outfit 試算表和核准的試算表相同');
+      }
+      const book = await openBook(workspace.sheetId, () => workspaces.checkedSheetToken(workspace));
+      await setMeta(user, { outfit_sheet: workspace.sheetId,
+        outfit_drive: { mode: 'link', root: workspace.rootId, sheet: workspace.sheetId } });
+      await revoke(saved.token);
+      return { mode: 'link', folderUrl: folderLink(workspace.rootId), name: book.title, sheetUrl: book.url };
+    }
+    if (saved.mode === 'workspace' || saved.token) throw fail('drive_folder_locked', '請先完成指定 Outfit 資料夾的設定');
     if (saved.mode === 'link' && saved.root && asked && asked !== saved.root) {
       throw new Fail('drive_folder_locked', '連結中不能更換資料夾。資料夾有問題時請依提示排查後按「重新檢查」；要改用別的資料夾，請先「解除連結」再重新綁定');
     }
@@ -470,7 +483,11 @@ export function createHandler(env, request = fetch) {
   };
   const sheetAccess = (ctx) => {
     if (usesWorkspace(ctx.user)) {
-      const workspace = workspaces.requireLinked(ctx.user);
+      const configured = workspaces.forUser(ctx.user);
+      const saved = driveOf(ctx.user);
+      const sheetOnly = configured && saved.mode === 'link' && saved.root === configured.rootId &&
+        saved.sheet === configured.sheetId && ctx.sheet === configured.sheetId;
+      const workspace = sheetOnly ? configured : workspaces.requireLinked(ctx.user);
       return { id: workspace.sheetId, token: () => workspaces.checkedSheetToken(workspace) };
     }
     if (!ctx.sheet) throw fail('unbound', '這個帳號還沒綁定試算表');
@@ -554,7 +571,7 @@ export function createHandler(env, request = fetch) {
         name: nameOf(user),
         role: roleOf(user),
         sheetUrl: sheet ? sheetLink(sheet) : '',
-        serviceAccount: env('GOOGLE_SHEETS_CLIENT_EMAIL') ?? '',
+        serviceAccount: workspace?.writerEmail ?? env('GOOGLE_SHEETS_CLIENT_EMAIL') ?? '',
         drive: driveStatus(user, sheet),
         workspace: workspace ? {
           folderUrl: folderLink(workspace.rootId),
@@ -567,7 +584,7 @@ export function createHandler(env, request = fetch) {
     },
 
     async linkDrive({ code, folder }, { user }) {
-      if (code) throw fail('drive_settings', '個人 Google 授權已停用，請從 Outfit 重新選擇「授權 Google」');
+      if (code) throw fail('drive_settings', '請使用指定的 Google 照片授權流程');
       const workspace = workspaces.forUser(user);
       if (!workspace) throw fail('drive_settings', '管理者尚未為此帳號設定 Outfit 專用 Google 工作區');
       if (folder && folderIdFrom(folder) !== workspace.rootId) {

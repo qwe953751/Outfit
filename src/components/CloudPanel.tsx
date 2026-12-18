@@ -32,14 +32,14 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
   const bound = drive?.folderUrl ?? '';
   const approved = googleWorkspace?.folderUrl ?? '';
   const [folder, setFolder] = useState(bound);
-  const [target, setTarget] = useState(approved);
+  const [mode, setMode] = useState<'link' | 'workspace'>(connected ? 'workspace' : 'link');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   useEffect(() => {
-    setFolder(bound);
+    setFolder(approved || bound);
     setMessage(null);
-  }, [bound, link.loginId]);
-  useEffect(() => setTarget(approved), [approved, link.loginId]);
+  }, [approved, bound, link.loginId]);
+  useEffect(() => setMode(connected || drive?.mode === 'workspace' ? 'workspace' : 'link'), [connected, drive?.mode, link.loginId]);
 
   const act = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -116,40 +116,41 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
         <span>Google 雲端（試算表與照片）</span>
       </div>
 
-      <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
-        <p className={HINT}>
-          Google Sheets 存衣櫃紀錄，Google Drive 存原圖與預覽。網站可讀寫指定的 Outfit 工作區，Worker 可讀取同一工作區。
-        </p>
-        {googleWorkspace ? (
-          <p className={HINT}>
-            {driveLink(googleWorkspace.folderUrl)}
-            {googleWorkspace.type === 'folder' && ' · 僅限這個共用資料夾'}
-            {!connected && <> · 網站服務帳號 <span className="break-all">{googleWorkspace.writerEmail}</span></>}
-          </p>
-        ) : (
-          <p className={HINT}>{bound && connected ? driveLink(bound) : bound && drive?.mode === 'workspace' ? '已收到資料夾連結，權限完成後會自動連結。' : '管理者尚未指定 Outfit 工作區。'}</p>
-        )}
-        {legacyAuth && <p className={HINT}>舊版個人 Google 授權已停用。確認既有資料遷入工作區後，再按「授權 Google」。</p>}
-        <form className="space-y-2" onSubmit={(event) => {
+      <form
+        className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5"
+        onSubmit={(event) => {
           event.preventDefault();
-          void act(() => onLinkDrive(target.trim()));
-        }}>
-          {googleWorkspace && !connected && (
-            <label className="block">
-              <span className={HINT}>Google Drive 資料夾連結</span>
-              <input
-                type="url" required value={target} onChange={(event) => setTarget(event.target.value)} className={FIELD}
-              />
-            </label>
-          )}
-          <button type="submit" disabled={busy || !googleWorkspace || !target.trim()}
-            className="ui-accent-btn px-3.5 py-2 font-semibold disabled:opacity-50">
-            {busy ? '檢查中…' : connected ? '重新檢查工作區' : '授權 Google'}
-          </button>
-        </form>
-      </div>
+          void act(() => mode === 'workspace' ? onLinkDrive(folder.trim()) : onLinkFolder(folder.trim()));
+        }}
+      >
+        <label className="block">
+          <span className={HINT}>Google Drive 資料夾連結</span>
+          <input type="url" required value={folder} onChange={(event) => setFolder(event.target.value)}
+            placeholder="https://drive.google.com/drive/folders/…" className={FIELD} />
+        </label>
+        {approved && <p className={HINT}>{driveLink(approved)}</p>}
+        <fieldset className="space-y-2">
+          <legend className={HINT}>同步內容</legend>
+          <label className="flex items-start gap-2 border border-[var(--border-subtle)] p-2">
+            <input type="radio" name="cloud-sync-mode" checked={mode === 'link'} onChange={() => setMode('link')} />
+            <span><strong>只同步紀錄</strong><br /><span className={HINT}>更新試算表，照片留在加入照片的裝置。</span></span>
+          </label>
+          <label className="flex items-start gap-2 border border-[var(--border-subtle)] p-2">
+            <input type="radio" name="cloud-sync-mode" checked={mode === 'workspace'} onChange={() => setMode('workspace')} />
+            <span><strong>同步紀錄與照片</strong><br /><span className={HINT}>更新試算表及原圖，其他裝置可看預覽。</span></span>
+          </label>
+        </fieldset>
+        {mode === 'link' && !connected && !legacySheet && serviceAccount && (
+          <p className={HINT}>請將編輯權限直接分享給 Outfit 服務帳號 <span className="break-all">{serviceAccount}</span>。</p>
+        )}
+        {mode === 'workspace' && !googleWorkspace && <p className={HINT}>照片同步需完成一次 Google 照片授權。</p>}
+        <button type="submit" disabled={busy || !folder.trim() || (mode === 'workspace' && !googleWorkspace)}
+          className="ui-accent-btn px-3.5 py-2 font-semibold disabled:opacity-50">
+          {busy ? '檢查中…' : '套用同步設定'}
+        </button>
+      </form>
 
-      {(connected || !googleWorkspace) && link.sheetUrl && (
+      {(connected || legacySheet || !googleWorkspace) && link.sheetUrl && (
         <>
           {syncStatus()}
           <div className="flex flex-wrap gap-2">
@@ -159,36 +160,10 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
         </>
       )}
 
-      {!googleWorkspace && legacySheet && (
+      {legacySheet && (
         <p className={HINT}>
-          目前只同步試算表。照片留在拍照的裝置{state.kind === 'idle' && state.held ? `（這台有 ${state.held} 張）` : ''}。
+          目前只同步紀錄。照片留在加入照片的裝置{state.kind === 'idle' && state.held ? `（這台有 ${state.held} 張）` : ''}。
         </p>
-      )}
-
-      {!googleWorkspace && !legacyAuth && drive?.mode !== 'workspace' && (!legacySheet || !drive?.ready) && (
-        <form
-          className="space-y-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void act(() => onLinkFolder(legacySheet ? undefined : folder));
-          }}
-        >
-          <label className="block">
-            <span className={HINT}>只用連結（只同步試算表）</span>
-            <input
-              type="url"
-              value={folder}
-              readOnly={legacySheet}
-              onChange={(event) => setFolder(event.target.value)}
-              placeholder="https://drive.google.com/drive/folders/…"
-              className={FIELD}
-            />
-          </label>
-          <p className={HINT}>將資料夾的編輯權限直接分享給 Outfit 服務帳號。{serviceAccount && <> 帳號 <span className="break-all">{serviceAccount}</span></>}</p>
-          <button type="submit" disabled={busy || !folder.trim()} className={ACTION}>
-            {legacySheet ? '重新檢查' : '連結試算表資料夾'}
-          </button>
-        </form>
       )}
 
       {(connected || legacySheet || legacyAuth) && bound && (

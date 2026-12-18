@@ -922,6 +922,7 @@ export function App() {
         photoCount={photoCount}
         saveStatus={saveStatus}
         cloud={cloud.state}
+        photoSyncEnabled={Boolean(cloud.link?.drive?.mode === 'workspace' && cloud.link.drive.linked)}
         selectedCount={ws.constraints.length}
         onOpenAccountModal={() => setAccountOpen(true)}
       >

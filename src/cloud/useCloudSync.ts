@@ -374,7 +374,7 @@ export function useCloudSync(
       setServiceAccount(me.serviceAccount);
       setWorkspaceSetup({ loginId: started.loginId, workspace: me.workspace ?? null });
       await commit((prev) => applyMe(prev, profileId, me));
-      if (me.sheetUrl && (!me.workspace || (me.drive?.mode === 'workspace' && me.drive.linked))) await syncOnce('stop');
+      if (me.sheetUrl && (!me.workspace || (me.drive?.mode === 'workspace' && me.drive.linked) || (me.drive?.mode === 'link' && me.drive.ready))) await syncOnce('stop');
       else setState({ kind: 'local' });
     });
     const wake = () => {

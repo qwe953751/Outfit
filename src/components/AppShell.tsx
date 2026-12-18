@@ -22,6 +22,7 @@ interface AppShellProps {
   photoCount: number;
   saveStatus: SaveStatus;
   cloud: CloudState;
+  photoSyncEnabled: boolean;
   selectedCount: number;
   onOpenAccountModal: () => void;
   children: React.ReactNode;
@@ -52,6 +53,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   photoCount,
   saveStatus,
   cloud,
+  photoSyncEnabled,
   selectedCount,
   onOpenAccountModal,
   children,
@@ -145,7 +147,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                     ? cloud.note
                     : cloud.kind === 'guest' || cloud.kind === 'local'
                       ? '資料只存在這台裝置的瀏覽器'
-                      : '紀錄同步到 Google Sheets，照片同步到 Outfit 工作區'
+                      : photoSyncEnabled
+                        ? '紀錄同步到 Google Sheets，照片同步到 Outfit 工作區'
+                        : '紀錄同步到 Google Sheets'
                 }
               >
                 <span
