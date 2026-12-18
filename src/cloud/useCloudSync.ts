@@ -97,12 +97,12 @@ export function useCloudSync(
       /* 專用工作區的照片傳輸只使用短效操作票據。 */
       let access: { folderUrl: string } | null | undefined;
       /** 只用連結（使用者 2026-12-13 指定）：試算表照常同步，原圖留在拍照的裝置，不算待處理。 */
-      let linkOnly = false;
+      let linkOnly = now.drive?.mode !== 'workspace';
       const drive = async (fresh = false): Promise<{ folderUrl: string } | null> => {
         if (!fresh && access !== undefined) return access;
         const status = await api.drivePhotoStatus();
         access = status.mode === 'workspace' && status.linked && status.ready ? status : null;
-        linkOnly = status.mode === 'link' && status.ready;
+        linkOnly = status.mode !== 'workspace';
         still();
         const known = getData().cloud?.[profileId]?.drive;
         if (status.mode !== known?.mode || status.linked !== known?.linked ||
@@ -156,12 +156,10 @@ export function useCloudSync(
       let uploadError = '';
       let uploadAlert = '';
       // 只用連結：沒有地方放原圖，留在這台，不顯示「上傳原圖」。
-      if (todo.length) {
-        // 這裡只是先問是哪一種；暫時的錯誤留給下面上傳時再試、記成「原圖上傳失敗」。
-        await drive().catch((e) => {
-          if (isStop(e)) throw e;
-        });
-      }
+      // 即使這台沒有原圖，也要更新帳號的方案，避免將紀錄模式誤報成照片待上傳。
+      await drive().catch((e) => {
+        if (isStop(e)) throw e;
+      });
       if (linkOnly) waiting = todo.filter((t) => t.original).length;
       for (const [n, { key, row, original, preview }] of linkOnly ? [] : todo.entries()) {
         setState({ kind: 'syncing', text: `上傳原圖 ${n + 1}／${todo.length}` });
@@ -284,7 +282,9 @@ export function useCloudSync(
 
       const keys = new Map(Object.values(toRows(snapshot()).Photos).filter((p) => isStoredPhoto(p.photo_key)).map((p) => [p.photo_key, p]));
       let absent = 0;
-      for (const [key, p] of keys) if (!p.drive_file_id && !(await readOriginal(key))) absent++;
+      if (!linkOnly) {
+        for (const [key, p] of keys) if (!p.drive_file_id && !(await readOriginal(key))) absent++;
+      }
       const unlinked = access === null && !linkOnly && (waiting > 0 || missing.length > 0);
       // 雲端硬碟滿了要主動跳提醒（使用者 2026-12-12 指定），同一件事不重複跳。
       // 綁定的資料夾打不開也要跳出原因，讓使用者自己排查（使用者 2026-12-13 指定）。
@@ -455,7 +455,9 @@ export function useCloudSync(
   const linkFolder = useCallback(
     async (folder?: string) => {
       if (folder && !folderIdFrom(folder)) throw new Error('請貼上 Google 雲端硬碟資料夾的網址（https://drive.google.com/drive/folders/…）');
-      const done = await connection().api.linkFolder(folder);
+      const { api, still } = connection();
+      const done = await api.linkFolder(folder);
+      still();
       await commit((prev) =>
         setDrive(setSheet(prev, profileId, { name: done.name, sheetUrl: done.sheetUrl }), profileId, {
           linked: false,
