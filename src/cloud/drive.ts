@@ -98,7 +98,9 @@ const PERSONAL_LINK_KEY = 'outfit-photo-oauth';
 export function redirectToPhotoAuthorization(result: { state: string; url: string }, loginId: string): void {
   const url = new URL(result.url);
   if (url.origin !== 'https://accounts.google.com' || url.pathname !== '/o/oauth2/v2/auth' ||
-      url.searchParams.get('state') !== result.state) {
+      url.searchParams.get('state') !== result.state ||
+      url.searchParams.getAll('scope').join(' ') !== 'https://www.googleapis.com/auth/drive.file' ||
+      ['trigger_onepick', 'file_ids', 'allow_folder_selection', 'allow_multiple', 'mimetypes'].some((key) => url.searchParams.has(key))) {
     throw new CloudError('drive_auth', 'Google 照片授權入口無法核對');
   }
   sessionStorage.setItem(PERSONAL_LINK_KEY, JSON.stringify({ state: result.state, loginId }));
@@ -113,16 +115,16 @@ export function takePhotoAuthorization(loginId: string) {
   if (!pending || !state || (!code && !params.has('error'))) return null;
   sessionStorage.removeItem(PERSONAL_LINK_KEY);
   const stored = JSON.parse(pending) as { state: string; loginId: string };
-  const picked = params.get('picked_file_ids') ?? '';
+  const oldPicker = params.has('picked_file_ids');
   for (const name of ['code', 'state', 'scope', 'error', 'error_description', 'picked_file_ids', 'authuser', 'prompt', 'hd', 'iss']) {
     params.delete(name);
   }
   const remaining = params.toString();
   history.replaceState(null, '', location.pathname + (remaining ? '?' + remaining : '') + location.hash);
-  if (stored.state !== state || stored.loginId !== loginId || !code || !picked) {
-    throw new CloudError('drive_auth', 'Google 照片授權未完成，請選取 Frank 的指定資料夾與原試算表後再試');
+  if (stored.state !== state || stored.loginId !== loginId || !code || oldPicker) {
+    throw new CloudError('drive_auth', 'Google 照片授權未完成，請從 Outfit 重新開啟同意頁');
   }
-  return { state, code, picked };
+  return { state, code };
 }
 
 /** 已開啟的舊 OAuth 頁面可能在改版後才返回。清除舊交易與授權碼。 */

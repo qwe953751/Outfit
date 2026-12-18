@@ -18,20 +18,20 @@ Google 以具名共用權限限制對 Frank 資料夾的存取。Outfit 再核�
 
 照片模式僅在後端已設定工作區時開放，還須通過 Google 權限核對。正式站發布後，若尚未完成設定，仍可用紀錄模式同步既有試算表。
 
-### Frank 正式站的一次性授權
+### 正式站的確認流程
 
-1. 以 Frank 登入 Outfit。貼原資料夾網址，選「同步紀錄與照片」，再按「授權 Google 並同步」。
-2. 保留原 Gmail，在 Google 的檔案選取畫面選 Frank 資料夾、原試算表、單品原圖、靈感原圖、實穿原圖及預覽。網站只請求 Google Drive 的 `drive.file`。後端核對六個 ID、原目錄、原試算表及 Gmail 擁有者身分。
-3. 後端把 Outfit 的既有 Sheets 服務帳號加入 Frank 檢視者和原試算表編輯者。核對具名權限後，移除 Frank 根目錄的「知道連結的任何人」權限。原試算表和照片位置保持不變。個別子項仍有公開共用時，網站會提示停止啟用。
-4. 回到 Outfit 後同步既有原圖與預覽。日後切到「只同步紀錄」會保留雲端照片和 Google 授權，之後可用同一個工作區恢復照片同步。解除連結會清除網站的照片授權。
+1. 登入 Outfit。管理者備妥指定位置的 Google 權限後，「同步紀錄與照片」會顯示固定的資料夾網址。按「確認授權並綁定」即可套用，後端查驗權限與位置後開始同步。
+2. Frank 若需更新已存在的 Gmail 授權，Google 的同意頁會直接返回 Outfit，使用原綁定的試算表和四個照片資料夾。操作者的流程不會開啟 Google Drive 的選取器。
+3. Google 的 OAuth 同意無法憑網址為既有項目新增個別檔案權限。首次由擁有者在下方維護流程完成。準備中顯示等待管理者，原試算表仍可用「只同步紀錄」。
+4. 核對指定位置的具名權限後才會綁定照片模式。兩種模式可切換，並保留原圖、預覽與既有的檔案授權。解除連結會停用同步。
 
-正式 Google Web OAuth 用戶端沿用 GitHub Pages 的既有回呼網址。正式後端需要既有的 `GOOGLE_OAUTH_CLIENT_ID`、`GOOGLE_OAUTH_CLIENT_SECRET` 和 `OUTFIT_TOKEN_KEY`。授權碼直接交給後端交換，更新權杖加密存入 Frank 的 Supabase 帳號設定。Frank 的照片由 Outfit 後端分段呼叫 Google Drive API，Apps Script 只供另外配置的舊工作區使用。
+正式 Google Web OAuth 用戶端沿用 GitHub Pages 的既有回呼網址。既有 Google Web 授權續用需要 `GOOGLE_OAUTH_CLIENT_ID`、`GOOGLE_OAUTH_CLIENT_SECRET` 和 `OUTFIT_TOKEN_KEY`。授權碼由後端交換，更新權杖加密存入 Frank 的 Supabase 帳號設定。採用此既有授權的 Frank 照片由 Outfit 後端分段呼叫 Google Drive API。
 
-### 其他手動配置的既有工作區
+### 管理者首次配置現有的個人 Drive 資料夾
 
 1. 使用 Frank 原本的 Gmail 當上傳帳號，另準備網站編輯者和 Windows、Mac 兩個檢視者服務帳號。啟用 Drive API、Sheets API 和 Google Picker API。
 2. 在現有 Frank 資料夾中使用原試算表，為單品原圖、靈感原圖、實穿原圖和預覽準備四個直屬資料夾。將網站服務帳號加為編輯者，兩台 Worker 各加為檢視者。一般存取權設為「限制」。如果根目錄下的試算表或照片資料夾另有公開或網域共用，將其恢復為限制存取。Frank 的 Gmail 保有資料夾及現有試算表的擁有者角色。
-3. 在 Google Cloud 建立桌面版 OAuth 用戶端，為 Picker 設定可從 `http://127.0.0.1:5198/*` 使用的 API key。建立 repo 外的私有 JSON，內容有 `email`、`role`（Frank 設為 `owner`）、`clientId`、`clientSecret`、`projectNumber`、`pickerKey`、`rootId` 與下方格式的 `folders`。維護者在 Outfit worktree、可以連到 Google Drive API 的裝置執行下方命令。它會顯示本機授權網址，使用原 Gmail 登入並選定四個照片資料夾後，產出 `uploader` 欄位用的秘密 JSON。出錯時回報頁面的錯誤文字。密碼和金鑰留在私有設定中。
+3. 在 Google Cloud 建立桌面版 OAuth 用戶端，為 Picker 設定可從 `http://127.0.0.1:5198/*` 使用的 API key。建立 repo 外的私有 JSON，內容有 `email`、`role`（Frank 設為 `owner`）、`clientId`、`clientSecret`、`projectNumber`、`pickerKey`、`rootId` 與下方格式的 `folders`。維護者在 Outfit worktree、可以連到 Google Drive API 的裝置執行下方命令。它會顯示本機授權網址，以原 Gmail 登入後，Google 對話框只列出預先指定的四個照片資料夾。擁有者授權後，工具產出 `uploader` 欄位用的秘密 JSON。出錯時回報頁面的錯誤文字。密碼和金鑰留在私有設定中。
 
 ```powershell
 node scripts/authorize-drive-uploader.mjs "<私有設定 JSON 的完整路徑>" "<輸出秘密 JSON 的完整路徑>"
@@ -64,7 +64,7 @@ node scripts/authorize-drive-uploader.mjs "<私有設定 JSON 的完整路徑>" 
 }
 ```
 
-網站服務帳號和上傳帳號憑證只放在 Supabase 的私有工作區設定。兩個 Worker 的私鑰分別放在裝置。若採用組織共用雲端硬碟，可設定 `"mode": "shared"` 並以 `driveId` 指定硬碟，使用內容管理員上傳。參考 [共用雲端硬碟角色](https://developers.google.com/workspace/drive/api/guides/ref-roles)。
+網站服務帳號和上傳帳號憑證只放在 Supabase 的私有工作區設定。網站在一般操作者按下確認後才啟用同步。兩個 Worker 的私鑰分別放在裝置。若採用組織共用雲端硬碟，可設定 `"mode": "shared"` 並以 `driveId` 指定硬碟，使用內容管理員上傳。參考 [共用雲端硬碟角色](https://developers.google.com/workspace/drive/api/guides/ref-roles)。
 
 ### 遷入既有資料
 
@@ -89,7 +89,7 @@ Windows 已在系統信任庫設定下探測到 OAuth 權杖端點有 HTTP 回�
 
 ## 正式部署與驗收
 
-1. 確認 Frank 原試算表與指定資料夾、既有 OAuth 設定，以及瀏覽器返回網址。若 Windows 的 Google 檔案選取頁連線被重設，可先在正常連到 Google Drive 的裝置完成一次原 Gmail 授權，後端會保存帳號授權。若部署其他舊工作區，另核對其具名身分和 Google 中繼版本。取得使用者當次對 Supabase 設定與部署的同意。
+1. 確認 Frank 原試算表與指定資料夾、既有 OAuth 設定，以及瀏覽器返回網址。頁面應直接從 Google 同意回到 Outfit。個人 Drive 的首次檔案授權交由擁有者在維護流程處理，正式操作頁只使用已授權的位置。若部署其他舊工作區，另核對其具名身分和 Google 中繼版本。取得使用者當次對 Supabase 設定與部署的同意。
 2. 在 Outfit worktree 通過 `npm run build` 與 `npm test`，用 GitHub Actions 部署 `outfit-sync`。發布 Frank 授權功能時勾選 `require_frank_photos` 核對出包所需憑證。核對正式函式版本、ACTIVE、匿名呼叫 HTTP 401，後端相容後再發布相依前端。
 
 ```powershell

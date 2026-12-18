@@ -63,13 +63,15 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
     '?supportsAllDrives=true&fields=id,name,mimeType,parents,owners(emailAddress),driveId,trashed,capabilities(canAddChildren,canEdit,canShare)');
   const isRoot = (file, id) => file?.id === id && file.mimeType === PHOTO_FOLDER_TYPE && !file.driveId && file.trashed === false;
   const inRoot = (file, rootId) => !file?.driveId && file?.trashed === false && file.parents?.length === 1 && file.parents[0] === rootId;
-  const denied = () => fail('drive_auth', '請用原 Gmail 選取 Frank 資料夾、原試算表和四個照片資料夾');
+  const denied = () => fail('drive_auth', '請用 Frank 資料夾的原 Gmail 同意照片同步');
+  const notGranted = () => fail('drive_not_granted', 'Google 尚未開放 Frank 的指定照片位置，請聯絡管理員完成固定資料夾的權限設定');
   const accountChanged = () => fail('drive_folder_locked', '請沿用 Frank 的原資料夾與試算表');
 
   function recordTarget(user, rootId, currentSheet) {
     if (!configured(user)) throw fail('drive_settings', '正式站還未設定 Frank 的 Google 照片授權');
     const sheetId = fixedSheet(user);
-    const bound = user.app_metadata.outfit_drive?.root;
+    const saved = user.app_metadata.outfit_drive;
+    const bound = saved?.root || saved?.requestedRoot;
     if (!isDriveId(rootId) || (currentSheet && currentSheet !== sheetId) || (bound && bound !== rootId)) throw accountChanged();
     return { rootId, sheetId };
   }
@@ -87,17 +89,19 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
   }
 
   async function start(user, rootId, currentSheet) {
-    const setup = await plan(user, rootId, currentSheet);
+    const target = recordTarget(user, rootId, currentSheet);
+    const prepared = workspace(user);
+    if (!prepared) throw notGranted();
+    if (prepared.rootId !== target.rootId || prepared.sheetId !== target.sheetId) throw accountChanged();
+    const setup = await plan(user, target.rootId, target.sheetId);
     const verifier = b64(crypto.getRandomValues(new Uint8Array(32)));
     const challenge = b64(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(verifier))));
-    const state = await codec.seal({ setup, verifier, expires: Date.now() + 10 * 60_000 }, 'drive-oauth', user.id);
+    const state = await codec.seal({ setup, verifier, expires: Date.now() + 10 * 60_000 }, 'drive-consent', user.id);
     const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     url.search = new URLSearchParams({
       client_id: oauth().clientId, redirect_uri: PHOTO_RETURN, response_type: 'code', scope: DRIVE_FILE,
       state, code_challenge: challenge, code_challenge_method: 'S256', login_hint: setup.email,
       access_type: 'offline', prompt: 'consent', include_granted_scopes: 'false',
-      trigger_onepick: 'true', allow_multiple: 'true', allow_folder_selection: 'true',
-      mimetypes: [PHOTO_FOLDER_TYPE, SHEET_TYPE].join(','),
     });
     return { state, url: url.href };
   }
@@ -142,6 +146,18 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
   }
   const broadShare = (entry) => ['anyone', 'domain'].includes(entry.type);
 
+  async function checkPrivateShare({ rootId, sheetId, folders }, token) {
+    const [root, sheet, ...photos] = await Promise.all(
+      [rootId, sheetId, ...Object.values(folders)].map((id) => permissions(token, id))
+    );
+    if ([root, sheet, ...photos].some((entries) => entries.some(broadShare))) {
+      throw fail('drive_folder', 'Frank 仍有公開或網域共用權限，請管理者檢查');
+    }
+    if (!['reader', 'writer'].includes(namedRole(root)?.role) || namedRole(sheet)?.role !== 'writer') {
+      throw fail('drive_folder', '請為 Frank 資料夾及試算表設定 Outfit 的具名共用權限');
+    }
+  }
+
   async function checkAccess(setup, token) {
     const { rootId, sheetId, folders, email } = setup;
     const [root, sheet, ...photos] = await Promise.all(
@@ -150,19 +166,17 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
     if (!isRoot(root, rootId) || root.owners?.[0]?.emailAddress?.toLowerCase() !== email || root.capabilities?.canShare !== true ||
         sheet?.id !== sheetId || sheet.mimeType !== SHEET_TYPE || !inRoot(sheet, rootId) || sheet.capabilities?.canShare !== true ||
         photos.some((file, index) => !isRoot(file, folders[FOLDER_KINDS[index]]) || !inRoot(file, rootId) || file.capabilities?.canAddChildren !== true)) {
-      throw denied();
+      throw notGranted();
     }
   }
 
-  async function finish(user, state, code, picked, currentSheet, beforeShare) {
-    if (!configured(user)) throw denied();
-    const entry = await codec.open(state, 'drive-oauth', user.id);
+  async function finish(user, state, code, currentSheet, beforeShare) {
+    const prepared = workspace(user);
+    if (!prepared) throw notGranted();
+    const entry = await codec.open(state, 'drive-consent', user.id);
     if (!entry || !entry.setup || !(entry.expires > Date.now()) || typeof code !== 'string' || !code || code.length > 2048) throw denied();
     const { setup, verifier } = entry;
-    if (typeof picked !== 'string' || picked.length > 1300) throw denied();
-    const wanted = picked.split(',');
-    if (wanted.length !== FOLDER_KINDS.length + 2 || new Set(wanted).size !== wanted.length ||
-        !wanted.every(isDriveId) || !wanted.includes(setup.rootId) || !wanted.includes(setup.sheetId)) throw denied();
+    if (prepared.rootId !== setup.rootId || prepared.sheetId !== setup.sheetId) throw accountChanged();
     const current = await plan(user, setup.rootId, currentSheet);
     if (current.email !== setup.email || current.sheetId !== setup.sheetId) throw accountChanged();
     const client = oauth();
@@ -172,14 +186,7 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
     }, setup.email, request).catch(() => { throw denied(); });
     if (typeof grant.refresh_token !== 'string' || !grant.refresh_token) throw denied();
     const token = grant.access_token;
-    const selected = wanted.filter((id) => id !== setup.rootId && id !== setup.sheetId);
-    const photos = await Promise.all(selected.map((id) => getFile(token, id)));
-    const folders = {};
-    for (const file of photos) {
-      const kind = FOLDER_KINDS.find((key) => PHOTO_FOLDER_NAMES[key] === file?.name);
-      if (!kind || folders[kind] || !selected.includes(file.id) || !inRoot(file, setup.rootId)) throw denied();
-      folders[kind] = file.id;
-    }
+    const folders = prepared.folders;
     const approved = { ...setup, folders };
     await checkAccess(approved, token);
 
@@ -196,9 +203,7 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
     for (const entry of rootPermissions.filter((permission) => permission.type === 'anyone')) {
       await changePermission(token, setup.rootId, '/' + encodeURIComponent(entry.id) + '?supportsAllDrives=true', 'DELETE');
     }
-    for (const id of wanted) {
-      if ((await permissions(token, id)).some(broadShare)) throw fail('drive_folder', 'Frank 內仍有個別檔案的公開共用權限，請管理者檢查');
-    }
+    await checkPrivateShare(approved, token);
     const credential = await codec.seal({ refreshToken: grant.refresh_token, email: setup.email }, 'drive-credential', user.id);
     return { rootId: setup.rootId, sheetId: setup.sheetId, folders, credential };
   }
@@ -228,7 +233,9 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
     const record = user.app_metadata.outfit_personal_photos;
     const stored = await codec.open(record.credential, 'drive-credential', user.id);
     if (!stored) throw denied();
-    await checkAccess({ ...selected, email: stored.email }, await selected.uploadToken());
+    const token = await selected.uploadToken();
+    await checkAccess({ ...selected, email: stored.email }, token);
+    await checkPrivateShare(selected, token);
   }
   return { configured, recordTarget, sheetToken, start, finish, workspace, recheck };
 }

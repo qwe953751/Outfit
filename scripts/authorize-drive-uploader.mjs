@@ -22,9 +22,9 @@ async function privatePath(path) {
   return full;
 }
 
-function pickerPage({ rootId, projectNumber, pickerKey }, accessToken) {
-  const data = JSON.stringify({ rootId, projectNumber, pickerKey, accessToken }).replaceAll('<', '\\u003c');
-  return '<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><title>設定 Outfit Outfit 上傳帳號</title>' +
+function pickerPage({ projectNumber, pickerKey }, folderIds, accessToken) {
+  const data = JSON.stringify({ folderIds, projectNumber, pickerKey, accessToken }).replaceAll('<', '\\u003c');
+  return '<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><title>設定 Outfit 上傳帳號</title>' +
     '<h1>選取指定的四個照片資料夾</h1><p>在 Frank 資料夾內勾選單品原圖、靈感原圖、實穿原圖與預覽。</p>' +
     '<button type="button" id="open" disabled>選取資料夾</button><p id="status" role="status">正在載入 Google Picker…</p>' +
     '<script src="https://apis.google.com/js/api.js"></script><script>' +
@@ -42,10 +42,16 @@ function selectFolders(config) {
     button.disabled = false;
     status.textContent = '請選取四個指定資料夾';
     button.addEventListener('click', () => {
-      const view = new google.picker.DocsView(google.picker.ViewId.FOLDERS)
-        .setIncludeFolders(true).setSelectFolderEnabled(true).setParent(config.rootId);
+      const view = new google.picker.DocsView(google.picker.ViewId.FOLDERS);
+      if (typeof view.setFileIds !== 'function') {
+        status.textContent = 'Google 未提供指定資料夾的授權畫面';
+        return;
+      }
+      view.setIncludeFolders(true).setSelectFolderEnabled(true).setMode(google.picker.DocsViewMode.LIST)
+        .setFileIds(config.folderIds.join(','));
       new google.picker.PickerBuilder()
         .addView(view)
+        .enableFeature(google.picker.Feature.NAV_HIDDEN)
         .enableFeature(google.picker.Feature.MULTISELECT_ENABLED)
         .setAppId(config.projectNumber)
         .setDeveloperKey(config.pickerKey)
@@ -128,7 +134,7 @@ async function main() {
     }
     if (!current || !req.headers.cookie?.split('; ').includes(COOKIE + '=' + session)) return respond(res, 403, '請先用指定的 Google 帳號授權');
     if (req.method === 'GET' && url.pathname === '/pick') {
-      return respond(res, 200, pickerPage(config, current.access_token), {
+      return respond(res, 200, pickerPage(config, approved, current.access_token), {
         'Content-Type': 'text/html; charset=utf-8', 'Referrer-Policy': 'strict-origin',
       });
     }

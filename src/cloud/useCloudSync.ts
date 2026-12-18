@@ -368,21 +368,9 @@ export function useCloudSync(
         if (lostLogin(error)) throw error;
         if (stillSignedIn()) notify(error instanceof Error ? error.message : 'Google 照片授權未完成');
       }
-      let me = await api.me();
-      if (authorized && stillSignedIn()) notify('Google 照片授權完成，開始同步紀錄與照片');
+      const me = await api.me();
       if (!stillSignedIn()) return;
-      if (me.workspace?.requested) {
-        try {
-          await api.linkDrive(me.workspace.folderUrl);
-          if (!stillSignedIn()) return;
-          me = await api.me();
-          notify('Outfit 已連結指定資料夾');
-        } catch (error) {
-          if (lostLogin(error)) throw error;
-          if (stillSignedIn()) notify(error instanceof Error ? error.message : 'Google 資料夾尚未連結');
-        }
-      }
-      if (!stillSignedIn()) return;
+      if (authorized) notify('Google 授權完成，已綁定指定資料夾');
       setServiceAccount(me.serviceAccount);
       setWorkspaceSetup({ loginId: started.loginId, workspace: me.workspace ?? null });
       await commit((prev) => applyMe(prev, profileId, me));
@@ -440,7 +428,9 @@ export function useCloudSync(
         redirectToPhotoAuthorization(result, started.loginId);
         return false;
       };
-      if (googleWorkspace?.ownerAuthorization && !googleWorkspace.authorized) return authorize();
+      if (!googleWorkspace || (googleWorkspace.ownerAuthorization && !googleWorkspace.authorized)) {
+        throw new CloudError('drive_not_granted', '照片同步等待管理者在指定資料夾設定 Google 權限');
+      }
       const done = await api.linkDrive(folder).catch((error) => {
         if (googleWorkspace?.ownerAuthorization && error instanceof CloudError && error.code === 'drive_auth') return null;
         throw error;

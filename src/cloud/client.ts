@@ -273,7 +273,7 @@ export function session(tokens: Tokens, store: TokenStore = NO_STORE) {
     linkDrive: (folder?: string) =>
       send<{ linked: true; folderUrl: string; name: string; sheetUrl: string }>('linkDrive', folder ? { folder } : {}),
     startPersonalDrive: (folder?: string) => send<{ state: string; url: string }>('startPersonalDrive', folder ? { folder } : {}),
-    finishPersonalDrive: (values: { state: string; code: string; picked: string }) =>
+    finishPersonalDrive: (values: { state: string; code: string }) =>
       send<{ linked: true; folderUrl: string; name: string; sheetUrl: string }>('finishPersonalDrive', values),
     /** 只同步紀錄；帶資料夾是套用設定，不帶則重新檢查。 */
     linkFolder: (folder?: string) =>

@@ -7,6 +7,7 @@ import { COLUMNS, emptyRows, fromRows, indexRows, pendingOriginals, sameRows, to
 import { clearRetiredDriveReturn, DRIVE_FULL, downloadFile, folderIdFrom, originalName, trashFile, uploadFile } from '../src/cloud/drive.ts';
 import { diffRows, forgetMissing, replaceValues, resolveCollisions, suspiciousLoss, threeWay } from '../src/cloud/merge.ts';
 import { DRIVE_READ, DRIVE_WRITE, serviceAccountToken } from '../supabase/functions/outfit-sync/google-account.mjs';
+import { privatePhotoPayload } from '../supabase/functions/outfit-sync/personal-drive.mjs';
 import { OPEN_SIGNUP_LIMIT } from '../supabase/functions/outfit-sync/handler.js';
 import { CloudError, directory, login, lostLogin, register, session, SUPABASE } from '../src/cloud/client.ts';
 import { applyMe, forget, needsLogin, setSheet, signIn, signOut, switcherRows } from '../src/cloud/account.ts';
@@ -984,9 +985,12 @@ test('Frank 可在同一份 Sheets 切換紀錄與照片，網站及 Worker 只�
   state.google.files.get(sheet).hideParentUntilNamed = true;
   const folders = ['單品原圖', '靈感原圖', '實穿原圖', '預覽'].map((name) => b.userFolder(gmail, { name, parent: root }));
   const ids = [root, sheet, ...folders];
-  const callback = (code, state, items = ids) => ({ code, state, picked: items.join(',') });
-  state.google.uploadGrants.set('scoped-photo-code', {
-    account: gmail, scope: 'https://www.googleapis.com/auth/drive.file', picked: new Set(ids),
+  const callback = (code, state) => ({ code, state });
+  const scope = 'https://www.googleapis.com/auth/drive.file';
+  const foreignPreview = b.userFolder(gmail, { name: '預覽', parent: wrongRoot });
+  state.google.uploadGrants.set('scoped-photo-code', { account: gmail, scope, picked: new Set([...ids, foreignPreview]) });
+  state.google.uploadGrants.set('consent-without-file-access', {
+    account: gmail, scope, picked: new Set([root, sheet, ...folders.slice(0, -1), foreignPreview]),
   });
   t.mock.method(globalThis, 'fetch', (url, init) => b.browserFetch(url, init));
   const frankAccess = await b.login();
@@ -1004,16 +1008,33 @@ test('Frank 可在同一份 Sheets 切換紀錄與照片，網站及 Worker 只�
   assert.equal((await frank.pull()).name, 'Outfit-Frank');
   assert.equal((await frank.drivePhotoStatus()).mode, 'link');
   assert.equal((await b.raw({ action: 'startPersonalDrive', folder: url(root) }, other)).error, 'drive_settings');
-  const wrongFolder = await frank.startPersonalDrive(url(wrongRoot));
-  await assert.rejects(frank.finishPersonalDrive(callback('scoped-photo-code', wrongFolder.state)), { code: 'drive_auth' });
+  await assert.rejects(frank.linkFolder(url(wrongRoot)), { code: 'drive_folder_locked' });
+  await assert.rejects(frank.startPersonalDrive(url(wrongRoot)), { code: 'drive_folder_locked' });
+  await assert.rejects(frank.startPersonalDrive(url(root)), { code: 'drive_not_granted' });
+  await assert.rejects(frank.linkDrive(url(root)), { code: 'drive_not_granted' });
+  assert.equal((await frank.me()).workspace.folderUrl, url(root));
+
+  // 模擬管理者先授予指定檔案，原紀錄模式要等操作者確認才切換。
+  state.google.files.get(root).viewers = [env.GOOGLE_SHEETS_CLIENT_EMAIL];
+  const codec = privatePhotoPayload((name) => env[name], (_, message) => new Error(message));
+  state.users['frank@outfit.local'].app_metadata.outfit_personal_photos = {
+    rootId: root, sheetId: sheet,
+    folders: { item: folders[0], inspiration: folders[1], wear: folders[2], preview: folders[3] },
+    credential: await codec.seal({ refreshToken: 'scoped-photo-code', email: gmail }, 'drive-credential', ownerId),
+  };
+  assert.equal((await frank.me()).workspace.authorized, true);
+  assert.equal((await frank.drivePhotoStatus()).mode, 'link');
+  assert.equal((await frank.pull()).name, 'Outfit-Frank');
+  await assert.rejects(frank.linkDrive(url(root)), { code: 'drive_folder' });
   const pending = await frank.startPersonalDrive(url(root));
-  const picker = new URL(pending.url);
-  assert.equal(picker.origin, 'https://accounts.google.com');
-  assert.equal(picker.searchParams.get('scope'), 'https://www.googleapis.com/auth/drive.file');
-  assert.equal(picker.searchParams.get('trigger_onepick'), 'true');
-  assert.equal(picker.searchParams.get('code_challenge_method'), 'S256');
-  assert.equal(picker.searchParams.get('allow_folder_selection'), 'true');
-  await assert.rejects(frank.finishPersonalDrive(callback('scoped-photo-code', pending.state, [...ids.slice(0, -1), wrongRoot])), { code: 'drive_auth' });
+  const consent = new URL(pending.url);
+  assert.equal(consent.origin, 'https://accounts.google.com');
+  assert.equal(consent.searchParams.get('scope'), 'https://www.googleapis.com/auth/drive.file');
+  assert.equal(consent.searchParams.get('code_challenge_method'), 'S256');
+  for (const name of ['trigger_onepick', 'file_ids', 'allow_folder_selection', 'allow_multiple', 'mimetypes']) {
+    assert.equal(consent.searchParams.has(name), false);
+  }
+  await assert.rejects(frank.finishPersonalDrive(callback('consent-without-file-access', pending.state)), { code: 'drive_not_granted' });
   await assert.rejects(frank.finishPersonalDrive(callback('scoped-photo-code', pending.state.slice(1))), { code: 'drive_auth' });
   assert.equal((await frank.drivePhotoStatus()).mode, 'link');
   assert.equal(state.google.files.get(root).anyone, 'writer');

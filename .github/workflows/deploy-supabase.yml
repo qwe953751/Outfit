@@ -69,7 +69,7 @@ jobs:
               grep -qx "$n" <<<"$names" || { echo "::error::Outfit 工作區的照片傳輸缺少 secret $n"; exit 1; }
             done
           else
-            echo "::warning::尚未設定額外的 Outfit 工作區；Frank 可使用正式網站的 Google 檔案授權"
+            echo "::warning::尚未設定管理者預先核准的 Outfit 工作區"
           fi
 
       - uses: supabase/setup-cli@v1
@@ -90,10 +90,11 @@ jobs:
 
       - name: 給登入帳號 Outfit 權限
         run: |
-          jq -n --arg email "$LOGIN_EMAIL" '{query: ("update auth.users set raw_app_meta_data = coalesce(raw_app_meta_data, '"'"'{}'"'"'::jsonb) || '"'"'{\"outfit_access\":\"owner\"}'"'"' where email = '"'"'" + $email + "'"'"' returning email")}' > grant.json
+          jq -n --arg email "$LOGIN_EMAIL" '{query: ("update auth.users set raw_app_meta_data = coalesce(raw_app_meta_data, '"'"'{}'"'"'::jsonb) || '"'"'{\"outfit_access\":\"owner\"}'"'"' where email = '"'"'" + $email + "'"'"' returning coalesce((raw_app_meta_data->'"'"'outfit_personal_photos'"'"') ? '"'"'credential'"'"', false) as frank_photo_grant")}' > grant.json
           result=$(curl -sSf -X POST -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" -H "Content-Type: application/json" \
             --data-binary @grant.json "https://api.supabase.com/v1/projects/$PROJECT_REF/database/query")
           [ "$(jq length <<<"$result")" = 1 ] || { echo "::error::找不到 $LOGIN_EMAIL，請先在 Authentication → Users 建立"; exit 1; }
+          jq -r '.[0] | "Frank 個別檔案授權有紀錄：\(.frank_photo_grant)"' <<<"$result"
 
       - name: 核對部署結果
         run: |

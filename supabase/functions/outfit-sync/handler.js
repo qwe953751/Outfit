@@ -497,7 +497,7 @@ export function createHandler(env, request = fetch) {
     if (usesWorkspace(ctx.user) || personal.configured(ctx.user)) {
       const configured = workspaces.forUser(ctx.user);
       const saved = driveOf(ctx.user);
-      const sheetOnly = configured && saved.mode === 'link' && saved.root === configured.rootId &&
+      const sheetOnly = configured && saved.mode === 'link' && (saved.root || saved.requestedRoot) === configured.rootId &&
         saved.sheet === configured.sheetId && ctx.sheet === configured.sheetId;
       if (!configured && personal.configured(ctx.user) && ctx.sheet) {
         return { id: ctx.sheet, token: personal.sheetToken };
@@ -608,7 +608,7 @@ export function createHandler(env, request = fetch) {
           requested: driveOf(user).requestedRoot === workspace.rootId && !workspaces.linked(user),
           ...(workspace.transport === 'edge' ? { ownerAuthorization: true, authorized: true } : {}),
         } : personal.configured(user) ? {
-          folderUrl: folderLink(driveOf(user).root),
+          folderUrl: folderLink(driveOf(user).root || driveOf(user).requestedRoot),
           writerEmail: env('GOOGLE_SHEETS_CLIENT_EMAIL'),
           type: 'folder',
           ownerAuthorization: true,
@@ -624,10 +624,10 @@ export function createHandler(env, request = fetch) {
       return personal.start(user, folder ? folderIdFrom(folder) : driveOf(user).root || driveOf(user).requestedRoot, sheet);
     },
 
-    async finishPersonalDrive({ state, code, picked }, { user, sheet }) {
+    async finishPersonalDrive({ state, code }, { user, sheet }) {
       const workspace = workspaces.forUser(user);
       if (workspace && workspace.transport !== 'edge') throw fail('drive_settings', '請使用目前工作區的連結設定');
-      const enrollment = await personal.finish(user, state, code, picked, sheet, async (candidate) => {
+      const enrollment = await personal.finish(user, state, code, sheet, async (candidate) => {
         const existing = await readBook(candidate.sheetId, personal.sheetToken);
         await workspaces.checkExistingPhotos(candidate, existing.tables.Photos ?? []);
       });
@@ -643,7 +643,10 @@ export function createHandler(env, request = fetch) {
     async linkDrive({ code, folder }, { user }) {
       if (code) throw fail('drive_settings', '請使用指定的 Google 照片授權流程');
       const workspace = workspaces.forUser(user);
-      if (!workspace) throw fail('drive_settings', '管理者尚未為此帳號設定 Outfit 專用 Google 工作區');
+      if (!workspace) {
+        if (personal.configured(user)) throw fail('drive_not_granted', '照片同步等待管理者在指定資料夾設定 Google 權限');
+        throw fail('drive_settings', '管理者尚未為此帳號設定 Outfit 專用 Google 工作區');
+      }
       if (folder && folderIdFrom(folder) !== workspace.rootId) {
         throw fail('drive_folder_locked', '請使用管理者指定的 Outfit 資料夾連結');
       }

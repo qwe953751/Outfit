@@ -31,6 +31,7 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
   const legacyAuth = drive?.mode === 'legacy';
   const bound = drive?.folderUrl ?? '';
   const approved = googleWorkspace?.folderUrl ?? '';
+  const photosReady = Boolean(googleWorkspace && (!googleWorkspace.ownerAuthorization || googleWorkspace.authorized));
   const [folder, setFolder] = useState(bound);
   const [mode, setMode] = useState<'link' | 'workspace'>(connected ? 'workspace' : 'link');
   const [busy, setBusy] = useState(false);
@@ -120,15 +121,16 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
         className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5"
         onSubmit={(event) => {
           event.preventDefault();
+          if (mode === 'workspace' && !photosReady) return;
           void act(() => mode === 'workspace' ? onLinkDrive(folder.trim()) : onLinkFolder(folder.trim()));
         }}
       >
         <label className="block">
           <span className={HINT}>Google Drive 資料夾連結</span>
-          <input type="url" required value={folder} readOnly={Boolean(approved)} onChange={(event) => setFolder(event.target.value)}
-            placeholder="https://drive.google.com/drive/folders/…" className={FIELD} />
+          <input type="url" required value={folder} readOnly={Boolean(approved) || mode === 'workspace'} onChange={(event) => setFolder(event.target.value)}
+            placeholder={mode === 'workspace' ? '等待管理者設定資料夾' : 'https://drive.google.com/drive/folders/…'} className={FIELD} />
         </label>
-        {approved && <p className={HINT}>{driveLink(approved)}</p>}
+        {approved && (mode === 'link' || connected) && <p className={HINT}>{driveLink(approved)}</p>}
         <fieldset className="space-y-2">
           <legend className={HINT}>同步內容</legend>
           <label className="flex items-start gap-2 border border-[var(--border-subtle)] p-2">
@@ -143,16 +145,15 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
         {mode === 'link' && !connected && !legacySheet && serviceAccount && (
           <p className={HINT}>請將編輯權限直接分享給 Outfit 服務帳號 <span className="break-all">{serviceAccount}</span>。</p>
         )}
-        {mode === 'workspace' && !googleWorkspace && <p className={HINT}>此帳號的照片工作區尚未設定。</p>}
-        {mode === 'workspace' && googleWorkspace?.ownerAuthorization && !googleWorkspace.authorized && (
-          <p className={HINT}>
-            請用原 Gmail 選取 Frank、原試算表和四個照片資料夾。完成後，Frank 改用具名共用。
-          </p>
+        {mode === 'workspace' && !photosReady && (
+          <p role="status" className={HINT}>照片同步等待管理者設定指定資料夾的 Google 權限。可先選「只同步紀錄」。</p>
         )}
-        <button type="submit" disabled={busy || !folder.trim() || (mode === 'workspace' && !googleWorkspace)}
+        {mode === 'workspace' && photosReady && !connected && (
+          <p className={HINT}>確認後，Outfit 會在這個已指定的資料夾同步紀錄與照片。</p>
+        )}
+        <button type="submit" disabled={busy || !folder.trim() || (mode === 'workspace' && !photosReady)}
           className="ui-accent-btn px-3.5 py-2 font-semibold disabled:opacity-50">
-          {busy ? '檢查中…' : mode === 'workspace' && googleWorkspace?.ownerAuthorization && !googleWorkspace.authorized
-            ? '授權 Google 並同步' : '套用同步設定'}
+          {busy ? '檢查中…' : mode === 'workspace' && !connected ? '確認授權並綁定' : '套用同步設定'}
         </button>
       </form>
 
