@@ -7,6 +7,10 @@ on:
         description: 這次發布的原因（會印在紀錄中，方便追查）
         required: false
         default: 手動觸發正式站發布
+      retire_legacy:
+        description: 核對新站後，把原網址換成空白頁（請先備份舊站本機資料）
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -38,16 +42,58 @@ jobs:
       - name: 驗證前端與發布契約（發布門檻）
         run: npm test
 
-      - name: 發布至 gh-pages（orphan 快照＋容量守門）
+      - name: 發布至 frank-outfit.github.io
+        env:
+          FRANK_OUTFIT_DEPLOY_KEY: ${{ secrets.FRANK_OUTFIT_DEPLOY_KEY }}
+          SOURCE_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if [ -z "$FRANK_OUTFIT_DEPLOY_KEY" ]; then
+            echo "::error::缺少 FRANK_OUTFIT_DEPLOY_KEY，停止發布。"
+            exit 1
+          fi
+          if grep -rilF -- "$SOURCE_OWNER" dist; then
+            echo "::error::建置產物含原始 GitHub 帳號，停止發布。"
+            exit 1
+          fi
+          ssh_dir=$(mktemp -d "$RUNNER_TEMP/frank-outfit-ssh.XXXXXX")
+          trap 'rm -rf "$ssh_dir"' EXIT
+          (umask 077; printf '%s\n' "$FRANK_OUTFIT_DEPLOY_KEY" > "$ssh_dir/key")
+          # GitHub 公開的 ed25519 主機金鑰（api.github.com/meta）。
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$ssh_dir/known_hosts"
+          GIT_SSH_COMMAND="ssh -F /dev/null -i '$ssh_dir/key' -o IdentitiesOnly=yes -o UserKnownHostsFile='$ssh_dir/known_hosts' -o StrictHostKeyChecking=yes" \
+            GH_PAGES_REMOTE=git@github.com:frank-Outfit/frank-outfit.github.io.git \
+            bash scripts/publish-gh-pages.sh dist
+
+      - name: 核對正式網址的 manifest
+        run: |
+          manifest=$(mktemp)
+          trap 'rm -f "$manifest"' EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent --show-error --max-time 10 \
+              "https://frank-outfit.github.io/manifest.json?verify=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}" \
+              -o "$manifest" && cmp -s dist/manifest.json "$manifest"; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::正式網址尚未提供剛發布的 manifest。"
+          exit 1
+
+      - name: 原網址僅發布空白頁
+        if: ${{ inputs.retire_legacy }}
         env:
           GH_PAGES_REMOTE: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
-          GH_PAGES_BRANCH: gh-pages
         run: |
-          chmod +x scripts/publish-gh-pages.sh
-          scripts/publish-gh-pages.sh dist
+          legacy=$(mktemp -d)
+          trap 'rm -rf "$legacy"' EXIT
+          printf '%s\n' '<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="robots" content="noindex"></head><body></body></html>' > "$legacy/index.html"
+          bash scripts/publish-gh-pages.sh "$legacy"
 
       - name: 輸出這次發布摘要
+        env:
+          PUBLISH_REASON: ${{ inputs.reason }}
         run: |
-          echo "發布原因：${{ inputs.reason }}"
+          printf '發布原因：%s\n' "$PUBLISH_REASON"
           echo "來源 commit：${GITHUB_SHA}"
           cat dist/manifest.json

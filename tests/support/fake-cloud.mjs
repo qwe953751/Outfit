@@ -128,7 +128,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
         const code = body.get('grant_type') === 'authorization_code';
         const refresh = body.get(code ? 'code' : 'refresh_token');
         const grant = g.uploadGrants.get(refresh);
-        if (!grant) return json({}, 400);
+        if (!grant || (code && grant.redirectUri && grant.redirectUri !== body.get('redirect_uri'))) return json({}, 400);
         const token = crypto.randomUUID();
         g.grants.set(token, { account: grant.account, scopes: [grant.scope], picked: grant.picked });
         return json({ access_token: token, expires_in: 3599, scope: grant.scope, ...(code ? { refresh_token: refresh } : {}) });

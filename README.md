@@ -2,7 +2,7 @@
 
 多裝置響應式（桌面／平板／手機）私人衣櫃與穿搭管理網站，視覺風格採用 **Editorial Atelier（暖紙雜誌畫報風）**。
 
-- **正式網址（GitHub Pages）**：https://qwe953751.github.io/Outfit/
+- **GitHub Pages 新網址**：https://frank-outfit.github.io/（切換進度見[完成進度](Doc/完成進度.md)）
 - **規劃藍圖**：[專案計劃與驗收 v1.10](Doc/plan/Outfit_%E5%B0%88%E6%A1%88%E8%A8%88%E5%8A%83%E8%88%87%E9%A9%97%E6%94%B6_v1.10.md)、[使用者流程圖 v1.10](Doc/plan/Outfit_%E4%BD%BF%E7%94%A8%E8%80%85%E6%B5%81%E7%A8%8B%E5%9C%96_v1.10.md)
 - **專案狀態與交接文件**：[完成進度](Doc/%E5%AE%8C%E6%88%90%E9%80%B2%E5%BA%A6.md)｜[版本紀錄](Doc/%E7%89%88%E6%9C%AC%E7%B4%80%E9%8C%84.md)｜[TODO](Doc/TODO.md)｜[開發環境](Doc/%E9%96%8B%E7%99%BC%E7%92%B0%E5%A2%83.md)｜[裝置接手流程](Doc/%E8%A3%9D%E7%BD%AE%E6%8E%A5%E6%89%8B%E6%B5%81%E7%A8%8B.md)
 
@@ -36,10 +36,12 @@ npm test         # 執行前端與發布契約測試
 
 ## 正式網站發布（GitHub Actions → `gh-pages`）
 
-發布流程沿用 `qwe953751/Investment` 的靜態站發布架構（orphan commit、`github-actions[bot]`、`.nojekyll`、容量守門、`manifest.json` 線上核對）：
+發布流程沿用 Investment 的跨 repository 架構。CI 用 Outfit 專用 deploy key 將靜態快照推到 `frank-Outfit/frank-outfit.github.io` 的 `gh-pages`，再核對新網址的 `manifest.json`。
 
 ```bash
 gh workflow run publish-site.yml --ref main -f reason="發布更新"
 ```
+
+網域切換後，請在新網址重新登入。舊站的 IndexedDB 含本機照片、草稿及筆記，請在舊站仍可使用時匯出 JSON 備份，並依需要在新站匯入。已同步到 Google 的資料可登入同一 Outfit 帳號後同步。
 
 詳細驗證指令與規範見 [AGENTS.md](AGENTS.md)。

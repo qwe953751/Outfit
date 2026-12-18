@@ -643,10 +643,10 @@ export function createHandler(env, request = fetch) {
       };
     },
 
-    async startPersonalDrive({ folder }, { user, sheet }) {
+    async startPersonalDrive({ folder }, { user, sheet, origin }) {
       const workspace = workspaces.forUser(user);
       if (workspace && workspace.transport !== 'edge') throw fail('drive_settings', '請使用目前工作區的連結設定');
-      return personal.start(user, folder ? folderIdFrom(folder) : driveOf(user).root || driveOf(user).requestedRoot, sheet);
+      return personal.start(user, folder ? folderIdFrom(folder) : driveOf(user).root || driveOf(user).requestedRoot, sheet, origin);
     },
 
     async finishPersonalDrive({ state, code }, { user, sheet }) {
@@ -858,7 +858,7 @@ export function createHandler(env, request = fetch) {
       const user = externalReader || (PUBLIC_ACTIONS.includes(body.action) && !authorization)
         ? null : await currentUser(authorization, isDeviceAction(body.action));
       if (!Object.hasOwn(actions, body.action)) throw new Fail('bad_request', '不認得的要求');
-      out = await actions[body.action](body, user ? { user, sheet: sheetOf(user) } : { authorization });
+      out = await actions[body.action](body, user ? { user, sheet: sheetOf(user), origin: req.headers.get('origin') } : { authorization });
     } catch (e) {
       if (!(e instanceof Fail)) console.error(e);
       out = e instanceof Fail ? { error: e.code, message: e.message } : { error: 'server', message: '後端發生錯誤' };

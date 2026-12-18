@@ -7,7 +7,8 @@ const STAGING_NAME = 'Outfit 設定中（完成後自動移除）';
 export const PHOTO_FOLDER_NAMES = { item: '單品原圖', inspiration: '靈感原圖', wear: '實穿原圖', preview: '預覽' };
 export const PHOTO_FOLDER_TYPE = 'application/vnd.google-apps.folder';
 export const SHEET_TYPE = 'application/vnd.google-apps.spreadsheet';
-export const PHOTO_RETURN = 'https://qwe953751.github.io/Outfit/';
+const LEGACY_PHOTO_RETURN = 'https://qwe953751.github.io/Outfit/';
+const PUBLIC_SITE_ORIGIN = 'https://frank-outfit.github.io';
 const OWNER = 'frank@outfit.local';
 const DRIVE = 'https://www.googleapis.com/drive/v3';
 const FOLDER_KINDS = Object.keys(PHOTO_FOLDER_NAMES);
@@ -111,16 +112,17 @@ export function createPersonalDrive({ env, request, drive, fail, codec, sheetNam
   }
 
   /** 開 Google 同意頁。已有試算表時要用它的擁有者帳號同意，照片才會存進同一個雲端硬碟。 */
-  async function start(user, rootId, currentSheet) {
+  async function start(user, rootId, currentSheet, origin) {
     const target = recordTarget(user, rootId, currentSheet);
     const owner = target.sheetId ? (await readSheet(target.sheetId)).owners?.[0]?.emailAddress : '';
     const setup = { ...target, email: isGoogleUserEmail(owner) ? owner.toLowerCase() : '' };
     const verifier = b64(crypto.getRandomValues(new Uint8Array(32)));
     const challenge = b64(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(verifier))));
-    const state = await codec.seal({ setup, verifier, expires: Date.now() + 10 * 60_000 }, 'drive-consent', user.id);
+    const redirectUri = origin === PUBLIC_SITE_ORIGIN ? PUBLIC_SITE_ORIGIN + '/' : LEGACY_PHOTO_RETURN;
+    const state = await codec.seal({ setup, verifier, redirectUri, expires: Date.now() + 10 * 60_000 }, 'drive-consent', user.id);
     const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     url.search = new URLSearchParams({
-      client_id: oauth().clientId, redirect_uri: PHOTO_RETURN, response_type: 'code', scope: DRIVE_FILE,
+      client_id: oauth().clientId, redirect_uri: redirectUri, response_type: 'code', scope: DRIVE_FILE,
       state, code_challenge: challenge, code_challenge_method: 'S256', ...(setup.email ? { login_hint: setup.email } : {}),
       access_type: 'offline', prompt: 'consent', include_granted_scopes: 'false',
     });
@@ -128,13 +130,13 @@ export function createPersonalDrive({ env, request, drive, fail, codec, sheetNam
   }
 
   /** 用同意頁給的授權碼換長期授權，並確認範圍只有 drive.file、帳號是試算表的擁有者。 */
-  async function exchange(code, verifier, expected) {
+  async function exchange(code, verifier, expected, redirectUri) {
     const client = oauth();
     const response = await request('https://oauth2.googleapis.com/token', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20_000),
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ grant_type: 'authorization_code', client_id: client.clientId,
-        client_secret: client.clientSecret, redirect_uri: PHOTO_RETURN, code_verifier: verifier, code }),
+        client_secret: client.clientSecret, redirect_uri: redirectUri, code_verifier: verifier, code }),
     });
     const grant = await response.json().catch(() => null);
     if (!response.ok || !grant?.access_token || typeof grant.refresh_token !== 'string' || !grant.refresh_token ||
@@ -151,10 +153,11 @@ export function createPersonalDrive({ env, request, drive, fail, codec, sheetNam
   async function finish(user, state, code, currentSheet) {
     const entry = await codec.open(state, 'drive-consent', user.id);
     if (!entry?.setup || !(entry.expires > Date.now()) || typeof code !== 'string' || !code || code.length > 2048) throw denied();
-    const { setup, verifier } = entry;
+    // 部署前已發出的 state 沒有 redirectUri，仍使用當時的回呼換取權杖。
+    const { setup, verifier, redirectUri = LEGACY_PHOTO_RETURN } = entry;
     const current = recordTarget(user, setup.rootId, currentSheet);
     if (current.sheetId !== setup.sheetId) throw accountChanged();
-    const credential = await codec.seal(await exchange(code, verifier, setup.email), 'drive-credential', user.id);
+    const credential = await codec.seal(await exchange(code, verifier, setup.email, redirectUri), 'drive-credential', user.id);
     return { rootId: setup.rootId, sheetId: setup.sheetId, credential };
   }
 

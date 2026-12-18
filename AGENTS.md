@@ -93,7 +93,7 @@ git push origin HEAD:main
 ### 已驗證的網站發布流程（沿用 Investment 靜態站發布機制）
 
 1. 程式碼與文件已推上 `main`。
-2. 透過 GitHub CLI 觸發 CI 發布：
+2. 透過 GitHub CLI 觸發 CI 發布。CI 以 `FRANK_OUTFIT_DEPLOY_KEY` 將網站發布到 `frank-Outfit/frank-outfit.github.io:gh-pages`：
 
 ```bash
 gh workflow run publish-site.yml --ref main -f reason="發布更新說明"
@@ -111,17 +111,19 @@ gh run view <RUN_ID> --json status,conclusion,headSha,url,jobs
 
 ```bash
 # 1. 檢查 gh-pages 分支上的 manifest.json
-gh api 'repos/qwe953751/Outfit/contents/manifest.json?ref=gh-pages' --jq '.content' | base64 -d
+gh api 'repos/frank-Outfit/frank-outfit.github.io/contents/manifest.json?ref=gh-pages' --jq '.content' | base64 -d
 
 # 2. 檢查公開網址的 manifest.json（須與 gh-pages 同版同 commit）
-curl -sS "https://qwe953751.github.io/Outfit/manifest.json?verify=$(date +%s)"
+curl -sS "https://frank-outfit.github.io/manifest.json?verify=$(date +%s)"
 
 # 3. 檢查首頁與圖片 HTTP 200，以及網站總容量（上限 1 GB，truncated 必為 false）
-curl -sS -o /dev/null -w "HOME: %{http_code}\n" "https://qwe953751.github.io/Outfit/?verify=$(date +%s)"
-gh api 'repos/qwe953751/Outfit/git/trees/gh-pages?recursive=1' --jq '{truncated, total: ([.tree[] | select(.type=="blob") | .size] | add)}'
+curl -sS -o /dev/null -w "HOME: %{http_code}\n" "https://frank-outfit.github.io/?verify=$(date +%s)"
+gh api 'repos/frank-Outfit/frank-outfit.github.io/git/trees/gh-pages?recursive=1' --jq '{truncated, total: ([.tree[] | select(.type=="blob") | .size] | add)}'
 ```
 
 `gh-pages` API 已更新但公開 URL 暫為舊版時，視為 GitHub Pages CDN 快取延遲，等待數十秒後重試直到同版為止。
+
+首次切換先在 Google OAuth 用戶端加入新站回呼，再部署 `outfit-sync`。確認新站可用並完成舊站本機資料備份後，執行 `gh workflow run publish-site.yml --ref main -f retire_legacy=true -f reason="退役舊站"`。CI 會先驗證新站，再將舊站換成空白頁。
 
 ## 驗證與除錯
 

@@ -993,6 +993,27 @@ function photoBackend(t, { anyone = 'writer', ...google } = {}) {
     frank: async () => session({ access: await b.login(), refresh: '' }) };
 }
 
+test('照片同意頁與換權杖使用發起授權時的正式站回呼', async (t) => {
+  const { b, state, root, consent, frank: signIn } = photoBackend(t);
+  const frank = await signIn();
+  const publicOrigin = 'https://frank-outfit.github.io';
+  const legacyOrigin = 'https://qwe953751.github.io';
+  let origin = publicOrigin;
+  t.mock.method(globalThis, 'fetch', (url, init) => b.browserFetch(url, {
+    ...init, headers: { ...init?.headers, Origin: origin },
+  }));
+
+  const pending = await frank.startPersonalDrive(folderUrl(root));
+  assert.equal(new URL(pending.url).searchParams.get('redirect_uri'), publicOrigin + '/');
+  const code = consent();
+  state.google.uploadGrants.get(code).redirectUri = publicOrigin + '/';
+
+  origin = legacyOrigin;
+  const legacy = await frank.startPersonalDrive(folderUrl(root));
+  assert.equal(new URL(legacy.url).searchParams.get('redirect_uri'), legacyOrigin + '/Outfit/');
+  assert.equal((await frank.finishPersonalDrive({ state: pending.state, code })).linked, true);
+});
+
 for (const google of [
   {},
   { hideForeignParents: true },

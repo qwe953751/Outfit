@@ -60,6 +60,10 @@ test('publish-site.yml 必須先跑 build 與 npm test 門檻再發布', () => {
   const pubIdx = wf.indexOf('scripts/publish-gh-pages.sh');
   assert.ok(buildIdx > 0 && testIdx > buildIdx && pubIdx > testIdx);
   assert.match(wf, /contents:\s*write/);
+  assert.match(wf, /GH_PAGES_REMOTE=git@github\.com:frank-Outfit\/frank-outfit\.github\.io\.git/);
+  const verifyIdx = wf.indexOf('cmp -s dist/manifest.json');
+  const retireIdx = wf.indexOf('if: ${{ inputs.retire_legacy }}');
+  assert.ok(pubIdx < verifyIdx && verifyIdx < retireIdx);
 });
 
 test('dist 建置產物包含 index.html、有效 manifest.json 與完整圖片集', () => {
@@ -74,6 +78,7 @@ test('dist 建置產物包含 index.html、有效 manifest.json 與完整圖片�
   assert.ok(manifest.version > 1700000000, 'version 應為有效 Unix 時間戳');
   assert.ok(typeof manifest.commit === 'string' && manifest.commit.length >= 7);
   assert.ok(Array.isArray(manifest.images) && manifest.images.length >= 14);
+  assert.doesNotMatch(fs.readFileSync(path.join(distDir, 'privacy.html'), 'utf8'), /qwe953751/i);
 
   for (const rel of manifest.images) {
     assert.ok(fs.existsSync(path.join(distDir, rel)), `缺少圖片：${rel}`);
