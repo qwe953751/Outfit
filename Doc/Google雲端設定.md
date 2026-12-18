@@ -89,7 +89,7 @@ Windows 已在系統信任庫設定下探測到 OAuth 權杖端點有 HTTP 回�
 
 ## 正式部署與驗收
 
-1. 確認 Frank 原試算表與指定資料夾、既有 OAuth 設定，以及瀏覽器返回網址。若部署其他舊工作區，另核對其具名身分和 Google 中繼版本。取得使用者當次對 Supabase 設定與部署的同意。
+1. 確認 Frank 原試算表與指定資料夾、既有 OAuth 設定，以及瀏覽器返回網址。若 Windows 的 Google 檔案選取頁連線被重設，可先在正常連到 Google Drive 的裝置完成一次原 Gmail 授權，後端會保存帳號授權。若部署其他舊工作區，另核對其具名身分和 Google 中繼版本。取得使用者當次對 Supabase 設定與部署的同意。
 2. 在 Outfit worktree 通過 `npm run build` 與 `npm test`，用 GitHub Actions 部署 `outfit-sync`。發布 Frank 授權功能時勾選 `require_frank_photos` 核對出包所需憑證。核對正式函式版本、ACTIVE、匿名呼叫 HTTP 401，後端相容後再發布相依前端。
 
 ```powershell
