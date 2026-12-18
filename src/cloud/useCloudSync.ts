@@ -40,6 +40,8 @@ export function useCloudSync(
   const [state, setState] = useState<CloudState>({ kind: 'guest' });
   const [serviceAccount, setServiceAccount] = useState('');
   const [workspaceSetup, setWorkspaceSetup] = useState<{ loginId: string; workspace: GoogleWorkspace | null }>();
+  /** 最近一次 Google 綁定要使用者處理的事，留在「Google 雲端」面板。 */
+  const [driveNotice, setDriveNotice] = useState('');
   /** 上次跳出來的異常提醒（例如雲端硬碟滿了）；同一件事每分鐘重試時不重複跳。 */
   const alerted = useRef('');
   const [, redraw] = useState(0);
@@ -343,6 +345,7 @@ export function useCloudSync(
   // 回到這個分頁或恢復連線時再同步。
   useEffect(() => {
     if (!ready) return;
+    setDriveNotice('');
     // 剛因登入失效清掉 loginId 時這裡會再跑一次，保留已知的原因。
     setState((prev) =>
       !link
@@ -357,20 +360,27 @@ export function useCloudSync(
       if (!getData().cloud?.[profileId]?.loginId) return;
       const { api, started } = connection();
       const stillSignedIn = () => getData().cloud?.[profileId]?.loginId === started.loginId;
-      let authorized = false;
       try {
         const callback = takePhotoAuthorization(started.loginId);
         if (callback) {
-          await api.finishPersonalDrive(callback);
-          authorized = true;
+          setState({ kind: 'syncing', text: '正在綁定 Google 資料夾' });
+          const { notice = '' } = await api.finishPersonalDrive(callback);
+          if (stillSignedIn()) {
+            setDriveNotice(notice);
+            notify(notice || 'Google 授權完成，已綁定指定資料夾');
+          }
         }
       } catch (error) {
         if (lostLogin(error)) throw error;
-        if (stillSignedIn()) notify(error instanceof Error ? error.message : 'Google 照片授權未完成');
+        if (stillSignedIn()) {
+          // 提示幾秒就消失，原因留在「Google 雲端」面板。
+          const reason = error instanceof Error ? error.message : 'Google 照片授權未完成';
+          setDriveNotice(reason);
+          notify(reason);
+        }
       }
       const me = await api.me();
       if (!stillSignedIn()) return;
-      if (authorized) notify('Google 授權完成，已綁定指定資料夾');
       setServiceAccount(me.serviceAccount);
       setWorkspaceSetup({ loginId: started.loginId, workspace: me.workspace ?? null });
       await commit((prev) => applyMe(prev, profileId, me));
@@ -418,7 +428,10 @@ export function useCloudSync(
     setState({ kind: 'local' });
   }, [connection, commit, profileId]);
 
-  /** 連結或重新檢查管理者為此帳號核准的工作區。 */
+  /**
+   * 同步紀錄與照片：授權過就直接綁定，沒授權過（或已失效）就開 Google 同意頁，按「允許」回來自動完成。
+   * 回傳 false＝正要離開這頁去同意。
+   */
   const linkDrive = useCallback(
     async (folder?: string) => {
       const { api, still, started } = connection();
@@ -428,11 +441,12 @@ export function useCloudSync(
         redirectToPhotoAuthorization(result, started.loginId);
         return false;
       };
-      if (!googleWorkspace || (googleWorkspace.ownerAuthorization && !googleWorkspace.authorized)) {
-        throw new CloudError('drive_not_granted', '照片同步等待管理者在指定資料夾設定 Google 權限');
-      }
+      if (!googleWorkspace) throw new CloudError('drive_settings', '後端還沒設定 Google 照片授權，請聯絡管理者');
+      if (folder && !folderIdFrom(folder)) throw new Error('請貼上 Google 雲端硬碟資料夾的網址（https://drive.google.com/drive/folders/…）');
+      setDriveNotice('');
+      if (googleWorkspace.ownerAuthorization && !googleWorkspace.authorized) return authorize();
       const done = await api.linkDrive(folder).catch((error) => {
-        if (googleWorkspace?.ownerAuthorization && error instanceof CloudError && error.code === 'drive_auth') return null;
+        if (googleWorkspace.ownerAuthorization && error instanceof CloudError && error.code === 'drive_auth') return null;
         throw error;
       });
       if (!done) return authorize();
@@ -442,6 +456,7 @@ export function useCloudSync(
           linked: true, mode: 'workspace', folderUrl: done.folderUrl, ready: true,
         })
       );
+      setDriveNotice(done.notice ?? '');
       void sync();
       return true;
     },
@@ -466,6 +481,7 @@ export function useCloudSync(
           ready: true,
         })
       );
+      setDriveNotice('');
       void sync();
     },
     [connection, commit, profileId, sync]
@@ -485,6 +501,7 @@ export function useCloudSync(
         ready: false,
       })
     );
+    setDriveNotice('');
     setState({ kind: 'local' });
   }, [connection, commit, profileId]);
 
@@ -506,6 +523,7 @@ export function useCloudSync(
     link,
     serviceAccount,
     googleWorkspace,
+    driveNotice,
     sync,
     bindSheet,
     unbindSheet,

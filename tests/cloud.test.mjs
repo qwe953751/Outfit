@@ -4,10 +4,9 @@ import crypto from 'node:crypto';
 import { createBackend } from './support/fake-cloud.mjs';
 import { folderIdFrom as backendFolderId, SHEET_NAME, TABLES } from '../supabase/functions/outfit-sync/handler.js';
 import { COLUMNS, emptyRows, fromRows, indexRows, pendingOriginals, sameRows, toRows, withDriveFiles } from '../src/cloud/rows.ts';
-import { clearRetiredDriveReturn, DRIVE_FULL, downloadFile, folderIdFrom, originalName, trashFile, uploadFile } from '../src/cloud/drive.ts';
+import { canApplyPlan, clearRetiredDriveReturn, DRIVE_FULL, downloadFile, folderIdFrom, originalName, trashFile, uploadFile } from '../src/cloud/drive.ts';
 import { diffRows, forgetMissing, replaceValues, resolveCollisions, suspiciousLoss, threeWay } from '../src/cloud/merge.ts';
 import { DRIVE_READ, DRIVE_WRITE, serviceAccountToken } from '../supabase/functions/outfit-sync/google-account.mjs';
-import { privatePhotoPayload } from '../supabase/functions/outfit-sync/personal-drive.mjs';
 import { OPEN_SIGNUP_LIMIT } from '../supabase/functions/outfit-sync/handler.js';
 import { CloudError, directory, login, lostLogin, register, session, SUPABASE } from '../src/cloud/client.ts';
 import { applyMe, forget, needsLogin, setSheet, signIn, signOut, switcherRows } from '../src/cloud/account.ts';
@@ -876,7 +875,7 @@ test('只用連結：資料夾沒開連結共用或只開檢視時說清楚怎�
   assert.deepEqual(childrenOf(b, own).map((f) => f.name), [SHEET_NAME]);
 });
 
-test('選擇授權 Google 的新帳號等待核准工作區，保留本機使用', async (t) => {
+test('後端沒設定 Google 授權時，選照片同步的新帳號仍可在本機使用', async (t) => {
   const b = createBackend();
   t.mock.method(globalThis, 'fetch', b.browserFetch);
   const personal = b.userFolder('amy-google', { anyone: 'writer' });
@@ -967,89 +966,111 @@ test('名稱、密碼與連結只會提出綁定請求，後端仍要求經核�
   assert.equal((await alex.me()).workspace.requested, false);
 });
 
-test('Frank 可在同一份 Sheets 切換紀錄與照片，網站及 Worker 只能讀寫指定資料夾', async (t) => {
+/** 正式站現況：資料夾只開連結共用，服務帳號只有試算表的具名權限，帳號沒有任何照片授權紀錄。 */
+function photoBackend(t, { anyone = 'writer', ...google } = {}) {
   const b = createBackend();
   const { env, state } = b;
+  Object.assign(state, google);
   env.GOOGLE_SHEETS_CLIENT_EMAIL = 'writer@project-test.iam.gserviceaccount.com';
   env.GOOGLE_OAUTH_CLIENT_ID = 'photo-client';
   env.GOOGLE_OAUTH_CLIENT_SECRET = 'photo-client-secret';
   env.OUTFIT_WORKER_ENABLED = 'true';
-  const gmail = 'frank@example.test';
-  const root = b.userFolder(gmail, { name: 'Frank', anyone: 'writer' });
-  const wrongRoot = b.userFolder(gmail, { name: '其他位置', anyone: 'writer' });
-  const sheet = b.userSheet(gmail, root, 'Outfit-Frank');
   env.OUTFIT_SPREADSHEET_ID = 'unused-default-sheet';
+  const gmail = 'frank@example.test';
+  const root = b.userFolder(gmail, { name: 'Frank', anyone });
+  const sheet = b.userSheet(gmail, root, 'Outfit-Frank');
   state.users['frank@outfit.local'].app_metadata.outfit_sheet = sheet;
   b.addBook(sheet, 'Outfit-Frank');
-  state.google.files.get(sheet).editors = [env.GOOGLE_SHEETS_CLIENT_EMAIL];
-  state.google.files.get(sheet).hideParentUntilNamed = true;
-  const folders = ['單品原圖', '靈感原圖', '實穿原圖', '預覽'].map((name) => b.userFolder(gmail, { name, parent: root }));
-  const ids = [root, sheet, ...folders];
-  const callback = (code, state) => ({ code, state });
-  const scope = 'https://www.googleapis.com/auth/drive.file';
-  const foreignPreview = b.userFolder(gmail, { name: '預覽', parent: wrongRoot });
-  state.google.uploadGrants.set('scoped-photo-code', { account: gmail, scope, picked: new Set([...ids, foreignPreview]) });
-  state.google.uploadGrants.set('consent-without-file-access', {
-    account: gmail, scope, picked: new Set([root, sheet, ...folders.slice(0, -1), foreignPreview]),
-  });
+  Object.assign(state.google.files.get(sheet), { editors: [env.GOOGLE_SHEETS_CLIENT_EMAIL], hideParentUntilNamed: true });
+  /** 使用者在同意頁按「允許」：只給 drive.file，沒有挑任何檔案。 */
+  const consent = (account = gmail, scope = 'https://www.googleapis.com/auth/drive.file') => {
+    const code = 'consent-' + crypto.randomUUID();
+    state.google.uploadGrants.set(code, { account, scope, picked: new Set() });
+    return code;
+  };
   t.mock.method(globalThis, 'fetch', (url, init) => b.browserFetch(url, init));
-  const frankAccess = await b.login();
-  const frank = session({ access: frankAccess, refresh: '' });
-  const workerId = b.addUser('windows@outfit.local', 'worker-test', { outfit_worker_device: 'windows' });
-  assert.ok(workerId);
+  return { b, env, state, gmail, root, sheet, consent, files: state.google.files,
+    frank: async () => session({ access: await b.login(), refresh: '' }) };
+}
+
+for (const google of [
+  {},
+  { hideForeignParents: true },
+  { appMayUseForeignParent: true },
+  { appMayUseForeignParent: true, hideForeignParents: true },
+]) {
+  test('從沒授權過的 Frank：按一次、Google 同意後就綁定，不用選檔案也不用管理者 ' + JSON.stringify(google), async (t) => {
+    const { b, env, state, gmail, root, sheet, consent, files, frank: signIn } = photoBackend(t, google);
+    const frank = await signIn();
+    const wrongRoot = b.userFolder(gmail, { name: '其他位置', anyone: 'writer' });
+    const untouched = b.userFolder(gmail, { name: '單品原圖', parent: root });
+
+    const records = await frank.linkFolder(folderUrl(root));
+    assert.equal((await frank.pull()).name, 'Outfit-Frank');
+    const me = await frank.me();
+    assert.deepEqual([me.workspace.ownerAuthorization, me.workspace.authorized, me.workspace.folderUrl], [true, false, 'https://drive.google.com/drive/folders/' + root]);
+    // 還沒授權時按鈕就要能按：按下去才會開同意頁。
+    assert.equal(canApplyPlan('workspace', me.workspace.folderUrl, me.workspace), true);
+    assert.deepEqual([canApplyPlan('workspace', ' ', me.workspace), canApplyPlan('workspace', folderUrl(root), null)], [false, false]);
+    await assert.rejects(frank.linkDrive(folderUrl(root)), { code: 'drive_auth' });
+    await assert.rejects(frank.startPersonalDrive(folderUrl(wrongRoot)), { code: 'drive_folder_locked' });
+
+    const pending = await frank.startPersonalDrive(folderUrl(root));
+    const page = new URL(pending.url);
+    assert.equal(page.origin + page.pathname, 'https://accounts.google.com/o/oauth2/v2/auth');
+    assert.equal(page.searchParams.get('scope'), 'https://www.googleapis.com/auth/drive.file');
+    assert.equal(page.searchParams.get('login_hint'), gmail);
+    for (const name of ['trigger_onepick', 'file_ids', 'allow_folder_selection', 'allow_multiple', 'mimetypes']) {
+      assert.equal(page.searchParams.has(name), false);
+    }
+    const before = [...files.keys()];
+    const linked = await frank.finishPersonalDrive({ state: pending.state, code: consent() });
+    assert.deepEqual([linked.linked, linked.sheetUrl, linked.notice], [true, records.sheetUrl, undefined]);
+    assert.equal((await frank.drivePhotoStatus()).linked, true);
+
+    const saved = state.users['frank@outfit.local'].app_metadata;
+    const { photoRoot, folders } = saved.outfit_personal_photos;
+    assert.ok(!JSON.stringify(saved).includes('consent-'));
+    assert.deepEqual(files.get(photoRoot).parents, [root]);
+    for (const id of Object.values(folders)) {
+      assert.deepEqual([files.get(id).parents, files.get(id).account], [[photoRoot], gmail]);
+    }
+    const made = [...files.values()].filter((file) => !before.includes(file.id) && !file.trashed);
+    assert.deepEqual(made.map((file) => file.id).sort(), [photoRoot, ...Object.values(folders)].sort());
+    assert.deepEqual([files.get(root).anyone, files.get(sheet).parents, files.get(untouched).parents], ['writer', [root], [root]]);
+
+    // 指定資料夾開著連結共用，照片資料夾仍只有本人能開。
+    const stranger = serviceAccountToken({ credentials: () => ({ email: 'stranger@project-test.iam.gserviceaccount.com',
+      privateKey: env.GOOGLE_SHEETS_PRIVATE_KEY }), scope: DRIVE_READ, request: b.request });
+    const open = async (id) => (await b.request('https://www.googleapis.com/drive/v3/files/' + id, {
+      headers: { Authorization: 'Bearer ' + (await stranger()) } })).status;
+    assert.deepEqual([await open(root), await open(folders.item)], [200, 404]);
+
+    // 兩種模式來回切換、重按一次，都沿用同一份資料夾，不用重新同意。
+    await frank.linkFolder(folderUrl(root));
+    assert.equal((await frank.drivePhotoStatus()).mode, 'link');
+    assert.equal((await frank.linkDrive(folderUrl(root))).sheetUrl, records.sheetUrl);
+    assert.deepEqual(state.users['frank@outfit.local'].app_metadata.outfit_personal_photos.folders, folders);
+  });
+}
+
+test('照片同步：原試算表可讀寫，原圖與預覽只進指定資料夾，其他裝置與 Worker 讀得到', async (t) => {
+  const { b, state, gmail, root, consent, files, frank: signIn } = photoBackend(t);
+  const frank = await signIn();
+  const wrongRoot = b.userFolder(gmail, { name: '其他位置', anyone: 'writer' });
+  b.addUser('windows@outfit.local', 'worker-test', { outfit_worker_device: 'windows' });
   const worker = await b.login('windows@outfit.local', 'worker-test');
   b.addUser('amy@outfit.local', 'secret1', { outfit_access: 'member' });
   const other = await b.login('amy@outfit.local', 'secret1');
   const ownerId = state.users['frank@outfit.local'].id;
-  const url = (folder) => 'https://drive.google.com/drive/folders/' + folder;
-
-  assert.equal((await frank.me()).workspace.authorized, false);
-  const records = await frank.linkFolder(url(root));
-  assert.equal((await frank.pull()).name, 'Outfit-Frank');
-  assert.equal((await frank.drivePhotoStatus()).mode, 'link');
-  assert.equal((await b.raw({ action: 'startPersonalDrive', folder: url(root) }, other)).error, 'drive_settings');
-  await assert.rejects(frank.linkFolder(url(wrongRoot)), { code: 'drive_folder_locked' });
-  await assert.rejects(frank.startPersonalDrive(url(wrongRoot)), { code: 'drive_folder_locked' });
-  await assert.rejects(frank.startPersonalDrive(url(root)), { code: 'drive_not_granted' });
-  await assert.rejects(frank.linkDrive(url(root)), { code: 'drive_not_granted' });
-  assert.equal((await frank.me()).workspace.folderUrl, url(root));
-
-  // 模擬管理者先授予指定檔案，原紀錄模式要等操作者確認才切換。
-  state.google.files.get(root).viewers = [env.GOOGLE_SHEETS_CLIENT_EMAIL];
-  const codec = privatePhotoPayload((name) => env[name], (_, message) => new Error(message));
-  state.users['frank@outfit.local'].app_metadata.outfit_personal_photos = {
-    rootId: root, sheetId: sheet,
-    folders: { item: folders[0], inspiration: folders[1], wear: folders[2], preview: folders[3] },
-    credential: await codec.seal({ refreshToken: 'scoped-photo-code', email: gmail }, 'drive-credential', ownerId),
-  };
-  assert.equal((await frank.me()).workspace.authorized, true);
-  assert.equal((await frank.drivePhotoStatus()).mode, 'link');
-  assert.equal((await frank.pull()).name, 'Outfit-Frank');
-  await assert.rejects(frank.linkDrive(url(root)), { code: 'drive_folder' });
-  const pending = await frank.startPersonalDrive(url(root));
-  const consent = new URL(pending.url);
-  assert.equal(consent.origin, 'https://accounts.google.com');
-  assert.equal(consent.searchParams.get('scope'), 'https://www.googleapis.com/auth/drive.file');
-  assert.equal(consent.searchParams.get('code_challenge_method'), 'S256');
-  for (const name of ['trigger_onepick', 'file_ids', 'allow_folder_selection', 'allow_multiple', 'mimetypes']) {
-    assert.equal(consent.searchParams.has(name), false);
-  }
-  await assert.rejects(frank.finishPersonalDrive(callback('consent-without-file-access', pending.state)), { code: 'drive_not_granted' });
-  await assert.rejects(frank.finishPersonalDrive(callback('scoped-photo-code', pending.state.slice(1))), { code: 'drive_auth' });
-  assert.equal((await frank.drivePhotoStatus()).mode, 'link');
-  assert.equal(state.google.files.get(root).anyone, 'writer');
-
-  const linked = await frank.finishPersonalDrive(callback('scoped-photo-code', pending.state));
-  assert.equal(linked.sheetUrl, records.sheetUrl);
-  assert.equal((await frank.me()).workspace.authorized, true);
-  assert.equal(state.google.files.get(root).anyone, undefined);
-  assert.deepEqual(state.google.files.get(root).viewers, [env.GOOGLE_SHEETS_CLIENT_EMAIL]);
-  assert.deepEqual(state.google.files.get(sheet).editors, [env.GOOGLE_SHEETS_CLIENT_EMAIL]);
-  assert.ok(!JSON.stringify(state.users['frank@outfit.local'].app_metadata).includes('scoped-photo-code'));
+  const { state: pending } = await frank.startPersonalDrive(folderUrl(root));
+  await assert.rejects(frank.finishPersonalDrive({ state: pending.slice(1), code: consent() }), { code: 'drive_auth' });
+  assert.equal((await b.raw({ action: 'finishPersonalDrive', state: pending, code: consent() }, other)).error, 'drive_auth');
+  await frank.finishPersonalDrive({ state: pending, code: consent() });
+  const { photoRoot, folders } = state.users['frank@outfit.local'].app_metadata.outfit_personal_photos;
 
   const before = await frank.pull();
-  const upserts = { Items: [{ item_id: 'ITM-999', name: '只在原試算表寫入的測試單品' }] };
-  await frank.push({ rev: before.rev, upserts, deletes: {} });
+  await frank.push({ rev: before.rev, upserts: { Items: [{ item_id: 'ITM-999', name: '只在原試算表寫入的測試單品' }] }, deletes: {} });
   assert.equal((await frank.pull()).tables.Items[0].item_id, 'ITM-999');
 
   const previewBits = Buffer.from('private Outfit preview');
@@ -1059,25 +1080,125 @@ test('Frank 可在同一份 Sheets 切換紀錄與照片，網站及 Worker 只�
   const original = Buffer.alloc(2 * 1024 * 1024 + 17, 37);
   const originalId = await uploadFile(frank, { kind: 'item', blob: new Blob([original]),
     mimeType: 'image/heic', name: 'PH-999.heic', key });
-  const otherDevice = session({ access: await b.login(), refresh: '' });
+  const otherDevice = await signIn();
   assert.equal(await (await downloadFile(otherDevice, previewId, key)).text(), previewBits.toString());
   assert.equal(await downloadFile(otherDevice, originalId, key), null);
-  assert.deepEqual(state.google.files.get(previewId).parents, [folders.at(-1)]);
-  assert.deepEqual(state.google.files.get(originalId).parents, [folders[0]]);
-  assert.equal(state.google.files.get(originalId).data.length, original.length);
+  assert.deepEqual([files.get(previewId).parents, files.get(originalId).parents], [[folders.preview], [folders.item]]);
+  assert.equal(files.get(originalId).data.length, original.length);
+  const frankAccess = await b.login();
   for (const access of [worker, frankAccess, other]) {
     const preview = await b.raw({ action: 'chatDevicePhotoRead', id: previewId, key, rootId: root, ownerId, version: 5 }, access);
     if (access === worker) assert.equal(preview.image, previewBits.toString('base64'));
     else assert.equal(preview.status, 403);
   }
   assert.equal((await b.raw({ action: 'chatDevicePhotoRead', id: previewId, key, rootId: wrongRoot, ownerId, version: 5 }, worker)).status, 403);
-  const outside = b.userFolder(gmail, { name: '非 Outfit', parent: wrongRoot });
-  assert.equal(await downloadFile(frank, outside, key), null);
-  const pendingUpload = await frank.drivePhotoUploadStart({ kind: 'item', size: 3, mimeType: 'image/jpeg', name: 'PH-pending.jpg', key: hex('f') });
-  assert.ok(!JSON.stringify(pendingUpload).includes('upload_id'));
+  assert.equal(await downloadFile(frank, b.userFolder(gmail, { name: '非 Outfit', parent: wrongRoot }), key), null);
 
-  await frank.linkFolder(url(root));
-  assert.equal((await frank.pull()).tables.Items[0].item_id, 'ITM-999');
-  await assert.rejects(frank.drivePhotoUploadChunk({ ticket: pendingUpload.ticket, start: 0, chunk: 'YWJj' }), { code: 'drive_auth' });
-  assert.equal((await frank.linkDrive(url(root))).sheetUrl, records.sheetUrl);
+  const upload = { kind: 'item', size: 3, mimeType: 'image/jpeg', name: 'PH-pending.jpg', key: hex('f') };
+  const ticket = await frank.drivePhotoUploadStart(upload);
+  assert.ok(!JSON.stringify(ticket).includes('upload_id'));
+  files.get(photoRoot).parents = [wrongRoot];
+  await assert.rejects(frank.drivePhotoUploadStart(upload), { code: 'drive_folder' });
+  await assert.rejects(frank.linkDrive(folderUrl(root)), { code: 'drive_folder', message: /移回/ });
+  files.get(photoRoot).parents = [root];
+  await frank.linkFolder(folderUrl(root));
+  await assert.rejects(frank.drivePhotoUploadChunk({ ticket: ticket.ticket, start: 0, chunk: 'YWJj' }), { code: 'drive_auth' });
+});
+
+test('指定資料夾還沒分享給網站：同意過的授權留著，分享後再按一次就綁定，不用重新同意', async (t) => {
+  const { b, env, state, gmail, root, consent, frank: signIn } = photoBackend(t, { anyone: 'reader' });
+  const frank = await signIn();
+  await frank.linkFolder(folderUrl(root));
+  const owned = b.driveFiles(gmail).length;
+  const pending = await frank.startPersonalDrive(folderUrl(root));
+  await assert.rejects(frank.finishPersonalDrive({ state: pending.state, code: consent() }),
+    (error) => error.code === 'drive_share' && error.message.includes(env.GOOGLE_SHEETS_CLIENT_EMAIL));
+  assert.equal(b.driveFiles(gmail).length, owned);
+  assert.equal((await frank.me()).workspace.authorized, true);
+  assert.equal((await frank.drivePhotoStatus()).mode, 'link');
+  assert.equal((await frank.pull()).name, 'Outfit-Frank');
+
+  state.google.files.get(root).editors = [env.GOOGLE_SHEETS_CLIENT_EMAIL];
+  assert.equal((await frank.linkDrive(folderUrl(root))).linked, true);
+});
+
+for (const moves of ['deny', 'ignore']) {
+  test('Google 沒把資料夾移到位時不算綁定，手動拖進指定資料夾後再按一次就完成 ' + moves, async (t) => {
+    const { env, state, gmail, root, consent, files, frank: signIn } = photoBackend(t);
+    files.get(root).editors = [env.GOOGLE_SHEETS_CLIENT_EMAIL];
+    const frank = await signIn();
+    await frank.linkFolder(folderUrl(root));
+    state.moves = moves;
+    const pending = await frank.startPersonalDrive(folderUrl(root));
+    await assert.rejects(frank.finishPersonalDrive({ state: pending.state, code: consent() }),
+      (error) => error.code === 'drive_folder' && /拖/.test(error.message) && !/分享給/.test(error.message));
+    assert.equal((await frank.drivePhotoStatus()).mode, 'link');
+    const [waiting, ...more] = [...files.values()].filter((file) => file.name === 'Outfit 雲端資料' && !file.trashed);
+    assert.equal(more.length, 0);
+    assert.equal(files.get(waiting.parents[0]).trashed, false);
+    await assert.rejects(frank.linkDrive(folderUrl(root)), { code: 'drive_folder' });
+
+    waiting.parents = [root];
+    assert.equal((await frank.linkDrive(folderUrl(root))).linked, true);
+    assert.equal(state.users['frank@outfit.local'].app_metadata.outfit_personal_photos.photoRoot, waiting.id);
+    assert.deepEqual([...files.values()].filter((file) => file.account === gmail && !file.trashed && file.parents[0] === 'root')
+      .map((file) => file.id), [root]);
+  });
+}
+
+test('同意錯帳號、權限範圍不對、授權被撤銷時不綁定，並能重新同意', async (t) => {
+  const { b, state, gmail, root, consent, frank: signIn } = photoBackend(t);
+  const frank = await signIn();
+  await frank.linkFolder(folderUrl(root));
+  const finish = async (code) => frank.finishPersonalDrive({ state: (await frank.startPersonalDrive(folderUrl(root))).state, code });
+  await assert.rejects(finish(consent('someone-else@example.test')), (error) => error.code === 'drive_auth' && error.message.includes(gmail));
+  await assert.rejects(finish(consent(gmail, DRIVE_WRITE)), { code: 'drive_auth' });
+  assert.equal((await frank.me()).workspace.authorized, false);
+  const code = consent();
+  await finish(code);
+  state.google.uploadGrants.delete(code);
+  b.restart();
+  await assert.rejects(frank.drivePhotoUploadStart({ kind: 'item', size: 3, mimeType: 'image/jpeg', name: 'PH-1.jpg', key: hex('a') }), { code: 'drive_auth' });
+  await assert.rejects(frank.linkDrive(folderUrl(root)), { code: 'drive_auth' });
+  assert.equal((await frank.pull()).name, 'Outfit-Frank');
+  assert.equal((await finish(consent())).linked, true);
+});
+
+test('試算表還引用別處的舊照片時照樣綁定，紀錄保留並說明有幾個檔案', async (t) => {
+  const { root, consent, frank: signIn } = photoBackend(t);
+  const frank = await signIn();
+  await frank.linkFolder(folderUrl(root));
+  const { rev } = await frank.pull();
+  await frank.push({ rev, upserts: { Photos: [{ photo_id: 'PH-1', entity_type: 'item', photo_key: hex('b'),
+    drive_file_id: 'old-original-photo', preview_file_id: 'old-preview-photo' }] }, deletes: {} });
+  const pending = await frank.startPersonalDrive(folderUrl(root));
+  const linked = await frank.finishPersonalDrive({ state: pending.state, code: consent() });
+  assert.equal(linked.linked, true);
+  assert.match(linked.notice, /2 個舊照片檔/);
+  assert.equal((await frank.pull()).tables.Photos[0].drive_file_id, 'old-original-photo');
+});
+
+test('新使用者只填名稱、密碼、資料夾：登入後同意一次就有試算表與照片；解除後可重新綁定同一份', async (t) => {
+  const { b, env, state, consent, files } = photoBackend(t);
+  const gmail = 'amy@example.test';
+  const root = b.userFolder(gmail, { name: 'Amy', editors: [env.GOOGLE_SHEETS_CLIENT_EMAIL] });
+  await register({ account: 'amy', password: 'secret1', folder: folderUrl(root), mode: 'workspace' });
+  const amy = session(await login('amy', 'secret1'));
+  const me = await amy.me();
+  assert.deepEqual([me.sheetUrl, me.drive.folderUrl, me.workspace.authorized], ['', 'https://drive.google.com/drive/folders/' + root, false]);
+  const authorize = async () => amy.finishPersonalDrive({
+    state: (await amy.startPersonalDrive(folderUrl(root))).state, code: consent(gmail) });
+  const linked = await authorize();
+  assert.equal(linked.name, SHEET_NAME);
+  const record = state.users['amy@outfit.local'].app_metadata.outfit_personal_photos;
+  assert.deepEqual([files.get(record.sheetId).account, files.get(record.sheetId).parents], [gmail, [record.photoRoot]]);
+  assert.deepEqual(files.get(record.photoRoot).parents, [root]);
+  const { rev } = await amy.pull();
+  await amy.push({ rev, upserts: { Items: [{ item_id: 'ITM-1', name: 'Amy 的外套' }] }, deletes: {} });
+
+  await amy.unlinkDrive();
+  await assert.rejects(amy.linkDrive(folderUrl(root)), { code: 'drive_auth' });
+  assert.equal((await authorize()).sheetUrl, linked.sheetUrl);
+  assert.equal((await amy.pull()).tables.Items[0].name, 'Amy 的外套');
+  assert.deepEqual(state.users['amy@outfit.local'].app_metadata.outfit_personal_photos.folders, record.folders);
 });

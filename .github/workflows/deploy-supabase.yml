@@ -69,7 +69,7 @@ jobs:
               grep -qx "$n" <<<"$names" || { echo "::error::Outfit 工作區的照片傳輸缺少 secret $n"; exit 1; }
             done
           else
-            echo "::warning::尚未設定管理者預先核准的 Outfit 工作區"
+            echo "沒有另設 OUTFIT_WORKSPACES：每個帳號用自己的 Google 授權同步照片"
           fi
 
       - uses: supabase/setup-cli@v1

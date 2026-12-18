@@ -67,8 +67,18 @@ export interface GoogleWorkspace {
   writerEmail: string;
   type?: 'folder' | 'shared';
   requested?: boolean;
+  /** 照片由本人的 Google 授權存取；authorized 是已經按過「允許」。 */
   ownerAuthorization?: boolean;
   authorized?: boolean;
+}
+
+/** 照片同步綁定完成。notice 是已綁定、但要使用者知道的事。 */
+export interface DriveLinked {
+  linked: true;
+  folderUrl: string;
+  name: string;
+  sheetUrl: string;
+  notice?: string;
 }
 
 export type DriveMode = 'workspace' | 'link' | 'legacy' | '';
@@ -129,7 +139,7 @@ export interface NewAccount {
   sheet?: string;
   /** 選填：這個使用者自己能編輯的 Google 雲端硬碟資料夾網址。 */
   folder?: string;
-  /** 專用工作區待管理者設定；只用連結可建立帳號時一併綁定。 */
+  /** workspace 由本人登入後在 Google 同意一次才綁定；link 建立帳號時一併綁定。 */
   mode?: 'link' | 'workspace';
 }
 
@@ -270,11 +280,9 @@ export function session(tokens: Tokens, store: TokenStore = NO_STORE) {
     deleteUser: (userId: string) => send<{ ok: true }>('deleteUser', { userId }),
     pull: () => send<PullResult>('pull'),
     push: (body: { rev: string; upserts: unknown; deletes: unknown }) => send<{ rev: string }>('push', body),
-    linkDrive: (folder?: string) =>
-      send<{ linked: true; folderUrl: string; name: string; sheetUrl: string }>('linkDrive', folder ? { folder } : {}),
+    linkDrive: (folder?: string) => send<DriveLinked>('linkDrive', folder ? { folder } : {}),
     startPersonalDrive: (folder?: string) => send<{ state: string; url: string }>('startPersonalDrive', folder ? { folder } : {}),
-    finishPersonalDrive: (values: { state: string; code: string }) =>
-      send<{ linked: true; folderUrl: string; name: string; sheetUrl: string }>('finishPersonalDrive', values),
+    finishPersonalDrive: (values: { state: string; code: string }) => send<DriveLinked>('finishPersonalDrive', values),
     /** 只同步紀錄；帶資料夾是套用設定，不帶則重新檢查。 */
     linkFolder: (folder?: string) =>
       send<{ mode: 'link'; folderUrl: string; name: string; sheetUrl: string }>('linkFolder', folder ? { folder } : {}),

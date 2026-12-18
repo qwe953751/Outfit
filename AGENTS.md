@@ -30,10 +30,10 @@
 - 靜態資源一律透過 `src/utils/assets.ts` 的 `assetUrl()` 解析（搭配 `vite.config.ts` 的 `base: './'`），不可寫死 `/images/...`，確保 GitHub Pages `/Outfit/` 子路徑與本機開發一致。
 - 資料存在瀏覽器 IndexedDB `outfit_wardrobe_db`（`src/utils/storage.ts`）：`state` 放快照、`photos` 放照片 Blob，照片網址寫成 `idb:<key>`，顯示時一律經 `assetUrl()`。每位使用者一份 workspace（`src/state/`）。
 - 改快照格式時要升 `schemaVersion` 並在 `src/state/migrate.ts` 補遷移；舊資料庫 `outfit_atelier_db` 只讀不寫，不可刪除。
-- 雲端同步：`supabase/functions/outfit-sync/` 部署在 PersionProjects。網站使用 Supabase publishable key 登入並帶 Authorization，函式查驗 `outfit_access` 為 `owner` 或 `member`。Frank 沿用原資料夾和原試算表，以 `drive.file` 授權並核對固定的根目錄、試算表和四個子資料夾。Sheets 存紀錄，Drive 存原圖與預覽，Supabase 管權限與短期任務。Outfit 服務帳號以具名權限讀取 Frank 資料夾、讀寫原試算表，照片由原 Gmail 持有。Frank 的 Windows 與 Mac Worker 以裝置帳號唯讀取圖，其他管理者配置的工作區仍使用 `OUTFIT_WORKSPACES` 與各自的 Google 角色。「只同步紀錄」可沿用試算表，照片由裝置保管。前端在 `src/cloud/`，以上次同步的 `base` 做逐列三方合併。欄位要前後端一起改（`tests/cloud.test.mjs` 會比對）。
+- 雲端同步：`supabase/functions/outfit-sync/` 部署在 PersionProjects。網站使用 Supabase publishable key 登入並帶 Authorization，函式查驗 `outfit_access` 為 `owner` 或 `member`。「同步紀錄與照片」由每個帳號本人在 Google 同意一次 `drive.file` 就綁定：Outfit 自己建立「Outfit 雲端資料」與四個照片資料夾，由服務帳號移進使用者指定的資料夾。不可再把「已有授權紀錄」當成能否授權的條件，也不開 Google 選檔畫面。Frank 沿用原資料夾和原試算表。Sheets 存紀錄，Drive 存原圖與預覽，Supabase 管權限與短期任務。Outfit 服務帳號讀寫試算表並放置資料夾，照片由本人的 Gmail 持有。Frank 的 Windows 與 Mac Worker 以裝置帳號唯讀取圖，其他管理者配置的工作區仍使用 `OUTFIT_WORKSPACES` 與各自的 Google 角色。「只同步紀錄」可沿用試算表，照片由裝置保管。前端在 `src/cloud/`，以上次同步的 `base` 做逐列三方合併。欄位要前後端一起改（`tests/cloud.test.mjs` 會比對）。
 - 帳號：一台只有一個登入中的帳號。各帳號有自己的 workspace。公開的 `directory` 只給顯示名稱、帳號與角色。管理者可重設或刪除其他帳號。帳號未滿 10 個時可自行註冊。網站收集名稱、密碼、資料夾連結，後端用 Auth 管理 API 建立帳號。指定連結需與後端為此帳號核准的根目錄一致才會自動連結。換新憑證一律經 `session()` 的 Web Locks。
 - 部署一律走 GitHub Actions `deploy-supabase.yml`。repo secret `SUPABASE_ACCESS_TOKEN` 只管 PersionProjects。部署與改 secrets 要使用者當次同意，後端部署成功並驗證後才發布相依前端。設定見 `Doc/Google雲端設定.md`。
-- 使用者的資料夾、試算表編號、金鑰與密碼都不可寫進 repo（repo 是公開的）。本機測試用 `node tests/support/fake-cloud.mjs`。
+- 使用者的資料夾、試算表編號、金鑰與密碼都不可寫進 repo（repo 是公開的）。本機測試用 `node tests/support/fake-cloud.mjs`，加 `--consent` 時從「還沒授權過照片」開始。
 - 左側聊天室支援 `src/engine/` 的規則引擎及訂閱 Worker。`worker/` 在獨立裝置執行模型，`outfit-sync` 與 `supabase/migrations/` 管理短期佇列與租約。照片授權、站點啟用條件與裝置設定見 [開發環境](Doc/開發環境.md#訂閱-worker)。拍照找衣使用顏色與輪廓比對。介面據實顯示同步和模型進度。
 - 後續串接 Google Drive / Google Sheets 與視覺 AI 模型 API（見 `Doc/TODO.md`）時，所有憑證與金鑰不可進入前端程式碼或 git repository。唯一例外是 Supabase publishable key，它設計上就是公開的（同 Investment）。
 

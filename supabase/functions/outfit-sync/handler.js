@@ -4,7 +4,7 @@ import { WORKER_VERSION } from './chat-contract.mjs';
 import { createDrivePhotoActions } from './drive-photo.mjs';
 import { DRIVE_WRITE, SHEETS_WRITE, serviceAccountToken } from './google-account.mjs';
 import { workspaceDirectory } from './workspace-drive.mjs';
-import { createPersonalDrive, privatePhotoPayload } from './personal-drive.mjs';
+import { APP_FOLDER_NAME, createPersonalDrive, privatePhotoPayload } from './personal-drive.mjs';
 
 export const TABLES = {
   Items: ['item_id', 'name', 'category', 'color', 'color_hex', 'fit', 'brand', 'size', 'material', 'location', 'ownership_status', 'wear_status', 'main_photo_id', 'tags', 'wear_count', 'last_worn', 'feedback_json'],
@@ -313,7 +313,7 @@ export function createHandler(env, request = fetch) {
   const folderLink = (id) => (id ? 'https://drive.google.com/drive/folders/' + id : '');
   const fail = (code, text) => new Fail(code, text);
   const codec = privatePhotoPayload(env, fail);
-  const personal = createPersonalDrive({ env, drive, request, fail, codec });
+  const personal = createPersonalDrive({ env, drive, request, fail, codec, sheetName: SHEET_NAME });
   const workspaces = workspaceDirectory({ env, drive, request, fail, personal });
   const usesWorkspace = (user) => driveOf(user).mode === 'workspace' || Boolean(workspaces.forUser(user));
   const workersReady = (workspace) =>
@@ -458,11 +458,11 @@ export function createHandler(env, request = fetch) {
       await setMeta(user, { outfit_sheet: sheetId, outfit_drive: { mode: 'link', requestedRoot: root, sheet: sheetId } });
       return { mode: 'link', folderUrl: folderLink(root), name: book.title, sheetUrl: book.url };
     }
-    if (saved.mode === 'workspace' || saved.token) throw fail('drive_folder_locked', '請先完成指定 Outfit 資料夾的設定');
+    if ((saved.mode === 'workspace' && !personal.available(user)) || saved.token) throw fail('drive_folder_locked', '請先完成指定 Outfit 資料夾的設定');
     if (saved.mode === 'link' && saved.root && asked && asked !== saved.root) {
       throw new Fail('drive_folder_locked', '連結中不能更換資料夾。資料夾有問題時請依提示排查後按「重新檢查」；要改用別的資料夾，請先「解除連結」再重新綁定');
     }
-    const root = asked || saved.root;
+    const root = asked || saved.root || saved.requestedRoot;
     if (!root) throw new Fail('bad_request', '請貼上 Google 雲端硬碟資料夾的網址');
     const moved = Boolean(saved.root) && root !== saved.root;
     const kept = moved ? {} : foldersOf(saved);
@@ -470,6 +470,30 @@ export function createHandler(env, request = fetch) {
     const sheet = await linkSheet(root, moved ? [] : [sheetOf(user), kept.sheet]);
     await setMeta(user, { outfit_sheet: sheet.id, outfit_drive: { ...kept, root, mode: 'link', sheet: sheet.id } });
     return { mode: 'link', folderUrl: folderLink(root), name: sheet.book.title, sheetUrl: sheet.book.url };
+  }
+
+  /**
+   * 同步紀錄與照片：用本人的 Google 授權接好指定資料夾並存進帳號。
+   * 還沒同意過或授權失效時丟 drive_auth，前端收到就開 Google 同意頁。
+   */
+  async function connectPersonal(user, root, sheet) {
+    const { record, isPublic } = await personal.connect(user, root, sheet);
+    const { token } = driveOf(user);
+    const existing = await readBook(record.sheetId, personal.sheetToken);
+    const book = await openBook(record.sheetId, personal.sheetToken, existing);
+    await setMeta(user, {
+      outfit_sheet: record.sheetId,
+      outfit_personal_photos: record,
+      outfit_drive: { mode: 'workspace', root: record.rootId, sheet: record.sheetId, ...record.folders },
+    });
+    await revoke(token);
+    // 舊照片不在新位置不擋綁定：紀錄照留，講清楚有幾個檔案讀不到。
+    const outside = await workspaces.outsidePhotos(workspaces.requireLinked(user), existing.tables.Photos ?? []);
+    const notice = [
+      outside ? `試算表裡有 ${outside} 個舊照片檔不在「${APP_FOLDER_NAME}」，其他裝置看不到，請在拍照的裝置重新加入` : '',
+      isPublic ? '照片資料夾目前是公開連結，請在 Google 雲端硬碟把一般存取權改成「限制」' : '',
+    ].filter(Boolean).join('；');
+    return { linked: true, folderUrl: folderLink(record.rootId), name: book.title, sheetUrl: book.url, ...(notice ? { notice } : {}) };
   }
 
   /** 刪帳號：撤銷這個帳號的 Google 授權。雲端硬碟裡的原圖與試算表是使用者自己的檔案，不刪。 */
@@ -607,12 +631,13 @@ export function createHandler(env, request = fetch) {
           type: workspace.driveId ? 'shared' : 'folder',
           requested: driveOf(user).requestedRoot === workspace.rootId && !workspaces.linked(user),
           ...(workspace.transport === 'edge' ? { ownerAuthorization: true, authorized: true } : {}),
-        } : personal.configured(user) ? {
-          folderUrl: folderLink(driveOf(user).root || driveOf(user).requestedRoot),
+        } : personal.available(user) ? {
+          // 綁定中才鎖定資料夾；還沒綁定時由使用者貼網址。
+          folderUrl: sheet ? folderLink(driveOf(user).root || driveOf(user).requestedRoot) : '',
           writerEmail: env('GOOGLE_SHEETS_CLIENT_EMAIL'),
           type: 'folder',
           ownerAuthorization: true,
-          authorized: false,
+          authorized: personal.granted(user),
         } : null,
         workerEnabled: workersReady(workspace),
       };
@@ -627,26 +652,19 @@ export function createHandler(env, request = fetch) {
     async finishPersonalDrive({ state, code }, { user, sheet }) {
       const workspace = workspaces.forUser(user);
       if (workspace && workspace.transport !== 'edge') throw fail('drive_settings', '請使用目前工作區的連結設定');
-      const enrollment = await personal.finish(user, state, code, sheet, async (candidate) => {
-        const existing = await readBook(candidate.sheetId, personal.sheetToken);
-        await workspaces.checkExistingPhotos(candidate, existing.tables.Photos ?? []);
-      });
-      const book = await openBook(enrollment.sheetId, personal.sheetToken);
-      await setMeta(user, {
-        outfit_sheet: enrollment.sheetId,
-        outfit_personal_photos: enrollment,
-        outfit_drive: { mode: 'workspace', root: enrollment.rootId, sheet: enrollment.sheetId, ...enrollment.folders },
-      });
-      return { linked: true, folderUrl: folderLink(enrollment.rootId), name: book.title, sheetUrl: book.url };
+      const granted = await personal.finish(user, state, code, sheet);
+      const previous = user.app_metadata.outfit_personal_photos;
+      await setMeta(user, { outfit_personal_photos: { ...(previous?.rootId === granted.rootId ? previous : {}), ...granted } });
+      return connectPersonal(user, granted.rootId, sheet);
     },
 
-    async linkDrive({ code, folder }, { user }) {
+    async linkDrive({ code, folder }, { user, sheet }) {
       if (code) throw fail('drive_settings', '請使用指定的 Google 照片授權流程');
       const workspace = workspaces.forUser(user);
-      if (!workspace) {
-        if (personal.configured(user)) throw fail('drive_not_granted', '照片同步等待管理者在指定資料夾設定 Google 權限');
-        throw fail('drive_settings', '管理者尚未為此帳號設定 Outfit 專用 Google 工作區');
+      if ((!workspace || workspace.transport === 'edge') && personal.available(user)) {
+        return connectPersonal(user, folder ? folderIdFrom(folder) : driveOf(user).root || driveOf(user).requestedRoot, sheet);
       }
+      if (!workspace) throw fail('drive_settings', '後端還沒設定 Google 照片授權，請聯絡管理者');
       if (folder && folderIdFrom(folder) !== workspace.rootId) {
         throw fail('drive_folder_locked', '請使用管理者指定的 Outfit 資料夾連結');
       }
@@ -656,8 +674,7 @@ export function createHandler(env, request = fetch) {
         throw fail('drive_migration', '請先將這個帳號原有的 Outfit 試算表遷入專用工作區，再回來連結');
       }
       const token = () => workspaces.checkedSheetToken(workspace);
-      if (workspace.transport === 'edge') await personal.recheck(user, workspace);
-      else await workspaces.checkWorkspace(workspace);
+      await workspaces.checkWorkspace(workspace);
       const existing = await readBook(workspace.sheetId, token);
       await workspaces.checkExistingPhotos(workspace, existing.tables.Photos ?? []);
       const book = await openBook(workspace.sheetId, token, existing);
@@ -665,7 +682,7 @@ export function createHandler(env, request = fetch) {
         outfit_sheet: workspace.sheetId,
         outfit_drive: { mode: 'workspace', root: workspace.rootId, sheet: workspace.sheetId, ...workspace.folders },
       });
-      if (workspace.transport !== 'edge') await revoke(saved.token);
+      await revoke(saved.token);
       return { linked: true, folderUrl: folderLink(workspace.rootId), name: book.title, sheetUrl: book.url };
     },
 

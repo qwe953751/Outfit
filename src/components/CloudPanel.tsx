@@ -3,6 +3,7 @@ import { Cloud, RefreshCw, Unlink } from 'lucide-react';
 import type { CloudLink } from '../types';
 import type { CloudState } from '../cloud/useCloudSync';
 import type { GoogleWorkspace } from '../cloud/client';
+import { canApplyPlan } from '../cloud/drive';
 
 const FIELD =
   'ui-pill w-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs focus:border-[var(--accent)] focus:outline-none';
@@ -17,22 +18,25 @@ export interface CloudPanelProps {
   onSync: (mode?: 'stop' | 'restore' | 'accept') => void;
   googleWorkspace: GoogleWorkspace | null;
   serviceAccount: string;
+  /** 最近一次 Google 綁定要使用者處理的事（從同意頁回來時面板是關著的）。 */
+  notice: string;
   onLinkDrive: (folder?: string) => Promise<void>;
   onLinkFolder: (folder?: string) => Promise<void>;
   onUnlinkDrive: () => Promise<void>;
 }
 
 export const CloudPanel: React.FC<CloudPanelProps> = ({
-  link, state, onUnbind, onSync, googleWorkspace, serviceAccount, onLinkDrive, onLinkFolder, onUnlinkDrive,
+  link, state, onUnbind, onSync, googleWorkspace, serviceAccount, notice, onLinkDrive, onLinkFolder, onUnlinkDrive,
 }) => {
   const drive = link.drive;
   const hasBinding = Boolean(link.sheetUrl);
   const connected = hasBinding && drive?.mode === 'workspace' && drive.linked && drive.ready;
-  const currentMode = connected ? 'workspace' : 'link';
+  // 建帳號時填了資料夾的人還沒綁定，預設停在要他完成的那個選項。
+  const currentMode = connected || (!hasBinding && drive?.mode === 'workspace') ? 'workspace' : 'link';
   const currentPlan = connected ? '同步紀錄與照片' : hasBinding ? '只同步紀錄' : '尚未綁定';
   const bound = drive?.folderUrl ?? '';
   const approved = googleWorkspace?.folderUrl ?? '';
-  const photosReady = Boolean(googleWorkspace && (!googleWorkspace.ownerAuthorization || googleWorkspace.authorized));
+  const needsConsent = Boolean(googleWorkspace?.ownerAuthorization && !googleWorkspace.authorized);
   const [folder, setFolder] = useState(approved || bound);
   const [mode, setMode] = useState<'link' | 'workspace'>(currentMode);
   const [editing, setEditing] = useState(false);
@@ -40,6 +44,7 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
   const [message, setMessage] = useState<string | null>(null);
   const showSettings = editing || !hasBinding;
   const applying = busy || state.kind === 'syncing';
+  const canApply = !applying && canApplyPlan(mode, folder, googleWorkspace);
 
   useEffect(() => {
     setFolder(approved || bound);
@@ -158,7 +163,7 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
           className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5"
           onSubmit={(event) => {
             event.preventDefault();
-            if (applying || !folder.trim() || (mode === 'workspace' && !photosReady)) return;
+            if (!canApply) return;
             void act(async () => {
               await (mode === 'workspace' ? onLinkDrive(folder.trim()) : onLinkFolder(folder.trim()));
               setEditing(false);
@@ -169,9 +174,9 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
             <legend className="font-semibold">{hasBinding ? '變更同步方案' : '設定同步方案'}</legend>
             <label className="block">
               <span className={HINT}>Google Drive 資料夾連結</span>
-              <input type="url" required value={folder} readOnly={Boolean(approved || (hasBinding && bound)) || mode === 'workspace'}
+              <input type="url" required value={folder} readOnly={Boolean(approved || (hasBinding && bound))}
                 onChange={(event) => setFolder(event.target.value)}
-                placeholder={mode === 'workspace' ? '等待管理者設定資料夾' : 'https://drive.google.com/drive/folders/…'} className={FIELD} />
+                placeholder="https://drive.google.com/drive/folders/…" className={FIELD} />
             </label>
             {approved && (mode === 'link' || connected) && <p className={HINT}>{driveLink(approved)}</p>}
             <p className={HINT}>{hasBinding ? '套用後才會變更目前方案。' : '選擇同步內容。'}</p>
@@ -187,11 +192,16 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
           {mode === 'link' && !hasBinding && serviceAccount && (
             <p className={HINT}>請將編輯權限直接分享給 Outfit 服務帳號 <span className="break-all">{serviceAccount}</span>。</p>
           )}
-          {mode === 'workspace' && !photosReady && (
-            <p role="status" className={HINT}>照片同步等待管理者設定指定資料夾的 Google 權限。</p>
+          {mode === 'workspace' && !googleWorkspace && (
+            <p role="status" className={HINT}>正在確認帳號的 Google 設定。若一直停在這裡，請檢查網路後重新整理。</p>
+          )}
+          {mode === 'workspace' && needsConsent && (
+            <p className={HINT}>
+              按下後會開啟 Google 同意頁。用這個資料夾的 Google 帳號按「允許」，回來就完成綁定。這個授權只能存取 Outfit 自己建立的檔案，看不到你雲端硬碟裡的其他東西。
+            </p>
           )}
           <div className="flex flex-wrap items-center gap-2">
-            <button type="submit" disabled={applying || !folder.trim() || (mode === 'workspace' && !photosReady)}
+            <button type="submit" disabled={!canApply}
               className="ui-accent-btn px-3.5 py-2 font-semibold disabled:opacity-50">
               {busy ? '檢查中…' : mode === 'workspace' && !connected ? '確認授權並綁定' : hasBinding ? '套用方案' : '確認綁定'}
             </button>
@@ -199,7 +209,7 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
           </div>
         </form>
       )}
-      {message && <p role="alert" className="break-all text-[11px] text-[var(--warn)]">{message}</p>}
+      {(message ?? notice) && <p role="alert" className="break-words text-[11px] leading-relaxed text-[var(--warn)]">{message ?? notice}</p>}
     </div>
   );
 };

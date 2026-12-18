@@ -40,6 +40,12 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     serviceAccountCanCreate: false,
     /** 測試用：Google Cloud 專案還沒啟用 Drive API。 */
     driveApiOff: false,
+    /** 測試用：Google 是否讓只有 drive.file 的 App 直接在別人建立的資料夾裡新增（文件沒寫，預設照 404 處理）。 */
+    appMayUseForeignParent: false,
+    /** Google 拒絕移動資料夾（'deny'），或回成功卻沒移（'ignore'）。 */
+    moves: '',
+    /** 測試用：App 看不到自己沒有權限的上層資料夾編號。 */
+    hideForeignParents: false,
     sessions: [],
     /** 換過的 refresh token → 它屬於哪一次登入。 */
     usedRefresh: new Map(),
@@ -115,6 +121,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       if (url.pathname === '/revoke') {
         const r = g.refresh.get(body.get('token'));
         if (r) r.revoked = true;
+        g.uploadGrants.delete(body.get('token'));
         return json({});
       }
       if (['authorization_code', 'refresh_token'].includes(body.get('grant_type'))) {
@@ -250,7 +257,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     if (f.editors?.includes(account)) return 'writer';
     // 「知道連結的任何人」：任何登入的 Google 身分（含 service account）拿檔案編號就能用。
     if (f.anyone === 'writer') return 'writer';
-    const inherited = (f.parents ?? []).map((p) => roleOf(state.google.files.get(p), account, depth + 1)).find(Boolean);
+    const inherited = f.inheritedPermissionsDisabled ? '' : (f.parents ?? []).map((p) => roleOf(state.google.files.get(p), account, depth + 1)).find(Boolean);
     return inherited || (f.viewers?.includes(account) || f.anyone === 'reader' ? 'reader' : '');
   }
   const used = (account) => [...state.google.files.values()].filter((f) => f.account === account).reduce((n, f) => n + (f.data?.length ?? 0), 0);
@@ -298,9 +305,11 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     const noSpace = (parents) => robot && !state.serviceAccountCanCreate && !g.files.get(parents?.[0])?.driveId
       ? error(403, 'Service Accounts do not have storage quota.', 'storageQuotaExceeded') : null;
     const role = (f) => {
-      if (grant.picked && !(grant.picked.has(f?.id) || (f?.account === account && f?.appProperties?.outfit_key))) return '';
+      // drive.file：只看得到使用者挑給 App 的，以及 App 自己建立的檔案；知道編號也一樣是 404。
+      if (grant.picked && !(grant.picked.has(f?.id) || (f?.account === account && f?.app))) return '';
       return roleOf(f, account);
     };
+    const byApp = grant.picked ? { app: true } : {};
     const canEdit = (f) => ['owner', 'writer'].includes(role(f));
     const driveId = /^\/drive\/v3\/drives\/([^/]+)$/.exec(path)?.[1];
     if (driveId) {
@@ -315,9 +324,15 @@ export function createBackend({ password = 'correct-horse' } = {}) {
         },
       });
     }
+    const visibleParents = (f) => {
+      if (f.hideParentUntilNamed && account !== f.account && !g.files.get(f.parents[0])?.viewers?.includes(account)) return undefined;
+      if (grant.picked && state.hideForeignParents && !role(g.files.get(f.parents[0]))) return undefined;
+      return f.parents;
+    };
     const parentsOk = (parents = []) => {
       for (const p of parents) {
         const f = g.files.get(p);
+        if (f && grant.picked && state.appMayUseForeignParent && roleOf(f, account) === 'owner') continue;
         if (!f || !role(f)) return error(404, `File not found: ${p}.`);
         if (!canEdit(f)) return error(403, 'The user does not have sufficient permissions for this file.', 'insufficientFilePermissions');
       }
@@ -329,33 +344,34 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       const bad = parentsOk(meta.parents) ?? noSpace(meta.parents);
       if (bad) return bad;
       const id = crypto.randomUUID();
-      g.uploads.set(id, { ...meta, account, driveId: g.files.get(meta.parents?.[0])?.driveId, parents: meta.parents ?? ['root'] });
+      g.uploads.set(id, { ...meta, ...byApp, account, driveId: g.files.get(meta.parents?.[0])?.driveId, parents: meta.parents ?? ['root'] });
       return new Response(null, { status: 200, headers: { Location: `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=${id}` } });
     }
     if (path === '/drive/v3/files' && method === 'POST') {
       const bad = parentsOk(body.parents) ?? noSpace(body.parents);
       if (bad) return bad;
       const id = `${body.mimeType === FOLDER ? 'folder' : body.mimeType === SPREADSHEET ? 'sheet' : 'file'}-${crypto.randomUUID()}`;
-      g.files.set(id, { ...body, id, account, driveId: g.files.get(body.parents?.[0])?.driveId, parents: body.parents ?? ['root'], trashed: false });
-      return json({ id });
+      g.files.set(id, { ...body, ...byApp, id, account, driveId: g.files.get(body.parents?.[0])?.driveId, parents: body.parents ?? ['root'], trashed: false });
+      return json({ id, parents: body.parents ?? ['root'] });
     }
     if (path === '/drive/v3/files' && method === 'GET') {
       const q = url.searchParams.get('q') ?? '';
       const selectedDrive = url.searchParams.get('driveId');
       if (selectedDrive && (!g.drives.has(selectedDrive) || !role(g.files.get(selectedDrive)))) return error(404, 'Shared drive not found');
       const parent = /'([^']+)' in parents/.exec(q)?.[1];
-      const key = /value='([^']+)'/.exec(q)?.[1];
+      const [, property, key] = /key='([^']+)' and value='([^']+)'/.exec(q) ?? [];
       const names = [...q.matchAll(/(?:^|\W)name = '([^']+)'/g)].map((match) => match[1]);
       const mimeType = /mimeType = '([^']+)'/.exec(q)?.[1];
       const files = [...g.files.values()].filter(
         (f) =>
           role(f) && !f.trashed && (parent === undefined || f.parents.includes(parent)) &&
           (!selectedDrive || f.driveId === selectedDrive) &&
-          (key === undefined || f.appProperties?.outfit_key === key) &&
+          (key === undefined || f.appProperties?.[property] === key) &&
           (!names.length || names.includes(f.name)) &&
           (mimeType === undefined || f.mimeType === mimeType)
       );
-      return json({ files: files.map(({ id, name, mimeType, trashed, parents, driveId }) => ({ id, name, mimeType, trashed, parents, driveId })) });
+      return json({ files: files.map((f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, trashed: f.trashed,
+        parents: visibleParents(f), driveId: f.driveId, appProperties: f.appProperties })) });
     }
     const [_, changedFile, changedPermission] = /^\/drive\/v3\/files\/([^/]+)\/permissions\/([^/]+)$/.exec(path) ?? [];
     if (changedFile && method === 'DELETE') {
@@ -373,7 +389,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
         ...(file.editors ?? []).map((emailAddress) => ({ type: 'user', role: 'writer', emailAddress })),
         ...(file.viewers ?? []).map((emailAddress) => ({ type: 'user', role: 'reader', emailAddress })),
         ...(file.anyone ? [{ id: 'anyone', type: 'anyone', role: file.anyone }] : []),
-        ...file.parents.flatMap((parent) => g.files.has(parent) ? describe(g.files.get(parent)) : []),
+        ...(file.inheritedPermissionsDisabled ? [] : file.parents.flatMap((parent) => g.files.has(parent) ? describe(g.files.get(parent)) : [])),
       ];
       return json({ permissions: describe(item) });
     }
@@ -393,8 +409,17 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     if (!file || !role(file) || (file.driveId && url.searchParams.get('supportsAllDrives') !== 'true')) return error(404, 'File not found');
     if (method === 'PATCH') {
       if (!canEdit(file)) return error(403, 'The user does not have sufficient permissions for this file.', 'insufficientFilePermissions');
-      Object.assign(file, typeof body === 'object' ? body : JSON.parse(body));
-      return json({ id: file.id });
+      const [add, remove] = ['addParents', 'removeParents'].map((name) => url.searchParams.get(name));
+      if (add) {
+        // 編輯者可以把項目從一個自己能編輯的資料夾，移到另一個自己能編輯的資料夾。
+        const bad = parentsOk([remove, add].filter(Boolean));
+        if (bad) return bad;
+        if (remove !== file.parents[0]) return error(403, 'Increasing the number of parents is not allowed', 'cannotAddParent');
+        if (state.moves === 'deny') return error(403, 'Cannot move this item', 'cannotMoveItem');
+        if (state.moves !== 'ignore') file.parents = [add];
+      }
+      Object.assign(file, body === undefined ? {} : typeof body === 'object' ? body : JSON.parse(body));
+      return json({ id: file.id, parents: visibleParents(file) });
     }
     if (url.searchParams.get('alt') === 'media') return new Response(file.data, { headers: { 'Content-Type': file.mimeType } });
     return json({
@@ -402,8 +427,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       name: file.name,
       mimeType: file.mimeType,
       trashed: file.trashed,
-      parents: file.hideParentUntilNamed && account !== file.account &&
-        !g.files.get(file.parents[0])?.viewers?.includes(account) ? undefined : file.parents,
+      parents: visibleParents(file),
       driveId: file.driveId,
       appProperties: file.appProperties,
       owners: [{ emailAddress: file.account }],
@@ -478,6 +502,8 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     state,
     env,
     handler,
+    /** 後端重新啟動：記憶體裡快取的 Google 短效權杖都不在了。 */
+    restart: () => { handler = undefined; },
     raw: call,
     browserFetch,
     request,
@@ -565,7 +591,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   // 一般使用者 amy，綁定自己的試算表 AMYBOOK；另外分享一份還沒人用的 SPAREBOOK，測綁定。
   backend.state.books.AMYBOOK = newBook('Outfit-Amy');
   backend.state.books.SPAREBOOK = newBook('Outfit-Spare');
-  backend.addWorkspace(undefined, { personal: true });
+  if (process.argv.includes('--consent')) {
+    // 和正式站相同的起點：Frank 已綁定只同步紀錄，還沒授權過照片。/consent 產生一個「按了允許」的授權碼。
+    Object.assign(backend.env, { GOOGLE_SHEETS_CLIENT_EMAIL: 'writer@project-test.iam.gserviceaccount.com',
+      GOOGLE_OAUTH_CLIENT_ID: 'photo-client', GOOGLE_OAUTH_CLIENT_SECRET: 'photo-client-secret' });
+    const root = backend.userFolder('frank@example.test', { name: 'Frank', id: 'folder-frank-closet', anyone: 'writer' });
+    const sheet = backend.userSheet('frank@example.test', root, 'Outfit-Frank');
+    backend.addBook(sheet, 'Outfit-Frank');
+    state.google.files.get(sheet).editors = [backend.env.GOOGLE_SHEETS_CLIENT_EMAIL];
+    Object.assign(state.users[OWNER].app_metadata, { outfit_sheet: sheet, outfit_drive: { mode: 'link', requestedRoot: root, sheet } });
+  } else backend.addWorkspace(undefined, { personal: true });
   backend.userFolder('amy-google', { name: 'Amy 的衣櫃', id: 'folder-link-closet', editors: [SERVICE_ACCOUNT] });
   backend.state.users['amy@outfit.local'] = newUser('outfit-local-test', { outfit_access: 'member', outfit_sheet: 'AMYBOOK' }, { outfit_name: 'Amy' });
   http
@@ -585,6 +620,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           users: Object.fromEntries(Object.entries(users).map(([e, u]) => [e, { ...u.app_metadata, ...(u.app_metadata.outfit_drive ? { outfit_drive: { ...u.app_metadata.outfit_drive, token: u.app_metadata.outfit_drive.token ? '(已加密)' : undefined } } : {}) }])),
           drive: [...google.files.values()].map((f) => ({ id: f.id, account: f.account, name: f.name, parents: f.parents, size: f.data?.length ?? 0, mimeType: f.mimeType, trashed: f.trashed })),
         }));
+      }
+      if (req.url.startsWith('/consent')) {
+        const code = 'consent-' + crypto.randomUUID();
+        const account = new URL(req.url, 'http://localhost').searchParams.get('account') ?? 'frank@example.test';
+        state.google.uploadGrants.set(code, { account, scope: DRIVE_FILE, picked: new Set() });
+        return res.end(code);
       }
       if (req.url === '/wipe') return res.end(String((backend.sheet('Items').cells.length = 1)));
       // 讓憑證過期，測自動換新。

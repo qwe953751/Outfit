@@ -49,7 +49,7 @@ export function workspaceDirectory({ env, drive, request, fail, personal }) {
           : writeToken;
         const personalToken = personal ? uploadAccountToken({ credentials: uploader, request }) : null;
         found.set(ownerId, {
-          rootId, driveId, sheetId, folders, viewers, writerEmail: writer.email,
+          rootId, photoRoot: rootId, driveId, sheetId, folders, viewers, writerEmail: writer.email,
           uploaderEmail: personal ? uploader.email : '', uploaderRole, uploadToken, writeToken,
           readToken: safeToken(tokenFor(DRIVE_READ)),
         });
@@ -145,21 +145,38 @@ export function workspaceDirectory({ env, drive, request, fail, personal }) {
     if (!driveId) await checkPersonalFolder(workspace, token);
   }
 
+  /** 服務帳號只有檔案本身的具名權限時，Google 不回傳上層編號；看得到而且不對才算移走。 */
+  const inside = (file, parents) => !file.parents?.length || parents.includes(file.parents[0]);
+
   async function checkedSheetToken(workspace) {
     const token = await workspace.writeToken();
-    const { rootId, driveId, sheetId } = workspace;
-    if (!child(await metadata(token, sheetId), sheetId, rootId, driveId, SHEET)) {
+    const { rootId, photoRoot, driveId, sheetId } = workspace;
+    const file = await metadata(token, sheetId);
+    const valid = workspace.transport === 'edge'
+      ? file?.id === sheetId && file.mimeType === SHEET && file.trashed === false && inside(file, [rootId, photoRoot])
+      : child(file, sheetId, rootId, driveId, SHEET);
+    if (!valid) {
       throw fail('drive_sheet', '綁定的試算表已移出 Outfit 工作區');
     }
     return token;
   }
 
-  async function checkExistingPhotos(workspace, rows) {
+  /** Outfit 自己的資料夾還在使用者指定的資料夾裡，才繼續上傳。 */
+  async function checkPhotoRoot(workspace, token) {
+    const { rootId, photoRoot } = workspace;
+    if (photoRoot === rootId) return;
+    const file = await metadata(token, photoRoot);
+    if (file?.id !== photoRoot || file.trashed !== false || !inside(file, [rootId])) {
+      throw fail('drive_folder', 'Outfit 的雲端資料夾已移出指定位置，請在 Google 雲端硬碟移回後再同步');
+    }
+  }
+
+  /** 試算表引用、但不在這個工作區照片資料夾裡的檔案數。 */
+  async function outsidePhotos(workspace, rows) {
     const originals = new Set(rows.map((row) => row.drive_file_id).filter(Boolean));
     const previews = new Set(rows.map((row) => row.preview_file_id).filter(Boolean));
-    if (!originals.size && !previews.size) return;
-    const migrationRequired = () => fail('drive_migration', '試算表仍引用舊工作區的照片，請先完成照片遷移');
-    if (![...originals, ...previews].every(isId) || [...previews].some((id) => originals.has(id))) throw migrationRequired();
+    const left = () => originals.size + previews.size;
+    if (!left() || ![...originals, ...previews].every(isId) || [...previews].some((id) => originals.has(id))) return left();
     const token = await (workspace.transport === 'edge' ? workspace.readToken() : workspace.writeToken());
     const { folders, driveId } = workspace;
     await Promise.all(FILE_KINDS.map(async (kind) => {
@@ -182,8 +199,12 @@ export function workspaceDirectory({ env, drive, request, fail, personal }) {
         pageToken = result?.nextPageToken;
       } while (pageToken && missing.size);
     }));
-    if (originals.size || previews.size) throw migrationRequired();
+    return left();
   }
 
-  return { forUser, linked, requireLinked, checkWorkspace, checkedSheetToken, checkExistingPhotos, metadata, child };
+  async function checkExistingPhotos(workspace, rows) {
+    if (await outsidePhotos(workspace, rows)) throw fail('drive_migration', '試算表仍引用舊工作區的照片，請先完成照片遷移');
+  }
+
+  return { forUser, linked, requireLinked, checkWorkspace, checkedSheetToken, checkPhotoRoot, checkExistingPhotos, outsidePhotos, metadata, child };
 }

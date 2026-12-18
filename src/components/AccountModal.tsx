@@ -309,7 +309,7 @@ export const AccountModal: React.FC<{
                 className={FIELD}
               />
             </label>
-            <p className={HINT}>資料夾權限核對後會自動連結。未填時可先在這台使用。</p>
+            <p className={HINT}>建立後在「Google 雲端」按「確認授權並綁定」，用這個資料夾的 Google 帳號同意一次就完成。未填時可先在這台使用。</p>
             <button
               type="submit"
               disabled={registerForm.busy || !accountOk || form.password.length < MIN_PASSWORD}

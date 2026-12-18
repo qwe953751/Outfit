@@ -1,4 +1,4 @@
-import { CloudError, type DrivePhotoTicket, type session } from './client.ts';
+import { CloudError, type DrivePhotoTicket, type GoogleWorkspace, type session } from './client.ts';
 
 /** 和後端 folderIdFrom 使用相同的規則。 */
 export function folderIdFrom(text: string): string {
@@ -92,6 +92,13 @@ export function originalName(photoId: string, original: Blob, fallback: { name?:
     'jpg';
   return `${photoId}.${ext.toLowerCase()}`;
 }
+
+/**
+ * 「確認授權並綁定」能不能按。還沒授權時也要能按，因為按下去才會開 Google 同意頁；
+ * 拿「已授權」當條件會讓按鈕永遠是灰的（2026-12-18 正式站發生過）。
+ */
+export const canApplyPlan = (mode: 'link' | 'workspace', folder: string, workspace: GoogleWorkspace | null | undefined): boolean =>
+  Boolean(folder.trim()) && (mode === 'link' || Boolean(workspace));
 
 const PERSONAL_LINK_KEY = 'outfit-photo-oauth';
 

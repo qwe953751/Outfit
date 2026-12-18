@@ -74,11 +74,11 @@ export function createDrivePhotoActions({ env, request, drive, workspaces, admin
       throw fail('bad_request', '照片上傳資料不完整');
     }
     if (workspace.transport !== 'edge') configuration();
-    const { rootId, driveId, folders } = workspace;
+    const { rootId, photoRoot, driveId, folders } = workspace;
     const parent = folders[kind];
     const token = await workspace.uploadToken();
-    const folder = await workspaces.metadata(token, parent);
-    if (!workspaces.child(folder, parent, rootId, driveId, FOLDER) ||
+    const [folder] = await Promise.all([workspaces.metadata(token, parent), workspaces.checkPhotoRoot(workspace, token)]);
+    if (!workspaces.child(folder, parent, photoRoot, driveId, FOLDER) ||
         folder.capabilities?.canAddChildren !== true) {
       throw fail('drive_folder', '照片資料夾已移出 Outfit 工作區或無法寫入');
     }
@@ -139,7 +139,7 @@ export function createDrivePhotoActions({ env, request, drive, workspaces, admin
     if (decoded.length !== length) throw fail('bad_request', '照片分段大小不符');
     const token = await workspace.uploadToken();
     const meta = await workspaces.metadata(token, parent);
-    if (!workspaces.child(meta, parent, workspace.rootId, workspace.driveId, FOLDER) ||
+    if (!workspaces.child(meta, parent, workspace.photoRoot, workspace.driveId, FOLDER) ||
         meta.capabilities?.canAddChildren !== true) throw fail('drive_folder', '照片資料夾已移出 Outfit 工作區或無法寫入');
     const res = await request(location, {
       method: 'PUT', redirect: 'manual', signal: AbortSignal.timeout(60_000),
@@ -168,9 +168,9 @@ export function createDrivePhotoActions({ env, request, drive, workspaces, admin
   async function edgePreview(workspace, id, key) {
     if (!isId(id) || !isKey(key)) throw fail('bad_request', '照片識別碼無效');
     const token = await workspace.readToken();
-    const { rootId, driveId, folders } = workspace;
+    const { photoRoot, driveId, folders } = workspace;
     const parent = await workspaces.metadata(token, folders.preview);
-    if (!workspaces.child(parent, folders.preview, rootId, driveId, FOLDER)) {
+    if (!workspaces.child(parent, folders.preview, photoRoot, driveId, FOLDER)) {
       throw fail('forbidden', '預覽資料夾已移出 Outfit 工作區');
     }
     const file = await drive(token, filePath(id) + '?fields=id,parents,driveId,trashed,mimeType,size&supportsAllDrives=true');
@@ -245,7 +245,7 @@ export function createDrivePhotoActions({ env, request, drive, workspaces, admin
       const parent = meta.parents?.[0];
       if (!MIME.test(meta.mimeType) || meta.appProperties?.outfit_key !== key || !Object.values(workspace.folders).includes(parent) ||
           !workspaces.child(meta, id, parent, workspace.driveId) ||
-          !workspaces.child(await workspaces.metadata(token, parent), parent, workspace.rootId, workspace.driveId, FOLDER)) {
+          !workspaces.child(await workspaces.metadata(token, parent), parent, workspace.photoRoot, workspace.driveId, FOLDER)) {
         return { trashed: false };
       }
       const res = await request(DRIVE_API + '/drive/v3' + filePath(id) + '?fields=id&supportsAllDrives=true', {

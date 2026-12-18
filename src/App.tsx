@@ -874,7 +874,7 @@ export function App() {
   /**
    * 新增使用者＝在雲端建立帳號。管理者建立後不切換；其他人建立後這台切換到新帳號。
    * 只用連結：後端建立時就接好資料夾裡的試算表（資料夾不能編輯時帳號照樣建立，跳出原因）；
-   * 授權 Google：專用工作區設定完成後，帳號本人從 Outfit 內連結。
+   * 授權 Google：帳號本人登入後按「確認授權並綁定」，在 Google 同意一次就完成。
    */
   const registerAccount = async (form: NewAccount) => {
     const owner = loggedIn && account?.role === 'owner';
@@ -887,14 +887,14 @@ export function App() {
     if (owner) {
       showToast(
         created.mode === 'workspace'
-          ? `已建立帳號 ${created.account}；專用工作區設定後即可連結`
+          ? `已建立帳號 ${created.account}；對方登入後在「Google 雲端」按「確認授權並綁定」即可`
           : `已建立帳號 ${created.account}${linkNote ? `；${linkNote}` : '，請對方用這個帳號登入'}`
       );
       return;
     }
     await signInAccount(form.account, form.password);
     if (created.mode === 'workspace') {
-      showToast('已建立帳號，指定資料夾的權限核對後會自動連結');
+      showToast('已建立帳號，請在「Google 雲端」按「確認授權並綁定」完成連結');
       return;
     }
     if (linkNote) showToast(`已建立並登入 ${created.account}；${linkNote}`);
@@ -1208,6 +1208,7 @@ export function App() {
           },
           onSync: (mode) => void cloud.sync(mode),
           googleWorkspace: cloud.googleWorkspace,
+          notice: cloud.driveNotice,
           serviceAccount: cloud.serviceAccount,
           onLinkDrive: async (folder) => {
             try {
@@ -1217,7 +1218,7 @@ export function App() {
               showToast(err instanceof Error ? err.message : 'Google 操作失敗');
               throw err;
             }
-            showToast('Outfit 專用工作區檢查通過，開始同步');
+            showToast('已綁定指定資料夾，開始同步紀錄與照片');
           },
           onLinkFolder: async (folder) => {
             try {
