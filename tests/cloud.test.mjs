@@ -977,7 +977,8 @@ test('Frank 可在同一份 Sheets 切換紀錄與照片，網站及 Worker 只�
   const root = b.userFolder(gmail, { name: 'Frank', anyone: 'writer' });
   const wrongRoot = b.userFolder(gmail, { name: '其他位置', anyone: 'writer' });
   const sheet = b.userSheet(gmail, root, 'Outfit-Frank');
-  env.OUTFIT_SPREADSHEET_ID = sheet;
+  env.OUTFIT_SPREADSHEET_ID = 'unused-default-sheet';
+  state.users['frank@outfit.local'].app_metadata.outfit_sheet = sheet;
   b.addBook(sheet, 'Outfit-Frank');
   const folders = ['單品原圖', '靈感原圖', '實穿原圖', '預覽'].map((name) => b.userFolder(gmail, { name, parent: root }));
   const ids = [root, sheet, ...folders];

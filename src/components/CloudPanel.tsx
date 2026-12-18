@@ -156,7 +156,7 @@ export const CloudPanel: React.FC<CloudPanelProps> = ({
         </button>
       </form>
 
-      {(connected || legacySheet || !googleWorkspace) && link.sheetUrl && (
+      {(connected || legacySheet || !googleWorkspace || googleWorkspace.ownerAuthorization) && link.sheetUrl && (
         <>
           {syncStatus()}
           <div className="flex flex-wrap gap-2">

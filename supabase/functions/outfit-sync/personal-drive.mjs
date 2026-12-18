@@ -46,9 +46,12 @@ export function privatePhotoPayload(env, fail) {
 export function createPersonalDrive({ env, request, drive, fail, codec }) {
   const oauth = () => ({ clientId: env('GOOGLE_OAUTH_CLIENT_ID'), clientSecret: env('GOOGLE_OAUTH_CLIENT_SECRET') });
   const writerEmail = env('GOOGLE_SHEETS_CLIENT_EMAIL');
-  const fixedSheet = env('OUTFIT_SPREADSHEET_ID');
+  // An existing explicit binding is authoritative. The default is only for
+  // accounts that were never bound to another Outfit sheet.
+  const fixedSheet = (user) => user.app_metadata?.outfit_personal_photos?.sheetId ||
+    user.app_metadata?.outfit_sheet || user.app_metadata?.outfit_drive?.sheet || env('OUTFIT_SPREADSHEET_ID');
   const matchesOwner = (user) => user?.email === OWNER && user.app_metadata?.outfit_access === 'owner';
-  const configured = (user) => matchesOwner(user) && isDriveId(fixedSheet ?? '') && isServiceEmail(writerEmail) &&
+  const configured = (user) => matchesOwner(user) && isDriveId(fixedSheet(user) ?? '') && isServiceEmail(writerEmail) &&
     Boolean(oauth().clientId && oauth().clientSecret && env('OUTFIT_TOKEN_KEY'));
   const sheetAccount = serviceAccountToken({
     credentials: () => ({ email: writerEmail, privateKey: env('GOOGLE_SHEETS_PRIVATE_KEY') }),
@@ -65,17 +68,19 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
 
   async function recordTarget(user, rootId, currentSheet) {
     if (!configured(user)) throw fail('drive_settings', '正式站還未設定 Frank 的 Google 照片授權');
-    if (!isDriveId(rootId) || (currentSheet && currentSheet !== fixedSheet) ||
+    const sheetId = fixedSheet(user);
+    if (!isDriveId(rootId) || (currentSheet && currentSheet !== sheetId) ||
         (user.app_metadata.outfit_drive?.root && user.app_metadata.outfit_drive.root !== rootId)) throw accountChanged();
     const token = await sheetToken();
-    const sheet = await getFile(token, fixedSheet);
-    if (sheet?.id !== fixedSheet || sheet.mimeType !== SHEET_TYPE || !inRoot(sheet, rootId) ||
-        sheet.capabilities?.canEdit !== true) throw accountChanged();
-    return { token, rootId, sheetId: fixedSheet };
+    const sheet = await getFile(token, sheetId);
+    if (!sheet) throw fail('drive_sheet', 'Outfit 服務帳號無法讀取原試算表');
+    if (sheet.id !== sheetId || sheet.mimeType !== SHEET_TYPE || !inRoot(sheet, rootId)) throw accountChanged();
+    if (sheet.capabilities?.canEdit !== true) throw fail('drive_sheet', 'Outfit 服務帳號目前無法編輯原試算表');
+    return { token, rootId, sheetId };
   }
 
   async function plan(user, rootId, currentSheet) {
-    const { token } = await recordTarget(user, rootId, currentSheet);
+    const { token, sheetId } = await recordTarget(user, rootId, currentSheet);
     const root = await getFile(token, rootId);
     const ownerEmail = root?.owners?.[0]?.emailAddress;
     if (!isRoot(root, rootId) || !isGoogleUserEmail(ownerEmail)) throw accountChanged();
@@ -98,7 +103,7 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
       pageToken = page?.nextPageToken;
     } while (pageToken);
     if (!FOLDER_KINDS.every((kind) => folders[kind])) throw fail('drive_folder', 'Frank 缺少指定的原圖或預覽資料夾');
-    return { rootId, sheetId: fixedSheet, email: ownerEmail.toLowerCase(), folders };
+    return { rootId, sheetId, email: ownerEmail.toLowerCase(), folders };
   }
 
   async function start(user, rootId, currentSheet) {
@@ -213,7 +218,7 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
   let cached;
   function workspace(user) {
     const record = user?.app_metadata?.outfit_personal_photos;
-    if (!configured(user) || !record || record.sheetId !== fixedSheet || !isDriveId(record.rootId ?? '') ||
+    if (!configured(user) || !record || !isDriveId(record.sheetId ?? '') || !isDriveId(record.rootId ?? '') ||
         typeof record.credential !== 'string' || !FOLDER_KINDS.every((kind) => isDriveId(record.folders?.[kind] ?? ''))) return;
     const token = () => {
       if (cached?.credential !== record.credential || cached?.owner !== user.id) {
@@ -227,7 +232,7 @@ export function createPersonalDrive({ env, request, drive, fail, codec }) {
       return cached.load.then((get) => get()).catch(() => { throw denied(); });
     };
     return {
-      rootId: record.rootId, driveId: null, sheetId: fixedSheet, folders: record.folders,
+      rootId: record.rootId, driveId: null, sheetId: record.sheetId, folders: record.folders,
       writerEmail, viewers: {}, transport: 'edge', uploadToken: token, readToken: token, writeToken: sheetToken,
     };
   }

@@ -500,7 +500,6 @@ export function createHandler(env, request = fetch) {
       const sheetOnly = configured && saved.mode === 'link' && saved.root === configured.rootId &&
         saved.sheet === configured.sheetId && ctx.sheet === configured.sheetId;
       if (!configured && personal.configured(ctx.user) && ctx.sheet) {
-        if (ctx.sheet !== env('OUTFIT_SPREADSHEET_ID')) throw fail('drive_folder_locked', '請沿用 Frank 的原試算表');
         return { id: ctx.sheet, token: async () => {
           const rootId = saved.root || (await workspaces.metadata(await personal.sheetToken(), ctx.sheet))?.parents?.[0];
           const { token } = await personal.recordTarget(ctx.user, rootId, ctx.sheet);
