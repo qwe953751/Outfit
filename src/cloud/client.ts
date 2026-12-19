@@ -59,7 +59,13 @@ export interface Me {
   /** 本人的 Google 雲端硬碟資料夾，見 DriveStatus。 */
   drive: DriveStatus;
   workspace?: GoogleWorkspace | null;
-  workerEnabled?: boolean;
+  chat?: ChatAccess | null;
+}
+
+/** contract 是後端支援的聊天契約版本；photos 是這個帳號能不能附照片。 */
+export interface ChatAccess {
+  contract: number;
+  photos: boolean;
 }
 
 export interface GoogleWorkspace {

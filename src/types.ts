@@ -122,6 +122,9 @@ export interface OutfitSlot {
   unownedHint?: string;
   unownedPreviewUrl?: string;
   unlistedNote?: string;
+  /** 模型給的一般穿法（不是衣櫃單品）：標準化的類型與色系。 */
+  garment?: string;
+  garmentColor?: string;
 }
 
 export interface ProposalVersion {
@@ -151,7 +154,9 @@ export interface ChatMessage {
   text: string;
   timestamp: string;
   boundProposalCode?: string;
-  author?: 'gpt' | 'consensus' | 'status';
+  author?: 'gpt' | 'consensus' | 'status' | 'event';
+  /** 活動查證的結果與來源。 */
+  evidence?: import('../supabase/functions/outfit-sync/chat-contract.mjs').EventEvidence;
 }
 
 export interface PreferenceRule {
@@ -234,7 +239,10 @@ export interface Workspace {
   manualTemperature?: number;
   intakeDraft?: IntakeDraft;
   outfitPrompt?: string;
+  /** 送出後還在等結果的一輪。 */
   workerChat?: import('./cloud/chat').PendingChat;
+  /** 沒有完成的一輪，重試時沿用同一份內容。 */
+  chatRetry?: import('./cloud/chat').PendingChat;
 }
 
 export interface SavedCity {
@@ -263,7 +271,8 @@ export interface CloudLink {
   email: string;
   /** owner＝最高權限（Frank），member＝一般使用者。以後端為準，這裡只決定畫面上顯示什麼。 */
   role: 'owner' | 'member';
-  workerEnabled?: boolean;
+  /** 後端開放的聊天契約版本，以及能不能附照片；沒有就用搭配規則回覆。 */
+  chat?: import('./cloud/client').ChatAccess;
   /** 這次登入的編號，換新憑證時不變。空字串＝已登出或登入失效，切換回來要再輸入密碼。 */
   loginId: string;
   access: string;
@@ -279,7 +288,7 @@ export interface CloudLink {
 }
 
 export interface AppData {
-  schemaVersion: 7;
+  schemaVersion: 8;
   savedAt: string;
   currentUserId: string;
   profiles: UserProfile[];

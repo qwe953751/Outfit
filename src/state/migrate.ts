@@ -1,9 +1,10 @@
 import { normalizeDrive } from '../cloud/client.ts';
 import type { AppData, ChatMessage, CloudLink, OutfitFeedback, OutfitProposal, SiteNote, UserProfile, WearLog, Workspace } from '../types';
-import { DEFAULT_PROFILE, demoWorkspace, emptyWorkspace, GUEST_PROFILE, isGuest } from './workspace.ts';
+import { DEFAULT_PROFILE, demoWorkspace, emptyWorkspace, GUEST_PROFILE, isGuest, localTime } from './workspace.ts';
 import { normalizeOutfitPrompt } from './outfitPrompt.ts';
 import { isSiteNote } from './notes.ts';
 import { emptyRows } from '../cloud/rows.ts';
+import { CHAT_CONTRACT } from '../../supabase/functions/outfit-sync/chat-contract.mjs';
 
 /** 舊版示範用的聊天與測試衣櫃，不是使用者寫的，遷移時不帶過來。 */
 const V1_SEED_MESSAGES = new Set(['MSG-01', 'MSG-02', 'AMB-MSG-1']);
@@ -15,6 +16,10 @@ const V4_CLOUD_EMAIL = 'frank@outfit.local';
 type Loose = Record<string, unknown>;
 const isObject = (v: unknown): v is Loose => typeof v === 'object' && v !== null && !Array.isArray(v);
 const list = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
+const text = (v: unknown) => (typeof v === 'string' ? v : '');
+
+const toPending = (v: unknown) => isObject(v) && isObject(v.input) && typeof v.input.id === 'string' && typeof v.startedAt === 'string' &&
+  Array.isArray(v.input.photos) && isObject(v.input.context) ? v as unknown as NonNullable<Workspace['workerChat']> : undefined;
 
 function toProfile(raw: Loose): UserProfile {
   const displayName = String(raw.displayName || '未命名衣櫃');
@@ -84,7 +89,7 @@ function fromV1(raw: Loose): AppData {
   const kept = profiles.filter((p) => workspaces[p.profileId]);
   const current = String(raw.currentUserId || '');
   return {
-    schemaVersion: 7,
+    schemaVersion: 8,
     savedAt: String(raw.savedAt || ''),
     currentUserId: workspaces[current] ? current : DEFAULT_PROFILE.profileId,
     profiles: kept,
@@ -108,15 +113,17 @@ function fromWorkspaces(raw: Loose): AppData | null {
       workspaces[p.profileId] = base;
       continue;
     }
-    const { workerChat, outfitPrompt: storedPrompt, ...stored } = ws;
+    const { workerChat: storedChat, chatRetry: storedRetry, outfitPrompt: storedPrompt, ...stored } = ws;
     const outfitPrompt = normalizeOutfitPrompt(storedPrompt);
-    const pending = (raw.schemaVersion === 6 || raw.schemaVersion === 7) && isObject(workerChat) && isObject(workerChat.input) &&
-      typeof workerChat.input.id === 'string' && typeof workerChat.startedAt === 'string' &&
-      Array.isArray(workerChat.input.photos) && isObject(workerChat.input.context);
+    const workerChat = toPending(storedChat);
+    const chatRetry = toPending(storedRetry);
+    // v7 以前的內容不符合現在的派工格式。已被後端接受的可以續查，還沒送到的請使用者重新送出。
+    const resumable = workerChat && (workerChat.accepted || workerChat.input.contract === CHAT_CONTRACT);
     workspaces[p.profileId] = {
       ...base,
       ...(stored as Partial<Workspace>),
-      ...(pending ? { workerChat: workerChat as unknown as Workspace['workerChat'] } : {}),
+      ...(resumable ? { workerChat } : {}),
+      ...(chatRetry?.input.contract === CHAT_CONTRACT ? { chatRetry } : {}),
       ...(outfitPrompt ? { outfitPrompt } : {}),
       items: list(ws.items),
       inspirations: list(ws.inspirations),
@@ -128,7 +135,13 @@ function fromWorkspaces(raw: Loose): AppData | null {
             v.version === proposal.currentVersion ? { ...v, feedback: v.feedback ?? feedback } : v
           ),
         } : proposal),
-      messages: list(ws.messages),
+      messages: [
+        ...list<ChatMessage>(ws.messages),
+        ...(workerChat && !resumable ? [{
+          id: workerChat.input.id + '/status', role: 'agent' as const, author: 'status' as const,
+          text: '網站已更新，上一個問題還沒送出。請重新送出。', timestamp: localTime(),
+        }] : []),
+      ],
       preferences: list(ws.preferences),
       savedOutfits: list(ws.savedOutfits),
       wearLogs: list(ws.wearLogs),
@@ -136,7 +149,7 @@ function fromWorkspaces(raw: Loose): AppData | null {
   }
   const current = String(raw.currentUserId || '');
   return {
-    schemaVersion: 7,
+    schemaVersion: 8,
     savedAt: String(raw.savedAt || ''),
     currentUserId: workspaces[current] ? current : profiles[0].profileId,
     profiles,
@@ -146,7 +159,6 @@ function fromWorkspaces(raw: Loose): AppData | null {
   };
 }
 
-const text = (v: unknown) => (typeof v === 'string' ? v : '');
 
 function toLink(raw: Loose, legacy: boolean): CloudLink {
   return {
@@ -160,7 +172,8 @@ function toLink(raw: Loose, legacy: boolean): CloudLink {
     sheetUrl: text(raw.sheetUrl),
     base: isObject(raw.base) ? (raw.base as unknown as CloudLink['base']) : emptyRows(),
     lastSyncAt: text(raw.lastSyncAt) || undefined,
-    ...(typeof raw.workerEnabled === 'boolean' ? { workerEnabled: raw.workerEnabled } : {}),
+    ...(isObject(raw.chat) && typeof raw.chat.contract === 'number'
+      ? { chat: { contract: raw.chat.contract, photos: raw.chat.photos === true } } : {}),
     // 雲端硬碟連結狀態以後端為準，這裡只是畫面用的快取；格式不對就當作不知道，等下次向後端確認。
     ...(isObject(raw.drive) && typeof raw.drive.linked === 'boolean'
       ? {
@@ -219,7 +232,7 @@ function withAccounts(data: AppData, rawCloud: unknown, legacy: boolean): AppDat
 }
 
 const parse = (raw: Loose): AppData | null => {
-  if ([2, 3, 4, 5, 6, 7].some((version) => raw.schemaVersion === version)) return fromWorkspaces(raw);
+  if ([2, 3, 4, 5, 6, 7, 8].some((version) => raw.schemaVersion === version)) return fromWorkspaces(raw);
   if (raw.schemaVersion === 1 && Array.isArray(raw.frankItems)) return fromV1(raw);
   return null;
 };
@@ -228,7 +241,7 @@ const parse = (raw: Loose): AppData | null => {
 export function normalizeSnapshot(raw: unknown): AppData | null {
   if (!isObject(raw)) return null;
   const data = parse(raw);
-  return data && withAccounts(data, raw.cloud, raw.schemaVersion !== 5 && raw.schemaVersion !== 6 && raw.schemaVersion !== 7);
+  return data && withAccounts(data, raw.cloud, ![5, 6, 7, 8].some((version) => raw.schemaVersion === version));
 }
 
 /** 備份檔只還原一位使用者的衣櫃（舊版多人備份取當時使用中的那位）和筆記；帳號不跟著備份檔走。 */
@@ -237,6 +250,6 @@ export function backupContents(raw: unknown): { workspace: Workspace; notes: Sit
   const data = parse(raw);
   const workspace = data && (data.workspaces[data.currentUserId] ?? Object.values(data.workspaces)[0]);
   if (!workspace) return null;
-  const { workerChat: _pending, ...rest } = workspace;
+  const { workerChat: _pending, chatRetry: _retry, ...rest } = workspace;
   return { workspace: rest, notes: data.notes };
 }

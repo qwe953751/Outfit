@@ -51,7 +51,7 @@ export function demoWorkspace(): Workspace {
 
 export function initialAppData(): AppData {
   return {
-    schemaVersion: 7,
+    schemaVersion: 8,
     savedAt: '',
     currentUserId: GUEST_PROFILE.profileId,
     profiles: [GUEST_PROFILE],
@@ -166,6 +166,7 @@ export function removeDemoContent(ws: Workspace): Workspace {
     selectedProposalId: undefined,
     run: undefined,
     workerChat: undefined,
+    chatRetry: undefined,
     attachedInspirationId: inspirations.some((i) => i.inspirationId === ws.attachedInspirationId)
       ? ws.attachedInspirationId
       : undefined,

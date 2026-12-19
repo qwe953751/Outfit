@@ -1,10 +1,10 @@
 import {
-  MAX_PHOTOS, MAX_PROMPT, WORKER_VERSION, consensusIndices,
-  isDriveId, isPhotoHash, validateResult, validateSlots,
+  CHAT_CONTRACT, MAX_LABEL, MAX_PHOTOS, MAX_PROMPT, MAX_STYLE_PROMPT, WORKER_VERSION, consensusIndices,
+  isDriveId, isPhotoHash, mentionsEvent, normalizeEvidence, validateResult, validateSlots,
 } from './chat-contract.mjs';
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PHOTO_TYPES = { item: ['Items', 'item_id'], inspiration: ['Inspirations', 'inspiration_id'], wear: ['WearLogs', 'wear_id'] };
+const MODELS = ['gpt', 'gemini', 'research'];
 const DEVICE_ACTIONS = ['chatDeviceOffers', 'chatDeviceClaim', 'chatDeviceRenew', 'chatDeviceFinish', 'chatDevicePhotoRead'];
 const list = (value) => Array.isArray(value) ? value : [];
 const str = (value, length) => typeof value === 'string' ? value.trim().slice(0, length) : '';
@@ -17,8 +17,8 @@ const retryable = {
   model_timeout: '模型在時間內沒有完成',
   model_failed: '模型執行失敗，可重新送出',
   model_invalid: '模型回覆未通過衣櫃與搭配限制核對',
-  photo_invalid: 'Drive 預覽圖讀取失敗或雜湊不符，請同步或補齊照片',
-  photo_limit: '完整照片集合超過模型輸入上限',
+  photo_invalid: 'Drive 預覽圖讀取失敗或雜湊不符，請同步或補齊照片，也可以改用文字條件',
+  photo_limit: '本輪照片超過模型輸入上限，請縮小選取範圍',
   drive_auth: 'Worker 無法以檢視者身分讀取 Outfit 專用 Google 工作區',
   lease: '裝置租約已失效',
 };
@@ -26,50 +26,70 @@ const retryable = {
 export const isDeviceAction = (action) => DEVICE_ACTIONS.includes(action);
 export const workerEnabled = (env) => env('OUTFIT_WORKER_ENABLED') === 'true';
 
-export function manifestOf(tables) {
-  const entities = new Map(Object.entries(PHOTO_TYPES).map(([type, [table, id]]) => [
-    type, new Set(tables[table].map((row) => row[id])),
-  ]));
-  return tables.Photos.map((row) => ({
+/** 指定單品與靈感的全部照片。實穿照片不交給模型。 */
+export function manifestOf(tables, itemIds, inspirationId) {
+  const items = new Set(itemIds);
+  return (tables.Photos ?? []).filter((row) => row.entity_type === 'item' ? items.has(row.entity_id)
+    : row.entity_type === 'inspiration' && Boolean(inspirationId) && row.entity_id === inspirationId).map((row) => ({
     id: row.photo_id, entityType: row.entity_type, entityId: row.entity_id, role: row.role,
     fileId: row.preview_file_id, hash: row.photo_key,
-  })).filter((photo) => entities.get(photo.entityType)?.has(photo.entityId)).sort((a, b) => a.id.localeCompare(b.id));
+  })).sort((a, b) => a.id.localeCompare(b.id));
 }
 
-const photoKey = (photos) => JSON.stringify(photos.map(({ id, entityType, entityId, role, fileId, hash }) =>
-  [id, entityType, entityId, role, fileId, hash]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
+const photoKey = (photos) => JSON.stringify(photos.map((photo) =>
+  ['id', 'entityType', 'entityId', 'role', 'fileId', 'hash'].map((name) => photo?.[name])).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
 
+/**
+ * 把瀏覽器送來的一輪整理成兩個模型共用的快照。單品、照片與靈感一律以試算表的內容為準，
+ * 瀏覽器只決定範圍：general（不帶衣櫃）、selected（本輪選定）、closet（完整可穿衣櫃）。
+ */
 export function buildChatInput(body, tables, fail) {
-  const { kind } = body;
+  const { kind, scope } = body;
+  if (body.contract !== CHAT_CONTRACT) throw fail('client_version', '網站已更新，請重新整理頁面後再送出');
   const prompt = str(body.prompt, MAX_PROMPT + 1);
-  if (!['generate', 'followup'].includes(kind) || !prompt || prompt.length > MAX_PROMPT) {
-    throw fail('bad_request', '請輸入有效的穿搭問題');
-  }
+  if (!['generate', 'followup'].includes(kind) || !['general', 'selected', 'closet'].includes(scope) ||
+      !prompt || prompt.length > MAX_PROMPT) throw fail('bad_request', '請輸入有效的穿搭問題');
+  const stylePrompt = str(body.stylePrompt, MAX_STYLE_PROMPT + 1);
+  if (!stylePrompt || stylePrompt.length > MAX_STYLE_PROMPT) throw fail('bad_request', '穿搭 Prompt 請填 1 至 1,500 字');
 
-  const photos = manifestOf(tables);
-  if (photos.length > MAX_PHOTOS) throw fail('photo_limit', '完整照片集合超過目前的 500 張上限');
-  const itemPhotos = new Set(photos.filter((photo) => photo.entityType === 'item').map((photo) => photo.entityId));
-  if (!Array.isArray(body.photos) || body.photos.length !== photos.length ||
+  const table = (name) => tables[name] ?? [];
+  const wearable = new Set(table('Items').filter((row) => row.wear_status === '可穿').map((row) => row.item_id));
+  const itemIds = list(body.itemIds).map((id) => str(id, 100));
+  const chosen = new Set(itemIds);
+  if (chosen.size !== itemIds.length || itemIds.some((id) => !wearable.has(id)) || (scope === 'general' && itemIds.length) ||
+      (scope === 'closet' && (!wearable.size || chosen.size !== wearable.size))) {
+    throw fail('photo_invalid', '指定單品已變更或不可穿，請同步衣櫃並確認本輪條件');
+  }
+  const src = body.context ?? {};
+  const inspirationId = str(src.inspirationId, 100);
+  const inspiration = table('Inspirations').find((row) => row.inspiration_id === inspirationId);
+  if (inspirationId && !inspiration) throw fail('photo_invalid', '帶入的靈感還沒同步，請同步後再送出');
+
+  const textOnly = body.textOnly === true;
+  const photos = textOnly ? [] : manifestOf(tables, itemIds, inspirationId);
+  if (photos.length > MAX_PHOTOS) throw fail('photo_limit', '本輪照片超過 500 張上限，請縮小選取範圍');
+  const pictured = new Set(photos.map((photo) => photo.entityType + '/' + photo.entityId));
+  if (photoKey(list(body.photos)) !== photoKey(photos) ||
       photos.some((photo) => !isDriveId(photo.fileId) || !isPhotoHash(photo.hash)) ||
-      (body.photos.length && body.photos.some((photo) => !photo || typeof photo !== 'object')) ||
-      photoKey(body.photos) !== photoKey(photos) ||
-      tables.Items.some((item) => item.wear_status === '可穿' && !itemPhotos.has(item.item_id))) {
-    throw fail('photo_invalid', '衣櫃照片清單尚未同步完成，請同步或補齊實拍後再送出');
+      (!textOnly && (itemIds.some((id) => !pictured.has('item/' + id)) || (inspiration && !pictured.has('inspiration/' + inspirationId))))) {
+    throw fail('photo_invalid', '本輪照片還沒同步完成，請同步或補拍後再送出，也可以改用文字條件');
   }
-  if (photos.length === 0) throw fail('photo_invalid', '請先入庫並同步至少一張衣櫃照片');
 
-  const items = tables.Items.map((row) => fields(row, [
+  const items = table('Items').filter((row) => chosen.has(row.item_id)).map((row) => fields(row, [
     'item_id', 'name', 'category', 'wear_status', 'color', 'fit', 'material', 'tags', 'last_worn',
   ]));
-  const wearable = new Set(items.filter((item) => item.wear_status === '可穿').map((item) => item.item_id));
-  const src = body.context ?? {};
   const constraints = list(src.constraints).map((entry) => ({ itemId: str(entry?.itemId, 100), role: entry?.role }));
   if (constraints.length > 60 || new Set(constraints.map(({ itemId }) => itemId)).size !== constraints.length ||
-      constraints.some(({ itemId, role }) => !wearable.has(itemId) || !['must', 'candidate', 'layer'].includes(role))) {
+      constraints.some(({ itemId, role }) => !chosen.has(itemId) || !['must', 'candidate', 'layer'].includes(role))) {
     throw fail('photo_invalid', '指定單品已變更或不可穿，請同步衣櫃並確認本輪條件');
   }
   const target = kind === 'followup' && src.target ? {
-    slots: list(src.target.slots).map((entry) => ({ slot: str(entry?.slot, 12), itemId: str(entry?.itemId, 100) })),
+    slots: list(src.target.slots).map((entry) => ({
+      slot: str(entry?.slot, 12), itemId: str(entry?.itemId, 100),
+      ...(entry?.itemId ? {} : { garment: str(entry?.garment, 12), color: str(entry?.color, 12), label: str(entry?.label, MAX_LABEL) }),
+    })),
+    // 未入庫或不可穿的部位由網站保留，模型只看文字說明。
+    others: list(src.target.others).slice(0, 12).map((text) => str(text, 160)).filter(Boolean),
     version: Number(src.target.version),
     code: str(src.target.code, 100),
   } : null;
@@ -84,23 +104,26 @@ export function buildChatInput(body, tables, fail) {
     precipProb: Number.isFinite(src.precipProb) ? src.precipProb : null,
     weather: str(src.weather, 120),
     constraints,
-    inspirationId: str(src.inspirationId, 100),
+    inspirationId,
     history: list(src.history).slice(-8).map((entry) => ({
       role: entry?.role === 'user' ? 'user' : 'agent', text: str(entry?.text, 1800),
     })),
     target: target ? { ...target, slots: retained ? target.slots : [] } : null,
   };
+  const worn = (row) => scope === 'closet' || String(row.item_ids).split('、').some((id) => chosen.has(id));
   return {
-    kind, prompt, context, items, photos,
-    inspirations: tables.Inspirations.map((row) => fields(row, ['inspiration_id', 'title', 'tags', 'notes', 'occasion'])),
-    wears: [...tables.WearLogs].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 30)
+    kind, scope, textOnly, prompt, stylePrompt, context, items, photos,
+    // 只有新一輪、講到具體活動、使用者沒有關掉時才查證。
+    event: kind === 'generate' && body.lookup !== false && mentionsEvent(prompt),
+    inspirations: inspiration ? [fields(inspiration, ['inspiration_id', 'title', 'tags', 'notes', 'occasion'])] : [],
+    wears: table('WearLogs').filter(worn).sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 30)
       .map((row) => fields(row, ['wear_id', 'date', 'occasion', 'comfort', 'notes', 'item_ids'])),
-    preferences: tables.Preferences.filter((row) => row.enabled === '是')
+    preferences: table('Preferences').filter((row) => row.enabled === '是')
       .map((row) => fields(row, ['rule', 'occasion'])),
   };
 }
 
-export function createChatActions({ env, supabase, supabaseJson, readBook, fail, workspaces, admin }) {
+export function createChatActions({ env, supabase, supabaseJson, readBook, fail, workspaces, admin, sheetOf, sheetAccess }) {
   const enabled = () => {
     if (!workerEnabled(env)) throw fail('worker_disabled', '訂閱 Worker 尚未啟用');
   };
@@ -118,15 +141,21 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
   };
   const getRun = async (id) => (await rows('runs', { id: eq(requireId(id)) }))[0];
   const getJobs = (id) => rows('jobs', { run_id: eq(id) });
-  const matchingWorkspace = (run, user) => {
+  /** 一輪任務屬於送出時的帳號、試算表和照片位置。只同步紀錄的帳號沒有照片位置，rootId 是空字串。 */
+  const binding = (user) => {
     const workspace = workspaces.linked(user);
-    return run && workspace && workspace.rootId === run.drive_root && workspace.sheetId === run.sheet_id ? workspace : undefined;
+    return workspace ? { workspace, sheetId: workspace.sheetId, rootId: workspace.rootId } : { sheetId: sheetOf(user), rootId: '' };
   };
-  async function linkedWorkspace(run) {
+  const belongs = (run, user) => {
+    const { sheetId, rootId } = binding(user);
+    return Boolean(run && sheetId && run.owner_id === user.id && run.sheet_id === sheetId && run.drive_root === rootId);
+  };
+  async function ownerWorkspace(run) {
     const { res, data: owner } = await admin('/users/' + encodeURIComponent(run.owner_id));
-    const workspace = res.ok && ['owner', 'member'].includes(owner?.app_metadata?.outfit_access) && matchingWorkspace(run, owner);
-    if (!workspace) throw fail('drive_auth', retryable.drive_auth);
-    return workspace;
+    if (!res.ok || !['owner', 'member'].includes(owner?.app_metadata?.outfit_access) || !belongs(run, owner)) {
+      throw fail('drive_auth', retryable.drive_auth);
+    }
+    return binding(owner).workspace;
   }
 
   function checkDevice(body, user) {
@@ -138,7 +167,7 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
     p_action: action, p_run: id, p_model: model, p_device: device, p_key: key, ...extra,
   });
   const identity = (body) => {
-    if (!['gpt', 'gemini'].includes(body.model)) throw fail('bad_request', '模型識別碼無效');
+    if (!MODELS.includes(body.model)) throw fail('bad_request', '模型識別碼無效');
     return [requireId(body.runId), body.model];
   };
 
@@ -158,21 +187,29 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
       ? consensusIndices(gpt.result.proposals, gemini.result.proposals, run.input.context.constraints) : [];
     // Gemini is used for comparison only. Never expose its standalone candidate text.
     if (gemini) delete gemini.result;
-    return { id: run.id, gpt, gemini, consensus };
+    const research = visible('research');
+    if (!research) return { id: run.id, gpt, gemini, consensus };
+    delete research.result;
+    // 查證完成的同時才派搭配任務，所以這裡要讀任務狀態之後的 evidence。
+    const evidence = run.evidence ?? (research.state === 'ok' || research.state === 'error' ? (await getRun(run.id))?.evidence : null);
+    return { id: run.id, gpt, gemini, consensus, research, evidence: evidence ?? null };
   }
 
   return {
-    async chatStart(body, { user }) {
+    async chatStart(body, ctx) {
       enabled();
-      const workspace = workspaces.linked(user);
-      if (!workspace || (workspace.transport !== 'edge' && (!workspace.viewers.windows || !workspace.viewers.mac))) {
-        throw fail('worker_google', '請先連結 Outfit 工作區並請管理者設定兩台 Worker 的檢視者');
-      }
-      const { sheetId, rootId } = workspace;
+      const { user } = ctx;
+      const { workspace, sheetId, rootId } = binding(user);
+      if (!sheetId) throw fail('worker_google', '請先在「Google 雲端」綁定試算表，再送出穿搭問題');
       const id = requireId(body.id);
       const existing = await getRun(id);
-      if (existing?.owner_id === user.id && matchingWorkspace(existing, user)) return status(existing);
-      const book = await readBook(sheetId, () => workspaces.checkedSheetToken(workspace));
+      if (belongs(existing, user)) return status(existing);
+      if (list(body.photos).length &&
+          (!workspace || (workspace.transport !== 'edge' && (!workspace.viewers.windows || !workspace.viewers.mac)))) {
+        throw fail('worker_google', '這輪有附照片。請先在「Google 雲端」授權照片，或改用文字條件送出');
+      }
+      const sheet = sheetAccess(ctx);
+      const book = await readBook(sheet.id, sheet.token);
       const input = buildChatInput(body, book.tables, fail);
       if (!(await rpc('enqueue', { p_id: id, p_owner: user.id, p_sheet: sheetId, p_root: rootId, p_input: input }))) {
         throw fail('worker_busy', '此帳號已有一輪穿搭任務，請等它完成再送出');
@@ -183,7 +220,7 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
     async chatStatus(body, { user }) {
       enabled();
       const run = await getRun(body.id);
-      if (run?.owner_id !== user.id || !matchingWorkspace(run, user)) throw fail('worker_run', '這輪任務已過期或無法讀取');
+      if (!belongs(run, user)) throw fail('worker_run', '這輪任務已過期或無法讀取');
       return status(run);
     },
 
@@ -204,14 +241,18 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
       try {
         const run = await getRun(id);
         if (!run) throw fail('lease', retryable.lease);
-        const workspace = await linkedWorkspace(run);
-        const viewerEmail = workspace.viewers[device];
-        if (!viewerEmail && workspace.transport !== 'edge') throw fail('drive_auth', retryable.drive_auth);
+        const workspace = await ownerWorkspace(run);
+        // 查證只需要問題本身，衣櫃、偏好和照片都不交出去。
+        if (model === 'research') return { claim: { lease: job.lease, input: { prompt: run.input.prompt }, workspace: null } };
+        const input = run.evidence ? { ...run.input, evidence: run.evidence } : run.input;
+        if (!run.input.photos.length) return { claim: { lease: job.lease, input, workspace: null } };
+        const viewerEmail = workspace?.viewers?.[device];
+        if (!workspace || (!viewerEmail && workspace.transport !== 'edge')) throw fail('drive_auth', retryable.drive_auth);
         return { claim: {
           lease: job.lease,
-          input: run.input,
+          input,
           workspace: workspace.transport === 'edge'
-            ? { transport: 'edge', rootId: workspace.rootId, ownerId: run.owner_id }
+            ? { transport: 'edge', rootId: workspace.rootId }
             : { rootId: workspace.rootId, driveId: workspace.driveId, previewId: workspace.folders.preview, viewerEmail },
         } };
       } catch (error) {
@@ -235,6 +276,11 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
       const job = (await getJobs(id)).find((entry) => entry.device === device && entry.model === model && entry.lease === lease);
       if (!job) return { accepted: false };
       const run = await getRun(id);
+      if (model === 'research') {
+        const evidence = !body.error && normalizeEvidence(body.result);
+        return { accepted: Boolean(await transition('finish', id, model, device, lease, evidence
+          ? { p_result: evidence } : { p_error: Object.hasOwn(retryable, body.error) ? retryable[body.error] : '活動查證沒有完成' })) };
+      }
       const photoCount = run?.input.photos.length;
       const result = body.photoCount === photoCount && run && validateResult(body.result, run.input);
       const modelName = str(body.modelName, 80);
@@ -242,6 +288,22 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
         ? { p_result: { ...result, photoCount, modelName } }
         : { p_error: Object.hasOwn(retryable, body.error) ? retryable[body.error] : retryable.model_invalid };
       return { accepted: Boolean(await transition('finish', id, model, device, lease, extra)) };
+    },
+
+    /** 中繼取圖：租約要有效，而且檔案和雜湊要在這一輪的清單裡。 */
+    async leasedPhotoWorkspace(body, user) {
+      const device = checkDevice(body, user);
+      const [id, model] = identity(body);
+      const lease = requireId(body.lease);
+      const [jobs, run] = await Promise.all([getJobs(id), getRun(id)]);
+      const job = jobs.find((entry) => entry.device === device && entry.model === model && entry.state === 'working' && entry.lease === lease);
+      if (!job || !(Date.parse(job.wake_at) > Date.now())) throw fail('lease', retryable.lease);
+      if (!run?.input.photos.some((photo) => photo.fileId === body.id && photo.hash === body.key)) {
+        throw fail('forbidden', 'Worker 只可讀取本輪清單內的照片');
+      }
+      const workspace = await ownerWorkspace(run);
+      if (workspace?.transport !== 'edge') throw fail('forbidden', 'Worker 只可讀取授權的 Outfit 工作區');
+      return workspace;
     },
   };
 }

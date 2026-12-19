@@ -39,6 +39,16 @@ import { WeatherWidget } from './WeatherWidget';
 import { CityPreset } from '../utils/weather';
 import { assetUrl, mainPhoto } from '../utils/assets';
 import { OCCASION_NAMES } from '../engine/stylist';
+import type { RoundBlock } from '../cloud/round';
+import { GarmentTile } from './GarmentTile';
+
+/** 送出一輪時使用者明確選的入口與範圍。沒有 targetId 就是新搭配。 */
+export interface SendOptions {
+  targetId?: string;
+  closet?: boolean;
+  textOnly?: boolean;
+  skipLookup?: boolean;
+}
 
 interface WorkbenchViewProps {
   device: DeviceTier;
@@ -57,10 +67,14 @@ interface WorkbenchViewProps {
   manualTemperature?: number;
   onChangeTemperature: (value?: number) => void;
   onChangeOccasion: (occasion: string) => void;
-  onRegenerate: () => void;
+  onRegenerate: (options: SendOptions) => void;
   workerMode: boolean;
   workerProgress?: string;
-  workerNeedsGoogle: boolean;
+  /** 這輪會送出的範圍，以及現在不能送的原因。 */
+  onPreviewRound: (prompt: string, options: SendOptions) => { text: string; block?: RoundBlock; round: { lookup: boolean; photos: unknown[] } };
+  /** 沒有完成、可以用同一份內容重試的一輪。 */
+  retry?: { messageId: string; photos: boolean };
+  onRetry: (textOnly: boolean) => void;
   selectedProposalId?: string;
   onSelectProposal: (proposalId: string) => void;
   onSwitchProposalVersion: (proposalId: string, version: number) => void;
@@ -76,7 +90,7 @@ interface WorkbenchViewProps {
     lon: number;
     fallbackPreset?: CityPreset;
   }) => void;
-  onSendPrompt: (prompt: string, targetId?: string) => boolean;
+  onSendPrompt: (prompt: string, options?: SendOptions) => boolean;
   onOpenItem: (item: WardrobeItem) => void;
   onOpenUnownedModal: (proposalId: string, slotIndex: number, slot: OutfitSlot) => void;
   onSaveProposal: (proposal: OutfitProposal) => Promise<boolean>;
@@ -110,7 +124,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   onRegenerate,
   workerMode,
   workerProgress,
-  workerNeedsGoogle,
+  onPreviewRound,
+  retry,
+  onRetry,
   selectedProposalId,
   onSelectProposal,
   onSwitchProposalVersion,
@@ -130,6 +146,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   onGoInspirations,
 }) => {
   const [promptInput, setPromptInput] = useState('');
+  const [followup, setFollowup] = useState(false);
+  const [closet, setCloset] = useState(false);
+  const [textOnly, setTextOnly] = useState(false);
+  const [skipLookup, setSkipLookup] = useState(false);
   const [groupFilter, setGroupFilter] = useState<'all' | 'first' | 'second'>('all');
   const [splitColumns, setSplitColumns] = useState(true);
   const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
@@ -151,7 +171,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     return map;
   }, [items]);
 
-  const modelGroups = run?.source === 'worker';
+  const modelGroups = run?.source === 'worker' || (workerMode && !run);
   const firstTitle = modelGroups ? 'GPT 首選與候選' : '理想搭配';
   const secondTitle = modelGroups ? '共識搭配' : '依我的衣櫃';
   const firstProposals = proposals.filter((p) => p.group === (modelGroups ? 'gpt' : 'ai_best'));
@@ -161,17 +181,27 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     proposals.find((p) => p.proposalId === selectedProposalId) || proposals[0];
   const activePrefs = preferences.filter((p) => p.enabled);
 
-  const handleSubmitPrompt = (text?: string) => {
+  // 訂閱模型由使用者明確選「新搭配」或「續聊這套」；搭配規則沿用原本依文字判斷的方式。
+  const continuing = workerMode && followup && Boolean(selectedProposal);
+  const optionsFor = (follow: boolean): SendOptions => !workerMode ? {} : follow
+    ? { targetId: selectedProposal?.proposalId, textOnly } : { closet, textOnly, skipLookup };
+  const preview = workerMode ? onPreviewRound(promptInput.trim(), optionsFor(continuing)) : undefined;
+
+  const handleSubmitPrompt = (text?: string, follow = continuing) => {
     const finalText = (text ?? promptInput).trim();
     if (!finalText || workerProgress) return;
-    if (onSendPrompt(finalText) && !text) setPromptInput('');
+    if (!onSendPrompt(finalText, optionsFor(follow))) return;
+    if (!text) setPromptInput('');
+    setFollowup(follow);
+    setTextOnly(false);
+    setSkipLookup(false);
   };
 
   const bag = items.find((i) => i.category === '包' && i.wearStatus === '可穿');
   const quickPrompts = [
-    '今天怎麼穿？',
-    ...(selectedProposal ? [`針對 ${selectedProposal.code} 只換鞋`, '這套下雨能穿嗎？'] : []),
-    ...(selectedProposal && bag ? [`加上${bag.name}`] : []),
+    { text: '今天怎麼穿？', follow: false },
+    ...(selectedProposal ? [`針對 ${selectedProposal.code} 只換鞋`, '這套下雨能穿嗎？',
+      ...(bag ? [`加上${bag.name}`] : [])].map((text) => ({ text, follow: true })) : []),
   ];
 
   const handleSaveClick = async (p: OutfitProposal) => {
@@ -194,6 +224,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     const isSelected = proposal.proposalId === selectedProposalId;
     const primary = proposal.group === 'ai_best' || proposal.group === 'gpt';
     const hasPendingUnowned = activeVer.slots.some((s) => s.status === 'unowned_pending');
+    const toConfirm = activeVer.slots.findIndex((s) => s.status === 'unowned_pending' && !s.garment);
     const isJustSaved = savedNoticeId === proposal.proposalId;
     const feedback = activeVer.feedback;
     const feedbackId = proposal.proposalId + ':' + activeVer.version;
@@ -202,7 +233,10 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     return (
       <div
         key={proposal.proposalId}
-        onClick={() => onSelectProposal(proposal.proposalId)}
+        onClick={() => {
+          onSelectProposal(proposal.proposalId);
+          setFollowup(true);
+        }}
         className={`ui-surface relative cursor-pointer transition duration-200 ${
           isMobile ? 'p-3.5' : 'p-4'
         } ${
@@ -253,7 +287,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
           {isSelected && (
             <span className="ui-pill ui-accent-btn px-2 py-0.5 text-[10px] font-semibold">
-              續聊鎖定中
+              {workerMode && !followup ? '已選' : '續聊鎖定中'}
             </span>
           )}
         </div>
@@ -274,7 +308,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         >
           {activeVer.slots.map((slot, idx) => {
             const item = slot.itemId ? itemMap.get(slot.itemId) : undefined;
-            const isPending = slot.status === 'unowned_pending';
+            const isGeneral = slot.status === 'unowned_pending' && Boolean(slot.garment);
+            const isPending = slot.status === 'unowned_pending' && !isGeneral;
             const isUnlisted = slot.status === 'owned_unlisted';
             const isLocked =
               slot.itemId &&
@@ -286,7 +321,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (isPending || isUnlisted) {
+                  if (isPending || isUnlisted || isGeneral) {
                     onOpenUnownedModal(proposal.proposalId, idx, slot);
                   } else if (item) {
                     onOpenItem(item);
@@ -295,6 +330,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 className={`group flex flex-col overflow-hidden text-left transition ${
                   isPending
                     ? 'border border-dashed border-[var(--warn)] bg-[var(--warn-soft)]/50 p-1'
+                    : isGeneral
+                      ? 'border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-1 hover:border-[var(--accent)]'
                     : isUnlisted
                       ? 'border border-[var(--ok)]/50 bg-[var(--ok-soft)]/40 p-1'
                       : 'border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1 hover:border-[var(--border-strong)]'
@@ -307,6 +344,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                       alt={slot.label}
                       className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                     />
+                  ) : isGeneral ? (
+                    <GarmentTile garment={slot.garment!} color={slot.garmentColor} />
                   ) : slot.unownedPreviewUrl ? (
                     <img
                       src={assetUrl(slot.unownedPreviewUrl)}
@@ -333,6 +372,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                       點我確認
                     </span>
                   )}
+                  {isGeneral && (
+                    <span className="absolute inset-x-0 bottom-0 bg-[var(--bg-surface)]/90 px-1 py-0.5 text-center text-[9px] text-[var(--text-secondary)]">
+                      一般穿法
+                    </span>
+                  )}
                   {isUnlisted && (
                     <span className="absolute inset-x-0 bottom-0 bg-[var(--ok)] px-1 py-0.5 text-center text-[9px] font-bold text-white">
                       暫用已擁有
@@ -356,7 +400,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         </p>
 
         {/* F03A Callout if unowned pending */}
-        {hasPendingUnowned && (
+        {toConfirm < 0 && hasPendingUnowned && (
+          <p className="mt-2 text-[11px] text-[var(--text-muted)]">
+            標「一般穿法」的部位不在你的衣櫃，點開可以換成自己的單品。
+          </p>
+        )}
+        {toConfirm >= 0 && (
           <div
             className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border border-[var(--warn)]/35 bg-[var(--warn-soft)] px-2.5 py-2 text-[11px]"
             onClick={(e) => e.stopPropagation()}
@@ -365,10 +414,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               有單品待確認，可選衣櫃替代品、標記已擁有或先存草稿。
             </span>
             <button
-              onClick={() => {
-                const idx = activeVer.slots.findIndex((s) => s.status === 'unowned_pending');
-                if (idx >= 0) onOpenUnownedModal(proposal.proposalId, idx, activeVer.slots[idx]);
-              }}
+              onClick={() => onOpenUnownedModal(proposal.proposalId, toConfirm, activeVer.slots[toConfirm])}
               className="ui-pill bg-[var(--warn)] px-2.5 py-1 text-[10px] font-semibold text-white"
             >
               確認這件
@@ -398,7 +444,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               disabled={Boolean(workerProgress)}
               onClick={() => {
                 onSelectProposal(proposal.proposalId);
-                if (!workerProgress) onSendPrompt(`針對 ${proposal.code} 只換鞋`, proposal.proposalId);
+                setFollowup(true);
+                if (!workerProgress) onSendPrompt(`針對 ${proposal.code} 只換鞋`, { targetId: proposal.proposalId, textOnly });
               }}
               className="ui-pill flex items-center gap-1 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
             >
@@ -725,7 +772,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                   {run?.prompt ? shorten(run.prompt, 22) : `${occasion}・今天怎麼穿`}
                 </div>
                 <div className="truncate text-[10px] text-[var(--text-muted)]">
-                  {selectedProposal
+                  {workerMode && !continuing ? '這次開新搭配' : selectedProposal
                     ? `續聊目標：${selectedProposal.code}（v${selectedProposal.currentVersion}）`
                     : '還沒有搭配可以調整'}
                 </div>
@@ -735,7 +782,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
           {workerMode && (
             <p className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-2 text-[10px] leading-relaxed text-[var(--text-muted)]">
-              送出穿搭問題會將問題、衣櫃紀錄和預覽圖交給 OpenAI GPT 與 Google Gemini。選卡續聊由 GPT 處理。
+              送出後，問題、穿搭 Prompt、偏好、最近對話，以及輸入欄上方列出的單品和照片會交給 OpenAI GPT 與 Google Gemini。續聊只用 GPT。
             </p>
           )}
 
@@ -749,7 +796,9 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             {messages.length === 0 && (
               <p className="px-1 text-xs leading-relaxed text-[var(--text-muted)]">
                 先選場合，或直接問「明天開會穿什麼」。選中一套可以問「這套下雨能穿嗎」或說「只換鞋」。
-                {!workerMode && ' 目前由搭配規則回覆。'}
+                {workerMode
+                  ? ' 沒有照片也能先拿到一般穿法。要用自己的衣服，打開「用我的衣櫃搭」或到衣櫃指定單品。'
+                  : ' 目前由搭配規則回覆。'}
               </p>
             )}
             {messages.map((msg) => (
@@ -769,12 +818,38 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                       ↳ 針對 {msg.boundProposalCode} 調整
                     </div>
                   )}
-                  <p className="whitespace-pre-line">{msg.text}</p>
+                  <p className="whitespace-pre-line [overflow-wrap:anywhere]">{msg.text}</p>
+                  {msg.evidence && msg.evidence.sources.length > 0 && (
+                    <div className="mt-2 space-y-1 border-t border-[var(--border-subtle)] pt-1.5 text-[11px]">
+                      <div className="text-[10px] text-[var(--text-muted)]">
+                        來源（{new Date(msg.evidence.checkedAt).toLocaleString('zh-TW', { dateStyle: 'short', timeStyle: 'short' })} 查證）
+                      </div>
+                      {msg.evidence.sources.filter((source) => source.url.startsWith('https://')).map((source) => (
+                        <a key={source.url} href={source.url} target="_blank" rel="noopener noreferrer"
+                          className="block text-[var(--accent)] underline underline-offset-2 [overflow-wrap:anywhere]">
+                          {source.title}{source.publisher && `（${source.publisher}）`}
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                  {retry?.messageId === msg.id && !workerProgress && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      <button onClick={() => onRetry(false)} className="ui-accent-btn px-2.5 py-1 text-[11px] font-semibold">
+                        重試這輪
+                      </button>
+                      {retry.photos && (
+                        <button onClick={() => onRetry(true)}
+                          className="ui-pill border border-[var(--border-strong)] px-2.5 py-1 text-[11px] hover:border-[var(--accent)]">
+                          改用文字條件重試
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="mt-1 flex items-center gap-1.5 ui-mono text-[10px] text-[var(--text-muted)]">
                   <span>
                     {msg.role === 'user' ? currentUser.displayName :
-                      msg.author === 'gpt' ? 'GPT' : msg.author === 'consensus' ? '共識摘要' :
+                      msg.author === 'gpt' ? 'GPT' : msg.author === 'event' ? '活動查證' : msg.author === 'consensus' ? '共識摘要' :
                       msg.author === 'status' ? '任務狀態' : '搭配助手'}
                   </span>
                   <span>{msg.timestamp}</span>
@@ -783,19 +858,71 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             ))}
           </div>
 
-          {(workerProgress || workerNeedsGoogle) && (
+          {workerProgress && (
             <p role="status" className="shrink-0 px-3 py-1.5 text-[11px] text-[var(--text-muted)]">
-              {workerProgress || '授權 Google 並同步照片後即可使用 Worker。'}
+              {workerProgress}
             </p>
           )}
           {/* Pinned Bottom Quick Chips + Composer */}
           <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-2.5 space-y-2">
+            {preview && (
+              <>
+                <div role="group" aria-label="這次要做什麼" className="grid grid-cols-2 gap-1 bg-[var(--bg-subtle)] p-1">
+                  {[false, true].map((follow) => (
+                    <button
+                      key={String(follow)}
+                      type="button"
+                      aria-pressed={continuing === follow}
+                      disabled={follow && !selectedProposal}
+                      onClick={() => setFollowup(follow)}
+                      className={`ui-pill truncate px-2 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
+                        continuing === follow
+                          ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
+                          : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {!follow ? '新搭配' : selectedProposal ? `續聊 ${selectedProposal.code} v${selectedProposal.currentVersion}` : '續聊這套'}
+                    </button>
+                  ))}
+                </div>
+                {!continuing && (
+                  <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                    <input type="checkbox" checked={closet} onChange={(e) => setCloset(e.target.checked)}
+                      className="accent-[var(--accent)]" />
+                    用我的衣櫃搭（全部可穿單品）
+                  </label>
+                )}
+                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  本輪送出：{preview.text}
+                  {textOnly && (
+                    <button type="button" onClick={() => setTextOnly(false)} className="ml-1 text-[var(--accent)] underline">恢復附照片</button>
+                  )}
+                </p>
+                {preview.block && (
+                  <div className="space-y-1.5 bg-[var(--warn-soft)] px-2 py-1.5 text-[11px] leading-relaxed text-[var(--warn)]">
+                    <p>{preview.block.text}</p>
+                    {preview.block.textOnly && (
+                      <button type="button" onClick={() => setTextOnly(true)}
+                        className="ui-pill border border-[var(--warn)] px-2 py-0.5 font-semibold">
+                        改用文字條件
+                      </button>
+                    )}
+                  </div>
+                )}
+                {preview.round.lookup && (
+                  <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                    會先上網查這場活動的場次與服裝規定，再開始搭配。
+                    <button type="button" onClick={() => setSkipLookup(true)} className="ml-1 text-[var(--accent)] underline">不用查</button>
+                  </p>
+                )}
+              </>
+            )}
             <div className="flex flex-wrap gap-1">
-              {quickPrompts.map((quick) => (
+              {quickPrompts.map(({ text: quick, follow }) => (
                 <button
                   key={quick}
                   disabled={Boolean(workerProgress)}
-                  onClick={() => handleSubmitPrompt(quick)}
+                  onClick={() => handleSubmitPrompt(quick, follow)}
                   className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
                 >
                   {quick}
@@ -817,7 +944,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 disabled={Boolean(workerProgress)}
                 onChange={(e) => setPromptInput(e.target.value)}
                 placeholder={
-                  selectedProposal ? `對 ${selectedProposal.code} 說「只換鞋」，或問新場合` : '今天怎麼穿？'
+                  continuing ? `對 ${selectedProposal.code} 說「只換鞋」` : !workerMode && selectedProposal
+                    ? `對 ${selectedProposal.code} 說「只換鞋」，或問新場合` : '今天怎麼穿？'
                 }
                 className="ui-pill min-w-0 flex-1 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
               />
@@ -901,7 +1029,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               <span>{run?.reopenedOutfitId ? '已重開儲存時的搭配，可續調或依目前條件重新產生。' : '場合、天氣或單品條件已變更，可保留目前版本或重新搭配。'}</span>
               <button
                 disabled={Boolean(workerProgress)}
-                onClick={onRegenerate}
+                onClick={() => onRegenerate(optionsFor(false))}
                 className="ui-accent-btn flex items-center gap-1.5 px-3 py-1 text-[11px] font-semibold"
               >
                 <RefreshCw className="h-3 w-3" />

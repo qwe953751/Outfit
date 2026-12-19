@@ -79,7 +79,7 @@ export function indexRows(tables: Partial<Record<TableName, Row[]>>): RowSet {
   return out;
 }
 
-const photoKey = (url: string) => url.replace(/^idb:/, '').replace(/^\.\//, '');
+export const photoKey = (url: string) => url.replace(/^idb:/, '').replace(/^\.\//, '');
 const photoUrl = (key: string) => (/^[0-9a-f]{64}$/.test(key) ? `idb:${key}` : key);
 export const isStoredPhoto = (key: string) => /^[0-9a-f]{64}$/.test(key);
 /** 沒有的欄位不放進物件，轉回來的資料才和原本完全一樣。 */

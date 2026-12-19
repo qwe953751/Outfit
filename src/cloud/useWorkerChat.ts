@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Workspace } from '../types';
 import type { session } from './client';
 import { CloudError } from './client';
-import { appendChatMessage, applyChatStatus, chatFinished, chatProgress, type PendingChat } from './chat';
+import { applyChatStatus, CHAT_LIFETIME, chatFinished, chatProgress, failChat, type PendingChat } from './chat';
 
 const RETRYABLE = new Set(['network', 'busy', 'server', 'worker_queue']);
 
@@ -41,13 +41,12 @@ export function useWorkerChat(
       } catch (error) {
         if (!active) return;
         if (error instanceof CloudError && !RETRYABLE.has(error.code)) {
-          await save((w) => w.workerChat?.input.id === id
-            ? { ...appendChatMessage(w, started, 'status', error.message), workerChat: undefined } : w).catch(() => undefined);
+          await save((w) => w.workerChat?.input.id === id ? failChat(w, started, error.message) : w).catch(() => undefined);
           return;
         }
-        if (Date.now() - Date.parse(started.startedAt) > 24 * 60 * 60_000) {
+        if (Date.now() - Date.parse(started.startedAt) > CHAT_LIFETIME) {
           await save((w) => w.workerChat?.input.id === id
-            ? { ...appendChatMessage(w, started, 'status', '這輪已超過保留時間，請重新送出。'), workerChat: undefined } : w).catch(() => undefined);
+            ? failChat(w, started, '這輪已超過保留時間，請另開新一輪', false) : w).catch(() => undefined);
           return;
         }
         updateProgress('暫時無法查詢 Worker，稍後會自動重試');
@@ -62,5 +61,5 @@ export function useWorkerChat(
     };
   }, [id, loginId, profileId, save]);
 
-  return id ? (progress?.id === id ? progress.text : '正在確認 Worker 裝置與照片清單') : undefined;
+  return id ? (progress?.id === id ? progress.text : '正在確認 Worker 裝置與本輪內容') : undefined;
 }

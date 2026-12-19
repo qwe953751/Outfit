@@ -3,12 +3,14 @@ import { once } from 'node:events';
 import { writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { RESULT_SCHEMA } from '../supabase/functions/outfit-sync/chat-contract.mjs';
+import { EVIDENCE_SCHEMA, RESULT_SCHEMA } from '../supabase/functions/outfit-sync/chat-contract.mjs';
 
 const WINDOWS = process.platform === 'win32';
 const PREFERRED_GPT = 'gpt-6.2-sol';
 const PREFERRED_GEMINI = /gemini[\s_-]*4[\s_-]*hydrogen/i;
 const OUTPUT_LIMIT = 512 * 1024;
+/** 搜尋結果的摘要會一起寫進事件流。 */
+const SEARCH_OUTPUT_LIMIT = 8 * 1024 * 1024;
 const RUNTIME_ENV = /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|PROGRAMFILES(?:\(X86\))?|PROGRAMDATA|USERPROFILE|HOME|USER|LOGNAME|USERNAME|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|TMP|TEMP|TMPDIR|LANG|LC_ALL|XDG_(CONFIG|DATA|CACHE)_HOME|SSL_CERT_FILE)$/i;
 
 export class WorkerError extends Error {
@@ -44,14 +46,28 @@ function start(executable, args, directory, signal, extraEnv = {}) {
   return { child, stop };
 }
 
-function capture(stream, stop) {
+function capture(stream, stop, limit = OUTPUT_LIMIT) {
   let value = '';
   stream.setEncoding('utf8');
   stream.on('data', (chunk) => {
     value += chunk;
-    if (value.length > OUTPUT_LIMIT) stop();
+    if (value.length > limit) stop();
   });
-  return () => value.slice(0, OUTPUT_LIMIT);
+  return () => value.slice(0, limit);
+}
+
+/** Codex 事件流裡這次搜尋真的回傳或打開過的網址。 */
+export function searchedUrls(events) {
+  const urls = new Set();
+  for (const line of events.split('\n')) {
+    let item;
+    try { item = JSON.parse(line).item; } catch { continue; }
+    if (item?.type !== 'web_search') continue;
+    for (const { url } of [item.action ?? {}, ...(Array.isArray(item.results) ? item.results : [])]) {
+      if (typeof url === 'string') urls.add(url);
+    }
+  }
+  return urls;
 }
 
 function failure(diagnostics) {
@@ -75,24 +91,25 @@ function parseResult(answer) {
   }
 }
 
-async function codex(prompt, images, directory, signal, model) {
+async function codex(prompt, images, directory, signal, model, search = false) {
   const schema = join(directory, 'result.schema.json');
   const result = join(directory, 'result.json');
-  await writeFile(schema, JSON.stringify(RESULT_SCHEMA), { flag: 'wx' });
+  await writeFile(schema, JSON.stringify(search ? EVIDENCE_SCHEMA : RESULT_SCHEMA), { flag: 'wx' });
   const send = async (selected) => {
     const args = [
       '--ask-for-approval', 'never', 'exec', '--ephemeral', '--sandbox', 'read-only',
       '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '--json',
       '--disable', 'shell_tool', '--disable', 'multi_agent', '--disable', 'plugins',
       '--disable', 'browser_use', '--disable', 'computer_use', '--disable', 'image_generation',
-      '-c', 'web_search="disabled"', '-c', 'model_reasoning_effort="high"',
+      '-c', search ? 'web_search="live"' : 'web_search="disabled"',
+      '-c', search ? 'model_reasoning_effort="medium"' : 'model_reasoning_effort="high"',
       ...(selected ? ['--model', selected] : []),
       '--output-schema', schema, '-o', result,
       ...images.flatMap(({ name }) => ['--image', name]), '--', '-',
     ];
     const { child, stop } = start(process.env.OUTFIT_CODEX_PATH || 'codex', args, directory, signal,
       process.env.OUTFIT_CODEX_HOME ? { CODEX_HOME: process.env.OUTFIT_CODEX_HOME } : {});
-    const stdout = capture(child.stdout, stop);
+    const stdout = capture(child.stdout, stop, search ? SEARCH_OUTPUT_LIMIT : OUTPUT_LIMIT);
     const stderr = capture(child.stderr, stop);
     const closed = once(child, 'close');
     child.stdin.end(prompt, 'utf8');
@@ -102,7 +119,10 @@ async function codex(prompt, images, directory, signal, model) {
     signal.throwIfAborted();
     if (exit !== 0) throw failure(stderr() + '\n' + stdout());
     const message = await readFile(result, 'utf8').catch(() => '');
-    return { result: parseResult(message), modelName: selected || 'Codex 預設（High）' };
+    return {
+      result: parseResult(message), modelName: selected || 'Codex 預設（' + (search ? 'Medium' : 'High') + '）',
+      ...(search ? { seen: searchedUrls(stdout()) } : {}),
+    };
   };
   try {
     return await send(model);
@@ -219,8 +239,8 @@ async function gemini(prompt, images, directory, signal) {
 
 export async function runProvider(model, prompt, images, directory, signal) {
   try {
-    if (model === 'gpt') {
-      return await codex(prompt, images, directory, signal, process.env.OUTFIT_GPT_MODEL || PREFERRED_GPT);
+    if (model === 'gpt' || model === 'research') {
+      return await codex(prompt, images, directory, signal, process.env.OUTFIT_GPT_MODEL || PREFERRED_GPT, model === 'research');
     }
     if (model === 'gemini') return await gemini(prompt, images, directory, signal);
     throw new WorkerError('model_unavailable');

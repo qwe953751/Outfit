@@ -1,0 +1,50 @@
+/** 實際執行部署 workflow 與 Mac 安裝腳本裡的 shell，不只比對文字。 */
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { WORKER_VERSION } from '../supabase/functions/outfit-sync/chat-contract.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const temporary = (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'outfit-deploy-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  return directory;
+};
+
+test('部署 workflow 把全部 migration 依檔名順序合成同一次查詢', (t) => {
+  const workflow = readFileSync(join(root, '.github/workflows/deploy-supabase.yml'), 'utf8');
+  const step = workflow.split('- name: 套用 Outfit 聊天任務 migration')[1].split('\n      - name:')[0];
+  const script = step.split('run: |\n')[1].replace(/^ {10}/gm, '');
+  const bin = temporary(t);
+  writeFileSync(join(bin, 'curl'), '#!/bin/sh\nfor a in "$@"; do case "$a" in @*) cat "${a#@}";; esac; done\n');
+  chmodSync(join(bin, 'curl'), 0o755);
+  const sent = execFileSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, RUNNER_TEMP: bin, PROJECT_REF: 'ref', SUPABASE_ACCESS_TOKEN: 'x' },
+  });
+  const folder = join(root, 'supabase/migrations');
+  const files = readdirSync(folder).sort();
+  assert.ok(files.length >= 2);
+  assert.equal(JSON.parse(sent).query, files.map((name) => readFileSync(join(folder, name), 'utf8')).join(''));
+  // 資料庫要先有新的欄位和函式，才換上會用到它們的後端。
+  assert.ok(workflow.indexOf('套用 Outfit 聊天任務 migration') < workflow.indexOf('name: 部署 outfit-sync'));
+});
+
+test('Mac 安裝腳本複製出來的 Worker 離開 repo 也能執行，並記下版本與提交', { skip: process.platform === 'win32' }, (t) => {
+  const home = temporary(t);
+  const run = (...args) => execFileSync('bash', [join(root, 'scripts/install-mac-worker.sh'), ...args],
+    { encoding: 'utf8', env: { ...process.env, HOME: home }, stdio: 'pipe' });
+  const output = run('--files-only');
+  assert.match(output, new RegExp('\\[Outfit Worker v' + WORKER_VERSION + '\\] 協定版本 ' + WORKER_VERSION));
+  const installed = join(home, 'Library/Application Support/Outfit/worker');
+  assert.match(readFileSync(join(installed, 'PUBLISHED_COMMIT'), 'utf8'), /^[0-9a-f]{40}(-dirty)?$|^unknown$/m);
+  assert.match(run('--files-only'), /程式已放到/);
+  // 只複製檔案時不建立背景服務，也不寫帳號設定。
+  assert.deepEqual([existsSync(join(home, 'Library/LaunchAgents')), existsSync(join(home, '.config'))], [false, false]);
+  assert.throws(() => run('--unknown'), /不認得的參數/);
+  // 設定檔與腳本都不含密碼，啟動時才從鑰匙圈讀。
+  assert.match(readFileSync(join(installed, 'run.sh'), 'utf8'), /security find-generic-password/);
+});

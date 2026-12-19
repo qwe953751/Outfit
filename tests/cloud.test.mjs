@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { createBackend } from './support/fake-cloud.mjs';
+import { WORKER_VERSION } from '../supabase/functions/outfit-sync/chat-contract.mjs';
 import { folderIdFrom as backendFolderId, SHEET_NAME, TABLES } from '../supabase/functions/outfit-sync/handler.js';
 import { COLUMNS, emptyRows, fromRows, indexRows, pendingOriginals, sameRows, toRows, withDriveFiles } from '../src/cloud/rows.ts';
 import { canApplyPlan, clearRetiredDriveReturn, DRIVE_FULL, downloadFile, folderIdFrom, originalName, trashFile, uploadFile } from '../src/cloud/drive.ts';
@@ -1075,7 +1076,7 @@ for (const google of [
   });
 }
 
-test('照片同步：原試算表可讀寫，原圖與預覽只進指定資料夾，其他裝置與 Worker 讀得到', async (t) => {
+test('照片同步：原試算表可讀寫，原圖與預覽只進指定資料夾，其他裝置讀得到，沒有租約的 Worker 讀不到', async (t) => {
   const { b, state, gmail, root, consent, files, frank: signIn } = photoBackend(t);
   const frank = await signIn();
   const wrongRoot = b.userFolder(gmail, { name: '其他位置', anyone: 'writer' });
@@ -1107,12 +1108,11 @@ test('照片同步：原試算表可讀寫，原圖與預覽只進指定資料�
   assert.deepEqual([files.get(previewId).parents, files.get(originalId).parents], [[folders.preview], [folders.item]]);
   assert.equal(files.get(originalId).data.length, original.length);
   const frankAccess = await b.login();
-  for (const access of [worker, frankAccess, other]) {
-    const preview = await b.raw({ action: 'chatDevicePhotoRead', id: previewId, key, rootId: root, ownerId, version: 5 }, access);
-    if (access === worker) assert.equal(preview.image, previewBits.toString('base64'));
-    else assert.equal(preview.status, 403);
-  }
-  assert.equal((await b.raw({ action: 'chatDevicePhotoRead', id: previewId, key, rootId: wrongRoot, ownerId, version: 5 }, worker)).status, 403);
+  // 知道檔案編號還不夠：Worker 要有這一輪的有效租約，一般帳號完全不能走這條路。有租約的讀取見 chat-flow.test.mjs。
+  const read = { action: 'chatDevicePhotoRead', id: previewId, key, rootId: root, ownerId, version: WORKER_VERSION,
+    runId: crypto.randomUUID(), model: 'gpt', lease: crypto.randomUUID() };
+  assert.equal((await b.raw(read, worker)).error, 'lease');
+  for (const access of [frankAccess, other]) assert.equal((await b.raw(read, access)).status, 403);
   assert.equal(await downloadFile(frank, b.userFolder(gmail, { name: '非 Outfit', parent: wrongRoot }), key), null);
 
   const upload = { kind: 'item', size: 3, mimeType: 'image/jpeg', name: 'PH-pending.jpg', key: hex('f') };

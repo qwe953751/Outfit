@@ -20,6 +20,7 @@ import {
   WearLog,
 } from '../types';
 import { DeviceTier } from './AppShell';
+import { GarmentTile } from './GarmentTile';
 import { assetUrl, mainPhoto, processPhoto, type ProcessedPhoto } from '../utils/assets';
 import { hasPendingSlots, localDate } from '../state/workspace';
 import { OutfitEditor } from './OutfitEditor';
@@ -271,6 +272,8 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
                               alt={slot.label}
                               className="h-full w-full object-cover"
                             />
+                          ) : slot.garment && !slot.itemId && slot.status === 'unowned_pending' ? (
+                            <GarmentTile garment={slot.garment} color={slot.garmentColor} />
                           ) : (
                             <div className="flex h-full items-center justify-center p-1 text-center text-[9px] text-[var(--ok)]">
                               {slot.itemId ? '單品已移除' : slot.status === 'unowned_pending' ? '選擇替代單品' : '正式入庫'}

@@ -21,7 +21,7 @@
 
 - `Doc/完成進度.md`、`Doc/版本紀錄.md`、`Doc/TODO.md`、`Doc/開發環境.md`、`Doc/裝置接手流程.md` 是目前狀態與決策的主要依據。
 - `README.md` 補充網站功能、線上網址與建置發布說明。
-- `Doc/plan/Outfit_專案計劃與驗收_v1.10.md` 與 `Doc/plan/Outfit_使用者流程圖_v1.10.md` 是產品規劃與驗收藍圖。
+- `Doc/plan/Outfit_專案計劃與驗收_v1.11.md` 與 `Doc/plan/Outfit_使用者流程圖_v1.11.md` 是產品規劃與驗收藍圖。
 - 每次更新 `Doc/plan/` 的計畫文件，兩份藍圖一起升到同一版，並同步更新檔名、標題、日期和所有指向最新版的連結。
 
 ## 專案架構與資料原則
@@ -34,7 +34,7 @@
 - 帳號：一台只有一個登入中的帳號。各帳號有自己的 workspace。公開的 `directory` 只給顯示名稱、帳號與角色。管理者可重設或刪除其他帳號。帳號未滿 10 個時可自行註冊。網站收集名稱、密碼、資料夾連結，後端用 Auth 管理 API 建立帳號。指定連結需與後端為此帳號核准的根目錄一致才會自動連結。換新憑證一律經 `session()` 的 Web Locks。
 - 部署一律走 GitHub Actions `deploy-supabase.yml`。repo secret `SUPABASE_ACCESS_TOKEN` 只管 PersionProjects。部署與改 secrets 要使用者當次同意，後端部署成功並驗證後才發布相依前端。設定見 `Doc/Google雲端設定.md`。
 - 使用者的資料夾、試算表編號、金鑰與密碼都不可寫進 repo（repo 是公開的）。本機測試用 `node tests/support/fake-cloud.mjs`，加 `--consent` 時從「還沒授權過照片」開始。
-- 左側聊天室支援 `src/engine/` 的規則引擎及訂閱 Worker。`worker/` 在獨立裝置執行模型，`outfit-sync` 與 `supabase/migrations/` 管理短期佇列與租約。照片授權、站點啟用條件與裝置設定見 [開發環境](Doc/開發環境.md#訂閱-worker)。拍照找衣使用顏色與輪廓比對。介面據實顯示同步和模型進度。
+- 左側聊天室支援 `src/engine/` 的規則引擎及訂閱 Worker。`worker/` 在獨立裝置執行模型，`outfit-sync` 與 `supabase/migrations/` 管理短期佇列與租約。本輪送什麼由 `src/cloud/round.ts` 決定。改任務契約時升 `CHAT_CONTRACT` 與 `WORKER_VERSION`，後端回報的契約不符時網站沿用規則引擎。照片授權、站點啟用條件與裝置設定見 [開發環境](Doc/開發環境.md#訂閱-worker)。拍照找衣使用顏色與輪廓比對。介面據實顯示同步和模型進度。
 - 後續串接 Google Drive / Google Sheets 與視覺 AI 模型 API（見 `Doc/TODO.md`）時，所有憑證與金鑰不可進入前端程式碼或 git repository。唯一例外是 Supabase publishable key，它設計上就是公開的（同 Investment）。
 
 ## Skills

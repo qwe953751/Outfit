@@ -1,32 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { PGlite } from '@electric-sql/pglite';
-
-const migration = await readFile(new URL('../supabase/migrations/20261214000000_outfit_chat_queue.sql', import.meta.url), 'utf8');
-const platformStubs = [
-  'create role anon; create role authenticated; create role service_role bypassrls;',
-  'create schema auth; create table auth.users(id uuid primary key);',
-  "create function auth.jwt() returns jsonb language sql as 'select current_setting(''test.jwt'', true)::jsonb';",
-  'create schema realtime;',
-  'create table realtime.messages(payload jsonb, event text, topic text, private boolean, extension text);',
-  'alter table realtime.messages enable row level security;',
-  "create function realtime.topic() returns text language sql as 'select current_setting(''test.topic'', true)';",
-  'create function realtime.send(jsonb, text, text, boolean) returns void language sql',
-  "as 'insert into realtime.messages values($1,$2,$3,$4,''broadcast'')';",
-  'create schema cron;',
-  "create function cron.schedule(text,text,text) returns bigint language sql as 'select 1::bigint';",
-].join('\n');
+import { MIGRATIONS, openChatDb } from './support/chat-db.mjs';
 
 test('PostgreSQL 任務佇列可重複部署，雙模型獨立、完整租約驗證、逾期改派與保留時間', async () => {
-  const pg = new PGlite();
+  const pg = await openChatDb();
   try {
-    await pg.exec(platformStubs);
-    // PGlite 本身包含 PostgreSQL，但未提供 Supabase 的 pg_cron 擴充。
-    const sql = migration.replace('create extension if not exists pg_cron with schema pg_catalog;', '');
-    await pg.exec(sql);
-    await pg.exec(sql);
+    await pg.exec(MIGRATIONS.join('\n'));
     const user1 = randomUUID();
     const user2 = randomUUID();
     const main = randomUUID();
@@ -98,6 +78,71 @@ test('PostgreSQL 任務佇列可重複部署，雙模型獨立、完整租約驗
     await pg.exec('set role authenticated');
     await assert.rejects(pg.exec('select * from public.outfit_chat_runs'), { code: '42501' });
     await assert.rejects(pg.exec('select public.outfit_chat_tick()'), { code: '42501' });
+  } finally {
+    await pg.close();
+  }
+});
+
+test('活動查證先派單一任務，完成或兩台都失敗才派搭配；升級時進行中的任務照常完成', async () => {
+  const pg = await openChatDb();
+  try {
+    const owner = randomUUID();
+    await pg.query('insert into auth.users values ($1)', [owner]);
+    const enqueue = async (event, kind = 'generate') => {
+      const id = randomUUID();
+      assert.equal((await pg.query('select public.outfit_chat_enqueue($1, $2, $3, $4, $5) as ok',
+        [id, owner, 'sheet', '', { kind, event }])).rows[0].ok, true);
+      return id;
+    };
+    const jobs = async (id) => Object.fromEntries((await pg.query(
+      'select * from public.outfit_chat_jobs where run_id = $1', [id])).rows.map((job) => [job.model, job]));
+    const evidence = async (id) => (await pg.query('select evidence from public.outfit_chat_runs where id = $1', [id])).rows[0].evidence;
+    const move = async (act, id, job, key, result = null, error = null) => (await pg.query(
+      'select public.outfit_chat_transition($1,$2,$3,$4,$5,$6,$7) as state',
+      [act, id, job.model, job.device, key, result, error])).rows[0].state;
+    const finish = async (id, job, result, error) => {
+      const claim = await move('claim', id, job, job.offer);
+      return move('finish', id, job, claim.lease, result, error);
+    };
+
+    const found = await enqueue(true);
+    let state = await jobs(found);
+    assert.deepEqual(Object.keys(state), ['research']);
+    assert.equal(state.research.device, 'windows');
+    await pg.query("update public.outfit_chat_runs set deadline = now() + interval '1 minute' where id = $1", [found]);
+    assert.deepEqual(await finish(found, state.research, { state: 'ok', event: '測試活動' }), { ok: true });
+    state = await jobs(found);
+    assert.deepEqual([state.research.state, state.research.result, state.gpt.state, state.gemini.state], ['ok', null, 'queued', 'queued']);
+    assert.equal((await evidence(found)).event, '測試活動');
+    const { rows: [{ fresh }] } = await pg.query(
+      "select deadline > now() + interval '17 minutes' as fresh from public.outfit_chat_runs where id = $1", [found]);
+    assert.equal(fresh, true);
+    await finish(found, state.gpt, { ok: 1 });
+    await finish(found, state.gemini, { ok: 1 });
+
+    const missing = await enqueue(true);
+    state = await jobs(missing);
+    await finish(missing, state.research, null, 'CLI failure');
+    state = await jobs(missing);
+    assert.deepEqual([state.research.device, state.research.state, state.gpt], ['mac', 'queued', undefined]);
+    await pg.query("update public.outfit_chat_jobs set wake_at = now() - interval '1 second' where run_id = $1", [missing]);
+    await pg.exec('select public.outfit_chat_tick()');
+    state = await jobs(missing);
+    assert.deepEqual([state.research.state, state.gpt.state, state.gemini.state], ['error', 'queued', 'queued']);
+    assert.deepEqual(await evidence(missing), { state: 'unavailable' });
+    await finish(missing, state.gemini, { ok: 1 });
+    await finish(missing, state.gpt, { ok: 1 });
+
+    // 部署時還有舊版派出的任務：重新套用全部 migration 後租約仍有效。
+    const running = await enqueue(false);
+    state = await jobs(running);
+    assert.deepEqual(Object.keys(state).sort(), ['gemini', 'gpt']);
+    const claim = await move('claim', running, state.gpt, state.gpt.offer);
+    await pg.exec(MIGRATIONS.join('\n'));
+    assert.deepEqual(await move('finish', running, state.gpt, claim.lease, { ok: 1 }), { ok: true });
+
+    await pg.exec('set role authenticated');
+    await assert.rejects(pg.query('select public.outfit_chat_dispatch($1)', [running]), { code: '42501' });
   } finally {
     await pg.close();
   }

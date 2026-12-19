@@ -18,7 +18,7 @@ import type {
 } from './types';
 import { AppShell, DeviceTier } from './components/AppShell';
 import { WardrobeView } from './components/WardrobeView';
-import { WorkbenchView } from './components/WorkbenchView';
+import { WorkbenchView, type SendOptions } from './components/WorkbenchView';
 import { IntakeAndMatchView, NewItemDraft } from './components/IntakeAndMatchView';
 import { InspirationView, type InspirationDraft, type InspirationPhoto } from './components/InspirationView';
 import { ArchiveDiaryView } from './components/ArchiveDiaryView';
@@ -41,7 +41,9 @@ import type { ProcessedPhoto } from './utils/assets';
 import { buildBackup, pendingPhoto, readBackup, requestPersistentStorage } from './utils/storage';
 import { useAppData } from './state/useAppData';
 import { useCloudSync } from './cloud/useCloudSync';
-import { appendChatMessage, chatPhotos, MAX_CHAT_PROMPT, outfitChatHistory, type PendingChat } from './cloud/chat';
+import { appendChatMessage, CHAT_LIFETIME, chatInput, MAX_CHAT_PROMPT, retryChat, type PendingChat } from './cloud/chat';
+import { describeRound, planRound, roundBlock, type RoundRequest } from './cloud/round';
+import { CHAT_CONTRACT } from '../supabase/functions/outfit-sync/chat-contract.mjs';
 import { useWorkerChat } from './cloud/useWorkerChat';
 import { forget, needsLogin, profileOf, signIn, signOut } from './cloud/account';
 import { accountEmail, accountOf, directory, login, register, session, type NewAccount } from './cloud/client';
@@ -349,7 +351,8 @@ export function App() {
   const currentKey = useMemo(() => conditionKey(ws, weather), [ws, weather]);
   const stale = ws.run?.conditionKey !== currentKey;
 
-  const workerMode = Boolean(cloud.link?.workerEnabled && cloud.link.loginId && cloud.link.drive?.mode === 'workspace' && cloud.link.drive.linked);
+  // 後端支援這一版契約、也綁定了試算表才派工，否則照舊用搭配規則回覆。
+  const workerMode = Boolean(cloud.link?.loginId && cloud.link.sheetUrl && cloud.link.chat?.contract === CHAT_CONTRACT);
   const workerProgress = useWorkerChat(ws.workerChat, cloud.link?.loginId, profileId, cloud.api, save, addVersion);
   const startingChat = useRef(false);
 
@@ -361,58 +364,54 @@ export function App() {
       ? regenerate(w, weather, w.run?.prompt ?? '') : w);
   }, [status, weatherLoading, stale, ws, weather, update, workerMode]);
 
-  const handleSendPrompt = (prompt: string, targetId?: string, forceNew = false): boolean => {
-    const target = ws.proposals.find((p) => p.proposalId === (targetId ?? ws.selectedProposalId));
-    if (ws.workerChat || startingChat.current) return false;
-    if (workerMode) {
-      const photos = chatPhotos(ws);
-      if (!cloud.link?.drive?.ready || cloud.state.kind !== 'idle' || !cloud.link.lastSyncAt || !photos?.length) {
-        showToast('請先完成 Google 同步或補齊衣櫃照片，再送出穿搭問題。');
-        return false;
-      }
-      if (prompt.length > MAX_CHAT_PROMPT) {
-        showToast('穿搭問題最多 1,200 字。');
-        return false;
-      }
+  /** 送出前的預覽和真正送出用同一個規劃，畫面上寫的範圍就是模型拿到的範圍。 */
+  const prepareRound = (prompt: string, { targetId, ...options }: SendOptions) => {
+    const proposal = targetId ? ws.proposals.find((p) => p.proposalId === targetId) : undefined;
+    const request: RoundRequest = { ...options, prompt, target: proposal && { proposal, version: visibleVersion(proposal) } };
+    const round = planRound(ws, request);
+    const block = roundBlock(round, {
+      synced: cloud.state.kind === 'idle' && Boolean(cloud.link?.lastSyncAt),
+      photos: Boolean(cloud.link?.chat?.photos && cloud.link.drive?.ready),
+    });
+    return { round, block, text: describeRound(round) };
+  };
 
-      const pointingToCard = /這(?:套|身|件|雙)|(?:只|幫我|可以)(?:換|改|拿掉|加|調整)|拿掉|換(?:成|鞋|件)|加上|太(?:熱|冷|正式|休閒)|適合嗎/u.test(prompt);
-      const freshQuestion = /今天怎麼穿|穿什麼|怎麼搭|新條件|重配|再配|其他搭配/u.test(prompt) || detectOccasion(prompt, '') !== '';
-      const followup = !forceNew && target && (targetId || pointingToCard || (ws.run?.source === 'worker' && !freshQuestion));
-      const occasion = followup ? ws.occasion : detectOccasion(prompt, ws.occasion);
-      const source = { ...ws, occasion };
-      const version = followup ? visibleVersion(target) : undefined;
-      const pending: PendingChat = {
-        startedAt: new Date().toISOString(), originalRunAt: ws.run?.createdAt,
-        conditionKey: conditionKey(source, weather), targetId: followup ? target.proposalId : undefined,
-        input: {
-          id: crypto.randomUUID(), kind: version ? 'followup' : 'generate', prompt, photos,
-          context: {
-            occasion, temperature: ws.manualTemperature ?? weather.apparentTemp,
-            temperatureSource: ws.manualTemperature !== undefined ? '手動' : weather.source === 'fallback' ? '參考' : '目前體感',
-            precipProb: weather.precipProb, weather: weather.conditionLabel,
-            constraints: ws.constraints, inspirationId: ws.attachedInspirationId,
-            history: [],
-            target: version && target ? {
-              version: version.version, code: target.code,
-              slots: version.slots.map(({ slot, itemId }) => ({ slot, itemId: itemId ?? '' })),
-            } : undefined,
-          },
-        },
-      };
-      startingChat.current = true;
-      void save((w) => {
-        if (w.workerChat) return w;
-        const task = {
-          ...pending,
-          input: { ...pending.input, context: { ...pending.input.context, history: outfitChatHistory(w) } },
-        };
-        return appendChatMessage({ ...w, occasion, workerChat: task }, task, 'user', prompt);
-      })
-        .catch(() => showToast('無法保存這次提問，請重試。'))
-        .finally(() => { startingChat.current = false; });
-      return true;
+  const sendToWorker = (prompt: string, options: SendOptions): boolean => {
+    const { round, block } = prepareRound(prompt, options);
+    if (block) {
+      showToast(block.text);
+      return false;
     }
+    if (prompt.length > MAX_CHAT_PROMPT) {
+      showToast('穿搭問題最多 1,200 字。');
+      return false;
+    }
+    const occasion = round.target ? ws.occasion : detectOccasion(prompt, ws.occasion);
+    const pending = {
+      startedAt: new Date().toISOString(), originalRunAt: ws.run?.createdAt,
+      conditionKey: conditionKey({ ...ws, occasion }, weather), targetId: options.targetId,
+    };
+    const id = crypto.randomUUID();
+    startingChat.current = true;
+    void save((w) => {
+      if (w.workerChat) return w;
+      const task: PendingChat = { ...pending, input: { ...chatInput(w, prompt, round, {
+        occasion, temperature: ws.manualTemperature ?? weather.apparentTemp,
+        temperatureSource: ws.manualTemperature !== undefined ? '手動' : weather.source === 'fallback' ? '參考' : '目前體感',
+        precipProb: weather.precipProb, weather: weather.conditionLabel,
+      }), id } };
+      return appendChatMessage({ ...w, occasion, workerChat: task, chatRetry: undefined }, task, 'user', prompt);
+    })
+      .catch(() => showToast('無法保存這次提問，請重試。'))
+      .finally(() => { startingChat.current = false; });
+    return true;
+  };
 
+  const handleSendPrompt = (prompt: string, options: SendOptions = {}): boolean => {
+    if (ws.workerChat || startingChat.current) return false;
+    if (workerMode) return sendToWorker(prompt, options);
+
+    const target = ws.proposals.find((p) => p.proposalId === (options.targetId ?? ws.selectedProposalId));
     const adjustment =
       target &&
       adjustProposal(prompt, target, ws.items, ws.constraints, styleContext(ws, weather, ws.run?.prompt ?? ''));
@@ -939,17 +938,21 @@ export function App() {
             preferences={ws.preferences}
             proposals={ws.proposals}
             run={ws.run}
-            stale={stale && (workerMode || ws.run?.source === 'worker' || !untouched(ws))}
+            stale={stale && (workerMode ? Boolean(ws.run) : ws.run?.source === 'worker' || !untouched(ws))}
             workerMode={workerMode}
             workerProgress={workerProgress}
-            workerNeedsGoogle={Boolean(cloud.link?.workerEnabled && !cloud.link.drive?.linked)}
+            onPreviewRound={prepareRound}
+            retry={ws.chatRetry && Date.now() - Date.parse(ws.chatRetry.startedAt) < CHAT_LIFETIME ? {
+              messageId: ws.chatRetry.input.id + '/status', photos: ws.chatRetry.input.photos.length > 0,
+            } : undefined}
+            onRetry={(textOnly) => update((w) => retryChat(w, textOnly))}
             occasion={ws.occasion}
             manualTemperature={ws.manualTemperature}
             onChangeTemperature={(manualTemperature) => update((w) => ({ ...w, manualTemperature }))}
             onChangeOccasion={(occasion) => update((w) => ({ ...w, occasion }))}
-            onRegenerate={() => {
-              if (workerMode) handleSendPrompt('依新條件重配', undefined, true);
-              else update((w) => regenerate(w, weather, w.run?.prompt ?? ''));
+            onRegenerate={(options) => {
+              if (!workerMode) update((w) => regenerate(w, weather, w.run?.prompt ?? ''));
+              else handleSendPrompt(ws.run?.source === 'worker' && ws.run.prompt ? ws.run.prompt : '依目前條件重新搭配', options);
             }}
             selectedProposalId={ws.selectedProposalId}
             onSelectProposal={(id) => update((w) => ({ ...w, selectedProposalId: id }))}

@@ -48,7 +48,7 @@ export function readerAuthorized(authorization, secret) {
   return difference === 0;
 }
 
-export function createDrivePhotoActions({ env, request, drive, workspaces, admin, roleOf, fail, codec, workerReadOwner }) {
+export function createDrivePhotoActions({ env, request, drive, workspaces, admin, roleOf, fail, codec, leasedPhotoWorkspace }) {
   const configuration = () => {
     const url = env('OUTFIT_DRIVE_READER_URL');
     const secret = readerKey(env);
@@ -206,10 +206,8 @@ export function createDrivePhotoActions({ env, request, drive, workspaces, admin
       return issue({ operation: 'read', id, key, owner: user.id, rootId, driveId, parent: folders.preview }, 2 * 60_000);
     },
 
-    async chatDevicePhotoRead({ id, key, rootId, ownerId, version }, { user }) {
-      const workspace = await workerReadOwner(user, ownerId, version);
-      if (workspace.rootId !== rootId) throw fail('forbidden', 'Worker 只可讀取授權的 Outfit 工作區');
-      return edgePreview(workspace, id, key);
+    async chatDevicePhotoRead(body, { user }) {
+      return edgePreview(await leasedPhotoWorkspace(body, user), body.id, body.key);
     },
 
     async drivePhotoReadGrant({ ticket, proof }, { authorization }) {

@@ -77,8 +77,9 @@ jobs:
           version: 2.116.0
 
       - name: 套用 Outfit 聊天任務 migration
+        # 全部檔案依檔名順序合成一次查詢：PostgreSQL 當成同一筆交易，中途失敗就全部不套用。每一份都可重複執行。
         run: |
-          jq -Rs '{query: .}' supabase/migrations/20261214000000_outfit_chat_queue.sql > "${RUNNER_TEMP}/outfit-chat-migration.json"
+          cat supabase/migrations/*.sql | jq -Rs '{query: .}' > "${RUNNER_TEMP}/outfit-chat-migration.json"
           curl --fail-with-body --silent --show-error -X POST \
             -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
             -H "Content-Type: application/json" \

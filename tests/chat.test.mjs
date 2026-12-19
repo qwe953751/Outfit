@@ -4,11 +4,15 @@ import { readFile, stat } from 'node:fs/promises';
 import test from 'node:test';
 import { DEFAULT_OUTFIT_PROMPT, MAX_OUTFIT_PROMPT } from '../src/state/outfitPrompt.ts';
 import { emptyWorkspace } from '../src/state/workspace.ts';
-import { appendChatMessage, applyChatStatus, chatPhotos, outfitChatHistory } from '../src/cloud/chat.ts';
+import { appendChatMessage, applyChatStatus, chatInput, chatProgress, evidenceText, failChat, retryChat } from '../src/cloud/chat.ts';
+import { describeRound, planRound, roundBlock } from '../src/cloud/round.ts';
+import { toRows } from '../src/cloud/rows.ts';
 import { normalizeSnapshot, backupContents } from '../src/state/migrate.ts';
-import { WORKER_VERSION, consensusIndices, validateResult } from '../supabase/functions/outfit-sync/chat-contract.mjs';
-import { buildChatInput, manifestOf, createChatActions } from '../supabase/functions/outfit-sync/chat.mjs';
-import { processClaim, workOffer, workspaceReader } from '../worker/worker.mjs';
+import {
+  WORKER_VERSION, consensusIndices, mentionsEvent, normalizeEvidence, validateResult,
+} from '../supabase/functions/outfit-sync/chat-contract.mjs';
+import { buildChatInput, createChatActions } from '../supabase/functions/outfit-sync/chat.mjs';
+import { outfitInstructions, processClaim, workOffer, workspaceReader } from '../worker/worker.mjs';
 import { createBackend } from './support/fake-cloud.mjs';
 
 const shirts = { item_id: 'top', category: '上衣', wear_status: '可穿', name: '白上衣' };
@@ -29,46 +33,212 @@ const makeInput = (kind = 'generate', target) => ({ kind, prompt: kind === 'gene
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const emptyTables = () => ({ Items: [], Photos: [], Inspirations: [], WearLogs: [], Preferences: [] });
 
-test('完整照片清單同時包含衣櫃、靈感與實穿，附圖不同或還沒上傳就拒絕', () => {
-  const tables = emptyTables();
-  tables.Items = [shirts];
-  tables.Inspirations = [{ inspiration_id: 'inspiration' }];
-  tables.WearLogs = [{ wear_id: 'wear' }];
-  tables.Preferences = [{ rule: '偏好透氣', enabled: '是' }, { rule: '其他', enabled: '否' }];
-  tables.Photos = [shirts.item_id, 'inspiration', 'wear'].map((id, index) => ({
-    photo_id: 'PH-' + index, entity_id: id, entity_type: ['item', 'inspiration', 'wear'][index], role: '主圖',
-    preview_file_id: 'fixture_file_' + index, photo_key: String(index).repeat(64),
-  }));
-  const body = { kind: 'generate', prompt: '今天怎麼穿？', context: { constraints: [] }, photos: manifestOf(tables) };
-  assert.deepEqual(buildChatInput(body, tables, fail).context.constraints, []);
-  assert.deepEqual(buildChatInput(body, tables, fail).preferences.map((row) => row.rule), ['偏好透氣']);
-  assert.equal(buildChatInput(body, tables, fail).photos.length, 3);
-  assert.throws(() => buildChatInput({ ...body, photos: body.photos.slice(0, 2) }, tables, fail), { code: 'photo_invalid' });
-  const changed = body.photos.map((photo) => ({ ...photo, fileId: 'another_drive_file' }));
-  assert.throws(() => buildChatInput({ ...body, photos: changed }, tables, fail), { code: 'photo_invalid' });
-  tables.Photos[0].preview_file_id = '';
-  assert.throws(() => buildChatInput({ ...body, photos: manifestOf(tables) }, tables, fail), { code: 'photo_invalid' });
-  assert.equal(chatPhotos({ ...emptyWorkspace(), items: [{ itemId: 'top', photos: [], tags: [], wearStatus: '可穿' }] }), null);
+const hex = (c) => c.repeat(64);
+const photo = (id, key, over = {}) => ({ photoId: 'PH-' + id, entityType: 'item', entityId: id, url: 'idb:' + hex(key), originalFilename: 'a.jpg',
+  mimeType: 'image/jpeg', role: '主圖', driveFileId: 'original_' + id, previewFileId: 'preview_file_' + id, ...over });
+const owned = (id, name, category, key, over = {}) => ({
+  itemId: id, name, category, color: '灰', colorHex: '#888888', fit: '', brand: '', size: '', material: '', location: '',
+  ownershipStatus: '已擁有', wearStatus: '可穿', mainPhotoId: 'PH-' + id, photos: [photo(id, key)], tags: [], wearCount: 0, ...over,
+});
+/** 六件可穿（其中一件沒有照片）、一件清洗中、一則靈感、一筆有照片的實穿。 */
+const closet = () => ({
+  ...emptyWorkspace(),
+  items: [
+    owned('ITM-1', '白襯衫', '上衣', 'a'), owned('ITM-2', '灰長褲', '褲裙', 'b'), owned('ITM-3', '黑短靴', '鞋', 'c'),
+    owned('ITM-4', '白球鞋', '鞋', 'd'), owned('ITM-5', '深藍西裝外套', '外套', 'e'),
+    owned('ITM-6', '沒拍照的包', '包', 'f', { photos: [] }), owned('ITM-7', '清洗中的裙子', '褲裙', '1', { wearStatus: '清洗中' }),
+  ],
+  inspirations: [{ inspirationId: 'INS-1', title: '灰階層次', sourceName: '', sourceUrl: '', tags: [], notes: '', mainPhotoId: 'PH-INS-1',
+    photos: [photo('INS-1', '2', { entityType: 'inspiration' })], createdAt: '2026-12-01', linkedOutfitCount: 0 }],
+  wearLogs: [{ wearId: 'WEAR-1', date: '2026-12-10', occasion: '上班', comfort: '舒適', notes: '', itemIds: ['ITM-1'],
+    photoUrl: 'idb:' + hex('3'), photoPreviewFileId: 'preview_file_wear' }],
+});
+const conditions = { occasion: '上班', temperature: 18, temperatureSource: '目前體感', precipProb: 20, weather: '多雲' };
+const tablesOf = (ws) => Object.fromEntries(Object.entries(toRows(ws)).map(([name, rows]) => [name, Object.values(rows)]));
+/** 走網站真正的規劃與送出內容，交給後端真正的核對。 */
+const send = (ws, prompt, options = {}, sheet = ws) => {
+  const round = planRound(ws, { prompt, ...options });
+  const body = JSON.parse(JSON.stringify(chatInput(ws, prompt, round, conditions)));
+  return { round, body, input: () => buildChatInput(body, tablesOf(sheet), fail) };
+};
+const online = { synced: true, photos: true };
+
+test('文字題不帶衣櫃和照片：沒照片、有無關缺圖、還沒授權照片都能送出', () => {
+  const ws = closet();
+  for (const source of [ws, emptyWorkspace()]) {
+    const { round, input } = send(source, '今天怎麼穿？');
+    assert.deepEqual([round.scope, round.itemIds, round.photos], ['general', [], []]);
+    assert.equal(roundBlock(round, { synced: false, photos: false }), undefined);
+    assert.deepEqual([input().items, input().photos], [[], []]);
+    assert.match(describeRound(round), /只送文字條件，不附照片/);
+  }
 });
 
-test('新提問與續聊讀取目前衣櫃的 Prompt，經既有後端契約後仍保留全文與原問題', () => {
-  const ws = { ...emptyWorkspace(), messages: Array.from({ length: 9 }, (_, i) => ({ role: 'user', text: '問題 ' + i })) };
-  const tables = { ...emptyTables(), Items: [shirts], Photos: [{
-    photo_id: 'PH-01', entity_id: shirts.item_id, entity_type: 'item', role: '主圖',
-    preview_file_id: 'fixture_file_1', photo_key: '0'.repeat(64),
-  }] };
-  const outfitPrompt = '偏'.repeat(MAX_OUTFIT_PROMPT - 1) + '好';
-  const before = outfitChatHistory(ws);
-  const latest = outfitChatHistory({ ...ws, outfitPrompt });
-  for (const [kind, prompt, history] of [['generate', '今天怎麼穿？', before], ['followup', '只換鞋', latest]]) {
-    const input = buildChatInput({ kind, prompt, photos: manifestOf(tables), context: {
-      history, target: { version: 1, code: '原版', slots: [] },
-    } }, tables, fail);
-    assert.equal(input.prompt, prompt);
-    assert.deepEqual(input.context.history, history);
-    assert.ok(history[0].text.endsWith(kind === 'generate' ? DEFAULT_OUTFIT_PROMPT : outfitPrompt));
-    assert.deepEqual(history.slice(1), ws.messages.slice(-7));
+test('只附本輪選定的單品與靈感，實穿照片不交出去；範圍裡缺圖才擋，並可改用文字條件', () => {
+  const ws = { ...closet(), attachedInspirationId: 'INS-1', constraints: [{ itemId: 'ITM-5', role: 'must' }, { itemId: 'ITM-7', role: 'candidate' }] };
+  const { round, body, input } = send(ws, '這件外套怎麼搭？');
+  assert.deepEqual(input().items.map((row) => row.item_id), ['ITM-5']);
+  assert.deepEqual(input().photos.map((entry) => entry.entityId).sort(), ['INS-1', 'ITM-5']);
+  assert.deepEqual(input().context.constraints, [{ itemId: 'ITM-5', role: 'must' }]);
+  assert.equal(roundBlock(round, online), undefined);
+  assert.equal(roundBlock(round, { synced: true, photos: false }).textOnly, true);
+  assert.equal(roundBlock(round, { synced: false, photos: true }).textOnly, false);
+
+  const tampered = (change) => () => buildChatInput({ ...body, ...change }, tablesOf(ws), fail);
+  assert.throws(tampered({ photos: body.photos.slice(1) }), { code: 'photo_invalid' });
+  assert.throws(tampered({ photos: body.photos.map((entry) => ({ ...entry, fileId: 'another_drive_file' })) }), { code: 'photo_invalid' });
+  assert.throws(tampered({ itemIds: ['ITM-7'] }), { code: 'photo_invalid' });
+  assert.throws(tampered({ contract: undefined }), { code: 'client_version', message: /重新整理/ });
+
+  const bagOnly = { ...closet(), constraints: [{ itemId: 'ITM-6', role: 'must' }] };
+  const blocked = planRound(bagOnly, { prompt: '這個包怎麼搭？' });
+  assert.deepEqual(blocked.missing, ['沒拍照的包']);
+  assert.match(roundBlock(blocked, online).text, /沒拍照的包/);
+  assert.throws(send(bagOnly, '這個包怎麼搭？').input, { code: 'photo_invalid' });
+  assert.deepEqual(send(bagOnly, '這個包怎麼搭？', { textOnly: true }).input().items.map((row) => row.item_id), ['ITM-6']);
+});
+
+test('從衣櫃搭要帶完整可穿衣櫃，另一台剛改過的衣櫃會被後端擋下', () => {
+  const ws = closet();
+  for (const [prompt, closetOn] of [['從我的衣櫃搭一套', false], ['今天怎麼穿？', true]]) {
+    assert.equal(planRound(ws, { prompt, closet: closetOn }).scope, 'closet');
   }
+  assert.equal(planRound(ws, { prompt: '不要用我的衣櫃，給我一般建議' }).scope, 'general');
+  assert.throws(send(ws, '從我的衣櫃搭一套').input, { code: 'photo_invalid' });
+  const complete = { ...ws, items: ws.items.filter((item) => item.itemId !== 'ITM-6') };
+  const { input } = send(complete, '從我的衣櫃搭一套');
+  assert.deepEqual([input().items.length, input().photos.length], [5, 5]);
+  const changed = { ...complete, items: complete.items.map((item) => item.itemId === 'ITM-1' ? { ...item, wearStatus: '清洗中' } : item) };
+  assert.throws(send(complete, '從我的衣櫃搭一套', {}, changed).input, { code: 'photo_invalid' });
+  assert.match(roundBlock(planRound(emptyWorkspace(), { prompt: '今天怎麼穿？', closet: true }), online).text, /還沒有可穿的單品/);
+});
+
+test('本輪照片上限 500 張：超過時說明並可改用文字，後端也拒絕', () => {
+  const many = (count) => ({ ...emptyWorkspace(), items: Array.from({ length: count }, (_, index) =>
+    owned('ITM-' + index, '單品' + index, '上衣', 'a', { photos: [photo('ITM-' + index, 'a', { photoId: 'PH-' + index })] })) });
+  assert.equal(send(many(500), '從我的衣櫃搭一套').input().photos.length, 500);
+  const over = send(many(501), '從我的衣櫃搭一套');
+  assert.match(roundBlock(over.round, online).text, /501 張照片，超過 500 張/);
+  assert.throws(over.input, { code: 'photo_limit' });
+  assert.equal(send(many(501), '從我的衣櫃搭一套', { textOnly: true }).input().items.length, 501);
+});
+
+test('續聊只帶需要的單品：問看法不附圖，只換鞋帶原套和鞋款，未入庫的部位由網站保留', () => {
+  const ws = { ...closet(), constraints: [{ itemId: 'ITM-2', role: 'must' }, { itemId: 'ITM-5', role: 'must' }] };
+  const version = { version: 3, reason: '', summary: '', timestamp: '', slots: [
+    { slot: '上衣', itemId: 'ITM-1', label: '白襯衫', status: 'in_closet' }, { slot: '下身', itemId: 'ITM-2', label: '灰長褲', status: 'in_closet' },
+    { slot: '鞋履', itemId: '', label: '棕色樂福鞋', status: 'unowned_pending', garment: '樂福鞋', garmentColor: '棕' },
+    { slot: '包袋', label: '借來的手拿包', status: 'owned_unlisted' },
+  ] };
+  const target = { proposal: { proposalId: 'card', code: '今日首選' }, version };
+  const opinion = send(ws, '這套下雨能穿嗎？', { target });
+  assert.deepEqual([opinion.round.itemIds, opinion.round.photos, opinion.round.lookup], [['ITM-1', 'ITM-2'], [], false]);
+  const { round, input } = send(ws, '只換鞋', { target });
+  assert.deepEqual(round.itemIds, ['ITM-1', 'ITM-2', 'ITM-3', 'ITM-4']);
+  assert.deepEqual(input().context.constraints, [{ itemId: 'ITM-2', role: 'must' }]);
+  assert.deepEqual(input().context.target, { version: 3, code: '今日首選', others: ['包袋：借來的手拿包'], slots: [
+    { slot: '上衣', itemId: 'ITM-1' }, { slot: '下身', itemId: 'ITM-2' },
+    { slot: '鞋履', itemId: '', garment: '樂福鞋', color: '棕', label: '棕色樂福鞋' },
+  ] });
+  assert.deepEqual(planRound(ws, { prompt: '加上深藍西裝外套', target }).constraints.at(-1), { itemId: 'ITM-5', role: 'candidate' });
+  assert.equal(planRound(ws, { prompt: '把外套換掉', target }).itemIds.includes('ITM-3'), false);
+  assert.equal(planRound(ws, { prompt: '整套換成更休閒', target }).itemIds.length, 6);
+  assert.deepEqual(planRound(ws, { prompt: '用這件換上', target }).itemIds, ['ITM-1', 'ITM-2', 'ITM-5']);
+
+  // 模型只回鞋子以外的原部位加新鞋，網站把未入庫的包接回去。
+  const pending = { input: send(ws, '只換鞋', { target }).body, conditionKey: '', startedAt: '2026-12-19T00:00:00Z', targetId: 'card' };
+  const seed = { ...ws, workerChat: pending, proposals: [{ proposalId: 'card', code: '今日首選', currentVersion: 3, versions: [version] }] };
+  const slots = [{ slot: '上衣', itemId: 'ITM-1' }, { slot: '下身', itemId: 'ITM-2' }, { slot: '鞋履', itemId: 'ITM-4' }];
+  assert.equal(validateResult({ reply: '換成白球鞋。', proposals: [card(slots)] }, input()).proposals.length, 1);
+  const done = applyChatStatus(seed, { id: pending.input.id, gpt: { state: 'ok', result: { reply: '換成白球鞋。', proposals: [card(slots)] } },
+    gemini: null, consensus: [] }, (proposal, next) => ({ ...proposal, next }));
+  assert.deepEqual(done.proposals[0].next.map((entry) => entry.slot + entry.label), ['上衣白襯衫', '下身灰長褲', '鞋履白球鞋', '包袋借來的手拿包']);
+});
+
+test('兩個模型讀同一份已儲存 Prompt 與問題，長度照上限保留全文', () => {
+  const outfitPrompt = '偏'.repeat(MAX_OUTFIT_PROMPT - 1) + '好';
+  const messages = [...Array.from({ length: 9 }, (_, index) => ({ id: String(index), role: 'user', text: '問題 ' + index, timestamp: '' })),
+    { id: 'x/status', role: 'agent', author: 'status', text: '逾時', timestamp: '' }];
+  const { input } = send({ ...emptyWorkspace(), outfitPrompt, messages }, '今天怎麼穿？');
+  assert.equal(input().stylePrompt, outfitPrompt);
+  assert.deepEqual(input().context.history.map((entry) => entry.text), messages.slice(1, 9).map((entry) => entry.text));
+  assert.equal(send(emptyWorkspace(), '今天怎麼穿？').input().stylePrompt, DEFAULT_OUTFIT_PROMPT);
+  const { body } = send(emptyWorkspace(), '穿'.repeat(1200));
+  assert.equal(buildChatInput(body, emptyTables(), fail).prompt.length, 1200);
+  assert.throws(() => buildChatInput({ ...body, prompt: '穿'.repeat(1201) }, emptyTables(), fail), { code: 'bad_request' });
+  const instructions = outfitInstructions(input(), []);
+  assert.ok(instructions.includes(outfitPrompt));
+  assert.equal(instructions.split(outfitPrompt).length, 2);
+});
+
+test('講到具體活動才查證，使用者可以關掉', () => {
+  for (const prompt of ['去 BABYMONSTER 台灣演唱會怎麼穿？', '這週六五月天演唱會穿什麼', '要看 Coldplay concert 怎麼搭']) {
+    assert.equal(mentionsEvent(prompt), true, prompt);
+    assert.equal(send(emptyWorkspace(), prompt).input().event, true);
+    assert.equal(send(emptyWorkspace(), prompt, { skipLookup: true }).input().event, false);
+  }
+  for (const prompt of ['今天怎麼穿？', '看演唱會怎麼穿？', '明天晚上跟朋友去看展覽穿什麼', 'dress code 是 smart casual 怎麼穿']) {
+    assert.equal(mentionsEvent(prompt), false, prompt);
+  }
+});
+
+test('查證結果只留真的搜尋到的來源，已結束由當地日期判斷，官方與粉絲分開', () => {
+  const raw = {
+    identified: true, event: '測試巡迴 台北站',
+    sessions: [
+      { date: '2026-12-20', time: '19:30', timezone: 'Asia/Taipei', city: '台北', venue: '小巨蛋' },
+      { date: '2026-12-19', time: '18:00', timezone: 'America/Los_Angeles', city: '洛杉磯', venue: '' },
+      { date: '2026-12-19', time: '19:30', timezone: 'Asia/Taipei', city: '台北', venue: '小巨蛋' },
+      { date: '12/21', time: '', timezone: '', city: '', venue: '' },
+    ],
+    rules: [
+      { kind: 'official', text: '禁止高跟鞋', applies: '站席', url: 'https://tickets.example/rules?utm_source=x' },
+      { kind: 'fan', text: '粉色應援', applies: '', url: 'https://fans.example/color' },
+      { kind: 'official', text: '模型自己編的規定', applies: '', url: 'https://made-up.example/' },
+    ],
+    sources: [
+      { title: '購票須知', publisher: '售票網', url: 'https://www.tickets.example/rules/' },
+      { title: '應援說明', publisher: '粉絲站', url: 'https://fans.example/color' },
+      { title: '沒有搜尋到', publisher: '', url: 'https://made-up.example/' },
+      { title: '不安全', publisher: '', url: 'http://plain.example/' },
+    ],
+  };
+  const seen = ['https://tickets.example/rules', 'https://fans.example/color'];
+  // 台北已是 12 月 20 日凌晨，洛杉磯還在 12 月 19 日。
+  const evidence = normalizeEvidence(raw, { now: new Date('2026-12-19T17:00:00Z'), seen });
+  assert.deepEqual(evidence.sessions.map((entry) => [entry.date, entry.city, entry.ended]),
+    [['2026-12-19', '洛杉磯', false], ['2026-12-19', '台北', true], ['2026-12-20', '台北', false]]);
+  assert.deepEqual(evidence.rules.map((rule) => rule.text), ['禁止高跟鞋', '粉色應援']);
+  assert.deepEqual(evidence.sources.map((source) => source.title), ['購票須知', '應援說明']);
+  assert.equal(normalizeEvidence(raw, { seen: [] }).state, 'unidentified');
+  assert.equal(normalizeEvidence({ ...raw, identified: false }, { seen }).state, 'unidentified');
+  assert.equal(normalizeEvidence({ identified: true }), null);
+
+  const text = evidenceText(evidence);
+  assert.match(text, /2026-12-19 19:30 台北 小巨蛋，已結束/);
+  assert.ok(text.indexOf('禁止高跟鞋') < text.indexOf('粉絲應援') && text.indexOf('粉絲應援') < text.indexOf('粉色應援'));
+  assert.match(evidenceText({ ...evidence, rules: [] }), /沒有查到主辦或場館的服裝規定/);
+  assert.match(evidenceText(normalizeEvidence({ ...raw, identified: false })), /沒有找到/);
+  assert.match(evidenceText({ state: 'unavailable' }), /沒有完成/);
+});
+
+const general = (slot, garment, color, label = color + garment) => ({ slot, itemId: '', garment, color, label });
+test('一般穿法以類型和色系核對：共識不看描述文字，衣櫃題不收一般穿法', () => {
+  const round = { ...makeInput(), scope: 'general', items: [], context: { constraints: [] } };
+  const look = [general('上衣', '襯衫', '白'), general('下身', '寬褲', '灰'), general('鞋履', '樂福鞋', '黑')];
+  const reworded = look.map((entry) => ({ ...entry, label: '另一種說法' }));
+  const checked = validateResult(answer(look), round);
+  assert.equal(checked.proposals[0].slots[0].label, '白襯衫');
+  assert.deepEqual(consensusIndices([card(look)], [card(reworded)], []), [0]);
+  assert.deepEqual(consensusIndices([card(look)], [card(look.map((entry) => entry.slot === '下身' ? { ...entry, color: '黑' } : entry))], []), []);
+  assert.equal(validateResult(answer([...look.slice(0, 2), general('鞋履', '托特包', '黑')]), round), null);
+  assert.equal(validateResult(answer([...look.slice(0, 2), general('鞋履', '樂福鞋', '灰灰的')]), round), null);
+  assert.equal(validateResult(answer(look.slice(0, 1)), round), null);
+  assert.equal(validateResult(answer([general('上衣', '洋裝', '黑')]), round).proposals.length, 1);
+  const mixed = [slot('上衣', shirts), general('下身', '寬褲', '灰')];
+  const selected = { ...round, scope: 'selected', items };
+  assert.equal(validateResult(answer(mixed), selected).proposals.length, 1);
+  assert.equal(validateResult(answer(mixed), { ...selected, scope: 'closet' }), null);
 });
 
 test('共識門檻排除必穿、指定疊穿，且必須上下身一致', () => {
@@ -101,7 +271,7 @@ test('GPT 和 Gemini 用各自的檢視者讀 Workspace 預覽，驗證檔案後
   const photo = Buffer.from('ffd8ff1d00', 'hex');
   const hash = createHash('sha256').update(photo).digest('hex');
   const input = makeInput();
-  input.context.history = outfitChatHistory(emptyWorkspace());
+  input.stylePrompt = DEFAULT_OUTFIT_PROMPT;
   const fileId = 'fixture_file_1';
   const file = { id: fileId, driveId: workspace.driveId, parents: [workspace.folders.preview],
     mimeType: 'image/jpeg', trashed: false, account: 'frank-workspace-admin', data: photo };
@@ -173,14 +343,17 @@ test('網站先顯示 GPT，重整續查遇到 Gemini 回覆時保留選卡與�
     ...emptyWorkspace(), workerChat: pending,
     items: items.map((item) => ({ itemId: item.item_id, name: item.name, wearStatus: '可穿' })),
   }, pending, 'user', pending.input.prompt);
-  const result = { ...answer(), proposals: [card(), card(next)], photoCount: 5, modelName: 'GPT' };
+  const result = { ...answer(), reply: '**首選**是灰色針織。[主辦公告](https://example.com/rule)',
+    proposals: [card(), card(next)], photoCount: 5, modelName: 'GPT' };
   const status = { id, gpt: { state: 'ok', device: 'windows', result }, gemini: { state: 'working' }, consensus: [] };
   const adjust = () => assert.fail('新一輪不改舊版');
   const primary = applyChatStatus(seed, status, adjust);
   assert.equal(primary.proposals.length, 2);
   assert.equal(primary.messages.length, 2);
+  assert.equal(primary.messages[1].text, '首選是灰色針織。主辦公告', '對話框不顯示 Markdown 與網址');
   assert.equal(primary.workerChat.accepted, true);
   const chosen = primary.proposals[1].proposalId;
+  // v7 升 v8：後端已接受的任務可以續查。
   const fakeSnapshot = { schemaVersion: 6, profiles: [{ profileId: 'USR-GUEST', displayName: '訪客' }],
     currentUserId: 'USR-GUEST', workspaces: { 'USR-GUEST': { ...primary, selectedProposalId: chosen } } };
   const restored = normalizeSnapshot(fakeSnapshot).workspaces['USR-GUEST'];
@@ -236,6 +409,7 @@ test('後端依帳號與裝置派工，版本不符拒收，租約只附唯讀�
   const actions = createChatActions({
     env: (name) => name === 'OUTFIT_WORKER_ENABLED' ? 'true' : '',
     fail,
+    sheetOf: () => '',
     workspaces: { linked: (user) => stillLinked && user.id === owner.id ? workspace : undefined },
     supabase: async (path) => Response.json(path.includes('runs') ? [run] : []),
     supabaseJson: async (path, body) => {
@@ -279,4 +453,63 @@ test('個人 Frank 的兩個檢視者能讀原位置預覽，移出後停止讀�
   b.state.google.files.get(folders.preview).parents = [b.userFolder()];
   await assert.rejects(open({ rootId, driveId: null, previewId: folders.preview, viewerEmail: viewers.windows },
     new AbortController().signal), { code: 'drive_auth' });
+});
+
+test('v7 升 v8：還沒送到後端的舊任務改成請使用者重送，資料、Prompt 與卡片都留著', () => {
+  const input = { id: randomUUID(), kind: 'generate', prompt: '今天怎麼穿？', photos: [], context: {} };
+  const ws = { ...closet(), outfitPrompt: '偏好深綠', proposals: [{ proposalId: 'card', versions: [], currentVersion: 1 }],
+    messages: [{ id: 'm', role: 'user', text: '今天怎麼穿？', timestamp: '' }], workerChat: { input, startedAt: '2026-12-18T00:00:00Z', conditionKey: '' } };
+  const raw = { schemaVersion: 7, currentUserId: 'USR-GUEST', profiles: [{ profileId: 'USR-GUEST', displayName: '訪客' }], workspaces: { 'USR-GUEST': ws } };
+  const migrated = normalizeSnapshot(raw);
+  const next = migrated.workspaces['USR-GUEST'];
+  assert.equal(migrated.schemaVersion, 8);
+  assert.deepEqual([next.items, next.outfitPrompt, next.proposals[0].proposalId, next.workerChat], [ws.items, '偏好深綠', 'card', undefined]);
+  assert.match(next.messages.at(-1).text, /請重新送出/);
+  assert.deepEqual(normalizeSnapshot(migrated).workspaces['USR-GUEST'].messages, next.messages);
+});
+
+test('GPT 沒完成時保留同一份內容重試：換任務編號、不重複提問、設定改了也不影響', () => {
+  const ws = { ...closet(), constraints: [{ itemId: 'ITM-5', role: 'must' }], outfitPrompt: '原本的偏好' };
+  const pending = { input: send(ws, '這件外套怎麼搭？').body, conditionKey: 'old', startedAt: '2026-12-19T00:00:00Z' };
+  const asked = appendChatMessage({ ...ws, workerChat: pending }, pending, 'user', '這件外套怎麼搭？');
+  const failed = applyChatStatus(asked, { id: pending.input.id, gpt: { state: 'error', error: '模型在時間內沒有完成' },
+    gemini: { state: 'ok' }, consensus: [] }, () => assert.fail());
+  assert.match(failed.messages.at(-1).text, /模型在時間內沒有完成。可以用同一份內容重試/);
+  assert.equal(failed.workerChat, undefined);
+
+  const again = retryChat({ ...failed, outfitPrompt: '後來改的偏好', constraints: [] });
+  const { id, ...same } = again.workerChat.input;
+  const { id: oldId, ...before } = pending.input;
+  assert.notEqual(id, oldId);
+  assert.deepEqual(same, before);
+  assert.deepEqual([again.messages.length, again.chatRetry], [failed.messages.length, undefined]);
+  assert.equal(retryChat(again), again);
+
+  const text = retryChat(failed, true).workerChat.input;
+  assert.deepEqual([text.photos, text.textOnly, text.itemIds], [[], true, ['ITM-5']]);
+  assert.deepEqual(buildChatInput(text, tablesOf(ws), fail).photos, []);
+  assert.equal(failChat(asked, pending, '已過期', false).chatRetry, undefined);
+  assert.equal(failChat(asked, { ...pending, input: { ...pending.input, contract: undefined } }, '舊任務').chatRetry, undefined);
+});
+
+test('查證、共識暫缺與沒有共識分開說明，晚到的查證不重複顯示', () => {
+  const input = send(emptyWorkspace(), '去 BABYMONSTER 台灣演唱會怎麼穿？').body;
+  const pending = { input, conditionKey: '', startedAt: '2026-12-19T00:00:00Z' };
+  const seed = { ...emptyWorkspace(), workerChat: pending };
+  const look = [general('上衣', 'T恤', '黑'), general('下身', '工裝褲', '黑'), general('鞋履', '運動鞋', '白')];
+  const status = { id: input.id, gpt: null, gemini: null, consensus: [], research: { state: 'working', device: 'windows' }, evidence: null };
+  assert.match(chatProgress(status), /Windows 正在查活動場次/);
+  const asked = applyChatStatus(seed, status, () => assert.fail());
+  const evidence = { state: 'unavailable' };
+  const ready = { ...status, research: { state: 'error', device: 'mac' }, evidence,
+    gpt: { state: 'ok', result: { reply: '先給一般建議。', proposals: [card(look)] } }, gemini: { state: 'working' } };
+  const first = applyChatStatus(applyChatStatus(asked, ready, () => assert.fail()), ready, () => assert.fail());
+  assert.deepEqual(first.messages.map((message) => message.author), ['event', 'gpt']);
+  assert.deepEqual(first.messages[0].evidence.sources, []);
+  const worn = first.proposals[0].versions[0].slots[0];
+  assert.deepEqual([worn.status, worn.garment, worn.garmentColor, worn.itemId], ['unowned_pending', 'T恤', '黑', undefined]);
+  const close = (gemini, consensus = []) => applyChatStatus(first, { ...ready, gemini, consensus }, () => assert.fail()).messages.at(-1).text;
+  assert.match(close({ state: 'error', error: '模型執行失敗，可重新送出' }), /^共識暫缺：模型執行失敗/);
+  assert.match(close({ state: 'ok' }), /^本輪沒有共識/);
+  assert.match(close({ state: 'ok' }, [0]), /已補上 1 套共識/);
 });

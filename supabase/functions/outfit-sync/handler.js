@@ -1,6 +1,6 @@
 /** Auth identifies the user. Google roles and server-side IDs bound to that user define storage access. */
 import { createChatActions, isDeviceAction, workerEnabled } from './chat.mjs';
-import { WORKER_VERSION } from './chat-contract.mjs';
+import { CHAT_CONTRACT } from './chat-contract.mjs';
 import { createDrivePhotoActions } from './drive-photo.mjs';
 import { DRIVE_WRITE, SHEETS_WRITE, serviceAccountToken } from './google-account.mjs';
 import { workspaceDirectory } from './workspace-drive.mjs';
@@ -542,22 +542,13 @@ export function createHandler(env, request = fetch) {
     } };
   };
 
-  async function workerReadOwner(user, ownerId, version) {
-    if (!workerEnabled(env)) throw fail('worker_disabled', '訂閱 Worker 尚未啟用');
-    if (version !== WORKER_VERSION) throw fail('worker_version', 'Worker 版本不符，請更新至 v' + WORKER_VERSION);
-    if (!['windows', 'mac'].includes(user?.app_metadata?.outfit_worker_device) ||
-        typeof ownerId !== 'string' || !/^[0-9a-f-]{36}$/i.test(ownerId)) {
-      throw fail('forbidden', 'Worker 只可讀取授權的 Outfit 工作區');
-    }
-    const { res, data: owner } = await admin('/users/' + ownerId);
-    const workspace = res.ok && workspaces.linked(owner);
-    if (!workspace || workspace.transport !== 'edge') throw fail('forbidden', 'Worker 只可讀取授權的 Outfit 工作區');
-    return workspace;
-  }
+  const { leasedPhotoWorkspace, ...chatActions } = createChatActions({
+    env, supabase, supabaseJson, readBook, fail, workspaces, admin, sheetOf, sheetAccess,
+  });
 
   const actions = {
-    ...createDrivePhotoActions({ env, request, drive, workspaces, admin, roleOf, fail, codec, workerReadOwner }),
-    ...createChatActions({ env, supabase, supabaseJson, readBook, fail, workspaces, admin }),
+    ...createDrivePhotoActions({ env, request, drive, workspaces, admin, roleOf, fail, codec, leasedPhotoWorkspace }),
+    ...chatActions,
     /** 建立帳號。專用工作區由管理者針對新帳號 ID 設定；本人登入 Outfit 後再連結。 */
     async register({ account, password, name, sheet, folder, mode }, ctx) {
       const id = String(account ?? '').trim().toLowerCase();
@@ -640,6 +631,8 @@ export function createHandler(env, request = fetch) {
           authorized: personal.granted(user),
         } : null,
         workerEnabled: workersReady(workspace),
+        // 綁定試算表就能用文字提問；photos 是能不能附照片。
+        chat: workerEnabled(env) && sheet ? { contract: CHAT_CONTRACT, photos: workersReady(workspaces.linked(user)) } : null,
       };
     },
 

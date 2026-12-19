@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { createHandler } from '../../supabase/functions/outfit-sync/handler.js';
 import { DRIVE_FILE, DRIVE_READ, DRIVE_WRITE, SHEETS_WRITE } from '../../supabase/functions/outfit-sync/google-account.mjs';
 import { SUPABASE } from '../../src/cloud/client.ts';
+import { chatRest, openChatDb } from './chat-db.mjs';
 
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -55,6 +56,8 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     },
     /** 測試用：Google 試算表暫時故障（回 503）。 */
     sheetsDown: false,
+    /** 聊天佇列的 PGlite（Promise），沒用到就不建立；測試結束時用 close() 關掉。 */
+    chatDb: undefined,
     /** 測試用：在下一次寫入試算表之前插進一件事。 */
     beforeWrite: null,
     sheetWrites: 0,
@@ -102,7 +105,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
   const grant = (email, family = crypto.randomUUID()) => {
     const s = { email, family, access: crypto.randomUUID(), refresh: crypto.randomUUID() };
     state.sessions.push(s);
-    return json({ access_token: s.access, refresh_token: s.refresh, user: { email } });
+    return json({ access_token: s.access, refresh_token: s.refresh, user: { email, app_metadata: state.users[email].app_metadata } });
   };
   const user = (email) => {
     const { password: _, ...rest } = state.users[email];
@@ -188,6 +191,8 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     // 瀏覽器用 publishable key 只能登入；Storage 只接受後端的 secret key。
     const apikey = init.headers?.apikey;
     if (apikey !== 'sb_secret_test' && !(apikey === PUBLISHABLE && url.pathname.startsWith('/auth/'))) return json({}, 401);
+    // 聊天佇列：第一次用到才建資料庫，跑的是正式的 migration。
+    if (url.pathname.startsWith('/rest/v1/')) return chatRest(await (state.chatDb ??= openChatDb()), url, init);
     if (url.pathname.startsWith('/auth/v1/admin/')) {
       if (apikey !== 'sb_secret_test') return json({}, 401);
       const id = url.pathname.split('/')[5];
@@ -505,6 +510,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     /** 後端重新啟動：記憶體裡快取的 Google 短效權杖都不在了。 */
     restart: () => { handler = undefined; },
     raw: call,
+    close: async () => (await state.chatDb)?.close(),
     browserFetch,
     request,
     /** 登入，回傳 access token；帳號可以只寫「frank」。 */
@@ -626,6 +632,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         const account = new URL(req.url, 'http://localhost').searchParams.get('account') ?? 'frank@example.test';
         state.google.uploadGrants.set(code, { account, scope: DRIVE_FILE, picked: new Set() });
         return res.end(code);
+      }
+      // 啟用訂閱 Worker，並建立兩台裝置的測試帳號：node worker/worker.mjs 用 windows@device.test／mac@device.test 登入。
+      if (req.url === '/chat/on') {
+        backend.env.OUTFIT_WORKER_ENABLED = 'true';
+        for (const device of ['windows', 'mac']) {
+          state.users[device + '@device.test'] ??= newUser('outfit-local-test', { outfit_worker_device: device });
+        }
+        return res.end('ok');
+      }
+      if (req.url === '/chat/jobs') {
+        const { rows } = await (await (state.chatDb ??= openChatDb())).query(
+          'select model, device, state, error, wake_at from public.outfit_chat_jobs order by wake_at');
+        return res.end(JSON.stringify(rows));
       }
       if (req.url === '/wipe') return res.end(String((backend.sheet('Items').cells.length = 1)));
       // 讓憑證過期，測自動換新。

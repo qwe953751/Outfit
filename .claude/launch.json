@@ -3,6 +3,7 @@
   "configurations": [
     { "name": "outfit-dev", "runtimeExecutable": "npm", "runtimeArgs": ["run", "dev"], "port": 5188 },
     { "name": "outfit-fake-cloud", "runtimeExecutable": "node", "runtimeArgs": ["tests/support/fake-cloud.mjs"], "port": 5199 },
+    { "name": "outfit-fake-cloud-consent", "runtimeExecutable": "node", "runtimeArgs": ["tests/support/fake-cloud.mjs", "--consent"], "port": 5199 },
     {
       "name": "outfit-dev-fake-cloud",
       "runtimeExecutable": "env",
