@@ -14,6 +14,11 @@ on:
         description: 部署前確認 Frank 正式網站的 Google 照片授權設定
         type: boolean
         default: false
+      worker:
+        description: 訂閱 Worker 派工開關（keep＝不變）
+        type: choice
+        options: [keep, 'on', 'off']
+        default: keep
 
 permissions:
   contents: read
@@ -88,6 +93,15 @@ jobs:
 
       - name: 部署 outfit-sync
         run: supabase functions deploy outfit-sync --project-ref "$PROJECT_REF" --use-api
+
+      - name: 切換訂閱 Worker 派工
+        if: inputs.worker == 'on' || inputs.worker == 'off'
+        env:
+          WORKER: ${{ inputs.worker }}
+        run: |
+          value=false
+          if [ "$WORKER" = on ]; then value=true; fi
+          supabase secrets set OUTFIT_WORKER_ENABLED="$value" --project-ref "$PROJECT_REF"
 
       - name: 給登入帳號 Outfit 權限
         run: |

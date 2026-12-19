@@ -123,7 +123,8 @@ XML
 plutil -lint -s "${PLIST}" || die 'LaunchAgent 設定檔格式不正確'
 
 LOG="${LOG_DIR}/chat-worker.log"
-BEFORE="$(wc -c < "${LOG}" 2>/dev/null | tr -d ' ' || true)"
+touch "${LOG}"
+BEFORE="$(wc -c < "${LOG}" | tr -d ' ')"
 launchctl bootout "gui/$(id -u)/${LABEL}" 2>/dev/null || true
 for _ in 1 2 3 4 5; do
   launchctl bootstrap "gui/$(id -u)" "${PLIST}" 2>/dev/null && break

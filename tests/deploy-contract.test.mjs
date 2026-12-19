@@ -33,6 +33,22 @@ test('部署 workflow 把全部 migration 依檔名順序合成同一次查詢',
   assert.ok(workflow.indexOf('套用 Outfit 聊天任務 migration') < workflow.indexOf('name: 部署 outfit-sync'));
 });
 
+test('派工開關只在指定時才改，而且在後端部署之後', (t) => {
+  const workflow = readFileSync(join(root, '.github/workflows/deploy-supabase.yml'), 'utf8');
+  assert.match(workflow, /worker:[\s\S]*?default: keep/);
+  const step = workflow.split('- name: 切換訂閱 Worker 派工')[1].split('\n      - name:')[0];
+  assert.match(step, /if: inputs\.worker == 'on' \|\| inputs\.worker == 'off'/);
+  assert.ok(workflow.indexOf('name: 部署 outfit-sync') < workflow.indexOf('切換訂閱 Worker 派工'));
+  const bin = temporary(t);
+  writeFileSync(join(bin, 'supabase'), '#!/bin/sh\necho "$@"\n');
+  chmodSync(join(bin, 'supabase'), 0o755);
+  for (const [worker, value] of [['on', 'true'], ['off', 'false']]) {
+    const sent = execFileSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.split('run: |\n')[1].replace(/^ {10}/gm, '')], {
+      encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, PROJECT_REF: 'ref', WORKER: worker } });
+    assert.equal(sent.trim(), 'secrets set OUTFIT_WORKER_ENABLED=' + value + ' --project-ref ref');
+  }
+});
+
 test('Mac 安裝腳本複製出來的 Worker 離開 repo 也能執行，並記下版本與提交', { skip: process.platform === 'win32' }, (t) => {
   const home = temporary(t);
   const run = (...args) => execFileSync('bash', [join(root, 'scripts/install-mac-worker.sh'), ...args],

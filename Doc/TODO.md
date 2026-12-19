@@ -5,7 +5,7 @@
 | # | 待辦 | 狀態 |
 |---|---|---|
 | 1 | [Google Drive / Sheets 真實授權與後端自動建檔](#1-google-drive--sheets-真實授權與後端自動建檔) | 🟡 Frank 原試算表已通過正式站讀寫。照片模式已上線，本人同意一次就綁定，待原 Gmail 在正式站驗收 |
-| 2 | [視覺 AI 模型全圖推薦與拍照找衣實測串接](#2-視覺-ai-模型全圖推薦與拍照找衣實測串接) | 🟡 F03／F07 程式已完成（純文字、依題目附圖、活動查證、Worker v6）。待部署後端、兩台裝置換 v6 與正式驗收 |
+| 2 | [視覺 AI 模型全圖推薦與拍照找衣實測串接](#2-視覺-ai-模型全圖推薦與拍照找衣實測串接) | 🟡 F03／F07 程式已完成（純文字、依題目附圖、活動查證），後端與 Mac 常駐 Worker v7 已上線。待開啟派工、Windows 換 v7 與正式驗收 |
 | 3 | [獨立帳號密碼後端驗證與多使用者隔離](#3-獨立帳號密碼後端驗證與多使用者隔離) | 🟡 每人帳號、各自試算表與照片 2026-12-12 已發布，待正式站帳號操作實測 |
 | 4 | [HEIC 手機原圖後端轉檔與衍生快取驗證](#4-heic-手機原圖後端轉檔與衍生快取驗證) | ⚪ 未開始 |
 
@@ -31,14 +31,14 @@
 - [v1.11 聊天室規格](plan/Outfit_專案計劃與驗收_v1.11.md#05-ai-推薦的行為約定)：每次送出讀取該衣櫃已儲存的「穿搭 Prompt」，按題目附上選取的衣物、靈感圖或空清單。明確要求從衣櫃挑選時才讀取完整可穿衣櫃。具體活動先查場次和 dress code，兩個模型共用查證結果，保留 GPT 首選、風格候選及達門檻的雙模型共識。
 - F03／F07 已實作雙模型派工、GPT 首選、共識、選卡續聊、只換鞋與重整續查。Worker 關閉、訪客及未授權的帳號使用規則引擎。拍照找衣用顏色與輪廓比對。
 - 拍照找衣只用同一張照片的變暗、裁切、旋轉版本測過（33/33 排第一），還沒用真的重拍照片測。
-- Worker v6 的裝置帳號憑當輪租約經 Outfit 後端唯讀取預覽，只拿得到本輪清單裡的檔案。其他已配置的 Google 工作區以各自的檢視者身分直接呼叫 Drive API。Worker 核對預覽 SHA-256，Supabase 負責派工和租約。
+- Worker 的裝置身分憑當輪租約經 Outfit 後端唯讀取預覽，只拿得到本輪清單裡的檔案。其他已配置的 Google 工作區以各自的檢視者身分直接呼叫 Drive API。Worker 核對預覽 SHA-256，Supabase 負責派工和租約。
 - 本機拍照找衣已支援手動框選單件與名稱／編號查找。拍照找衣的外部視覺模型、潮流查證及分開保存聊天主題仍待串接。
 
 ### 待部署及驗收
-- 待使用者同意後以 `deploy-supabase.yml` 部署新版 `outfit-sync` 與佇列 migration。後端還是舊版時，網站自動沿用規則引擎。
-- 待把兩台 Worker 換成 v6：私人 Mac 已放入 v6 程式檔並通過模型驗證，待裝置帳號備妥後執行 `bash scripts/install-mac-worker.sh` 啟用常駐，公司 Windows 更新程式後重啟並核對啟動版本。兩台的裝置帳號與 `OUTFIT_WORKER_ENABLED` 由管理者設定。步驟見 [開發環境](開發環境.md#訂閱-worker)。
-- Windows 的 GPT 與 Gemini 合成實圖驗證已通過。GPT‑6.2 Sol 由本機 ChatGPT 帳號拒絕，改用可用的預設 High；Gemini 4 Hydrogen High 通過。私人 Mac 以 v6 真 CLI 對模擬雲端走過查證、GPT、Gemini、附圖與只換鞋（2026-12-19），常駐服務待安裝。
-- 待 Frank 正式 Google 授權及兩台裝置帳號備妥，以 v6 Worker 驗收 GPT 首選、Gemini 共識、選卡續聊與 Mac 接手。見 [Drive API 設定](Google雲端設定.md#網站與-worker-的-drive-api)。
+- 後端 v17 與佇列 migration 已部署（2026-12-19）。派工開關 `OUTFIT_WORKER_ENABLED` 目前關閉，待使用者同意後以 `deploy-supabase.yml` 的 `worker=on` 開啟。關閉時網站沿用規則引擎。
+- 私人 Mac 的 v7 常駐服務已啟動並以裝置金鑰登入正式後端。公司 Windows 待更新到 v7：執行 `node worker/worker.mjs --device-key`，把公鑰填進 `devices.mjs` 並部署。在那之前，GPT 與活動查證各要多等約 90 秒才由 Mac 接手。步驟見 [開發環境](開發環境.md#訂閱-worker)。
+- Windows 的 GPT 與 Gemini 合成實圖驗證已通過。GPT‑6.2 Sol 由本機 ChatGPT 帳號拒絕，改用可用的預設 High；Gemini 4 Hydrogen High 通過。私人 Mac 以 v6 真 CLI 對模擬雲端走過查證、GPT、Gemini、附圖與只換鞋（2026-12-19）。
+- 待 Frank 正式 Google 授權及派工開啟後，以 v7 Worker 驗收 GPT 首選、Gemini 共識、選卡續聊與 Mac 接手。見 [Drive API 設定](Google雲端設定.md#網站與-worker-的-drive-api)。
 - 100／300／500 張的取圖與核對已用模擬檔案量過，500 張約 5 秒（每張模擬 40 ms 延遲），501 張或合計超過 48 MB 會擋下。模型看 100 張以上真實照片的耗時、用量與命中率仍待正式衣櫃實測（目標先訂 10 次至少 7 次願穿）。
 
 ---
