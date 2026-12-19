@@ -36,7 +36,7 @@
 
 ### 待部署及驗收
 - 待使用者同意後以 `deploy-supabase.yml` 部署新版 `outfit-sync` 與佇列 migration。後端還是舊版時，網站自動沿用規則引擎。
-- 待把兩台 Worker 換成 v6：私人 Mac 用 `bash scripts/install-mac-worker.sh`，公司 Windows 更新程式後重啟並核對啟動版本。兩台的裝置帳號與 `OUTFIT_WORKER_ENABLED` 由管理者設定。步驟見 [開發環境](開發環境.md#訂閱-worker)。
+- 待把兩台 Worker 換成 v6：私人 Mac 已放入 v6 程式檔並通過模型驗證，待裝置帳號備妥後執行 `bash scripts/install-mac-worker.sh` 啟用常駐，公司 Windows 更新程式後重啟並核對啟動版本。兩台的裝置帳號與 `OUTFIT_WORKER_ENABLED` 由管理者設定。步驟見 [開發環境](開發環境.md#訂閱-worker)。
 - Windows 的 GPT 與 Gemini 合成實圖驗證已通過。GPT‑6.2 Sol 由本機 ChatGPT 帳號拒絕，改用可用的預設 High；Gemini 4 Hydrogen High 通過。私人 Mac 以 v6 真 CLI 對模擬雲端走過查證、GPT、Gemini、附圖與只換鞋（2026-12-19），常駐服務待安裝。
 - 待 Frank 正式 Google 授權及兩台裝置帳號備妥，以 v6 Worker 驗收 GPT 首選、Gemini 共識、選卡續聊與 Mac 接手。見 [Drive API 設定](Google雲端設定.md#網站與-worker-的-drive-api)。
 - 100／300／500 張的取圖與核對已用模擬檔案量過，500 張約 5 秒（每張模擬 40 ms 延遲），501 張或合計超過 48 MB 會擋下。模型看 100 張以上真實照片的耗時、用量與命中率仍待正式衣櫃實測（目標先訂 10 次至少 7 次願穿）。
