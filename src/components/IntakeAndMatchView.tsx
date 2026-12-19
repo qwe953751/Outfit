@@ -18,7 +18,7 @@ import { describePhotoRegion, mainPhoto, assetUrl, photoDescriptor, processPhoto
 import { descriptorDistance, MATCH_THRESHOLD, matchLabel } from '../engine/vision';
 import { hexFromColorName, nearestColor } from '../engine/color';
 import { SLOT_CATEGORY } from '../engine/followup';
-import { itemMatchesQuery } from '../state/workspace';
+import { itemMatchesQuery, normalizeWebUrl } from '../state/workspace';
 
 export interface NewItemDraft {
   name: string;
@@ -30,6 +30,7 @@ export interface NewItemDraft {
   size: string;
   material: string;
   location: string;
+  officialUrl: string;
   tags: string[];
   wearStatus: WearStatus;
   existingItemId?: string;
@@ -65,6 +66,7 @@ const EMPTY_FORM: IntakeFields = {
   size: '',
   material: '',
   location: '',
+  officialUrl: '',
   tagText: '',
   wearStatus: '可穿',
 };
@@ -110,6 +112,7 @@ function toDraft(form: IntakeFields, photos: ProcessedPhoto[]): NewItemDraft {
     size: form.size.trim(),
     material: form.material.trim(),
     location: form.location.trim(),
+    officialUrl: normalizeWebUrl(form.officialUrl ?? '', '官網連結'),
     tags: form.tagText.split(/[,，、\s]+/).filter(Boolean),
     wearStatus: form.wearStatus ?? '可穿',
     existingItemId: form.existingItemId,
@@ -855,6 +858,18 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                     className={FIELD}>
                     <option>可穿</option><option>清洗中</option><option>收納中</option>
                   </select>
+                </label>
+                <label>
+                  <span className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
+                    官網連結
+                  </span>
+                  <input
+                    type="url"
+                    value={form.officialUrl ?? ''}
+                    onChange={(e) => setForm({ ...form, officialUrl: e.target.value })}
+                    placeholder="例：https://..."
+                    className={FIELD}
+                  />
                 </label>
                 <label className="sm:col-span-2">
                   <span className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">

@@ -6,8 +6,12 @@ import {
   demoWorkspace,
   hasDemoContent,
   initialAppData,
+  isDemoItem,
+  isSafeWebUrl,
+  itemMatchesQuery,
   localDate,
   nextId,
+  normalizeWebUrl,
   removeDemoContent,
 } from '../src/state/workspace.ts';
 
@@ -215,4 +219,23 @@ test('雲端硬碟連結狀態每次讀資料都保留；格式不對就丟掉�
   assert.equal(normalizeSnapshot(json(odd)).cloud['USR-FRANK'].drive.mode, '');
   const broken = { ...saved, cloud: { 'USR-FRANK': { ...saved.cloud['USR-FRANK'], drive: 'yes' } } };
   assert.equal('drive' in normalizeSnapshot(json(broken)).cloud['USR-FRANK'], false);
+});
+
+test('單品官網連結驗證、搜尋與示範卡異動保留', () => {
+  assert.equal(normalizeWebUrl('  ', '官網連結'), '');
+  assert.equal(normalizeWebUrl(' https://example.com/item?id=1 ', '官網連結'), 'https://example.com/item?id=1');
+  assert.equal(normalizeWebUrl('http://shop.example.org/p', '官網連結'), 'http://shop.example.org/p');
+  assert.throws(() => normalizeWebUrl('example.com/item', '官網連結'), /https:\/\/ 或 http:\/\//);
+  assert.throws(() => normalizeWebUrl('javascript:alert(1)', '官網連結'), /https:\/\/ 或 http:\/\//);
+  assert.throws(() => normalizeWebUrl('https://', '官網連結'), /格式不正確/);
+  assert.equal(isSafeWebUrl('https://example.com/a'), true);
+  assert.equal(isSafeWebUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeWebUrl(undefined), false);
+
+  const ws = structuredClone(demoWorkspace());
+  ws.items[0].officialUrl = 'https://auralee.jp/item/123';
+  assert.equal(isDemoItem(ws.items[0]), false);
+  assert.equal(itemMatchesQuery(ws.items[0], 'auralee.jp'), true);
+  const cleaned = removeDemoContent(ws);
+  assert.equal(cleaned.items.find((i) => i.itemId === ws.items[0].itemId)?.officialUrl, 'https://auralee.jp/item/123');
 });

@@ -555,6 +555,7 @@ export function App() {
           size: d.size,
           material: d.material,
           location: d.location,
+          ...(d.officialUrl ? { officialUrl: d.officialUrl } : {}),
           ownershipStatus: '已擁有',
           wearStatus: d.wearStatus,
           mainPhotoId: photos[0].photoId,

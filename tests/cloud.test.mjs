@@ -65,21 +65,34 @@ test('衣櫃轉成表格再轉回來，內容不變', () => {
   assert.ok(sameRows(rows, toRows(fromRows(rows, emptyWorkspace()))));
 });
 
-test('評價、靈感場合、實穿的搭配名稱與清單外單品也會同步', () => {
+test('評價、靈感場合、實穿的搭配名稱、官網連結與清單外單品也會同步', async () => {
   const like = { sentiment: 'like', reasons: ['顯瘦'], note: '再穿' };
+  const url = 'https://example.com/coat?id=1';
   const ws = {
-    ...closet(item(1, 'a', { feedback: like })),
+    ...closet(item(1, 'a', { feedback: like, officialUrl: url })),
     inspirations: [{ inspirationId: 'INS-1', title: '靈感', sourceName: '', sourceUrl: '', tags: [], notes: '', occasion: '商務會議', mainPhotoId: '', photos: [], createdAt: '2026-12-01', linkedOutfitCount: 0 }],
     savedOutfits: [{ outfitId: 'OUT-1', title: '週一', occasion: '上班', createdAt: '2026-12-01', sourceGroup: 'my_wardrobe', slots: [], notes: '', wearCount: 1, feedback: { sentiment: 'dislike', reasons: ['太熱'] } }],
     wearLogs: [{ wearId: 'WEAR-1', outfitId: 'OUT-1', outfitTitle: '週一', date: '2026-12-02', occasion: '上班', comfort: '舒適', notes: '', itemIds: ['ITM-1'], unlistedItems: ['借來的圍巾'] }],
   };
   const back = fromRows(toRows(ws), emptyWorkspace());
   assert.deepEqual(back.items[0].feedback, like);
+  assert.equal(back.items[0].officialUrl, url);
   assert.equal(back.inspirations[0].occasion, '商務會議');
   assert.deepEqual(back.savedOutfits[0].feedback, { sentiment: 'dislike', reasons: ['太熱'] });
   assert.equal(back.wearLogs[0].outfitTitle, '週一');
   assert.deepEqual(back.wearLogs[0].unlistedItems, ['借來的圍巾']);
   assert.ok(sameRows(toRows(back), toRows(ws)));
+
+  // 舊版試算表缺少最後的 official_url 欄位標題時，開啟會自動補上並正常雙向同步。
+  const b = await ready();
+  await b.call('pull');
+  b.sheet('Items').cells = b.sheet('Items').cells.map((row) => row.slice(0, -1));
+  const pc = device(closet(item(1, 'a', { officialUrl: url })));
+  await syncDevice(b, pc);
+  assert.deepEqual(b.sheet('Items').cells[0], TABLES.Items);
+  const phone = device();
+  await syncDevice(b, phone);
+  assert.equal(phone.ws.items[0].officialUrl, url);
 });
 
 test('權限：沒登入、憑證無效回 401；同專案其他帳號回 403；錯誤訊息不含金鑰', async () => {

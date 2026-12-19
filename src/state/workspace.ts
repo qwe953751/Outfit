@@ -100,8 +100,36 @@ export function outfitsWithInspirationCounts(ws: Workspace, savedOutfits: SavedO
   };
 }
 
+export function normalizeWebUrl(raw: string, label = '連結'): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (!/^https?:\/\//i.test(trimmed)) {
+    throw new Error(`${label}須以 https:// 或 http:// 開頭`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`${label}格式不正確`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`${label}須以 https:// 或 http:// 開頭`);
+  }
+  return parsed.href;
+}
+
+export function isSafeWebUrl(raw?: string): raw is string {
+  if (!raw) return false;
+  try {
+    const { protocol } = new URL(raw);
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function itemMatchesQuery(item: WardrobeItem, query: string): boolean {
-  const haystack = [item.name, item.itemId, item.category, item.color, item.fit, item.brand, item.location, ...item.tags]
+  const haystack = [item.name, item.itemId, item.category, item.color, item.fit, item.brand, item.location, item.officialUrl ?? '', ...item.tags]
     .join(' ').toLowerCase();
   return query.trim().toLowerCase().split(/\s+/).every((word) => haystack.includes(word));
 }
@@ -118,6 +146,7 @@ export function isDemoItem(item: WardrobeItem): boolean {
   const seed = DEMO_ITEMS.get(item.itemId);
   const fields = ['name', 'category', 'color', 'colorHex', 'fit', 'brand', 'size', 'material', 'location', 'wearStatus', 'mainPhotoId'] as const;
   return Boolean(seed && fields.every((key) => seed[key] === item[key]) &&
+    (seed.officialUrl ?? '') === (item.officialUrl ?? '') &&
     seed.tags.join() === item.tags.join() && !item.feedback && item.photos.every((p) => isBundled(p.url)));
 }
 

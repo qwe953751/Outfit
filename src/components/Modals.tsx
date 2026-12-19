@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Cloud,
   Download,
+  ExternalLink,
   ImagePlus,
   Lock,
   Pencil,
@@ -26,6 +27,7 @@ import type {
 import { assetUrl, mainPhoto, processPhoto, type ProcessedPhoto } from '../utils/assets';
 import { hexFromColorName } from '../engine/color';
 import { SLOT_CATEGORY } from '../engine/followup';
+import { isSafeWebUrl, normalizeWebUrl } from '../state/workspace';
 
 const CATEGORIES: CategoryType[] = ['外套', '上衣', '褲裙', '洋裝', '鞋', '包', '配件'];
 const FIELD =
@@ -82,11 +84,19 @@ export const ItemDetailModal: React.FC<{
 
   const saveDraft = async () => {
     if (!draft?.name?.trim()) return;
-    const { tagText, ...fields } = draft;
+    const { tagText, officialUrl, ...fields } = draft;
+    let normalizedUrl: string;
+    try {
+      normalizedUrl = normalizeWebUrl(officialUrl ?? '', '官網連結');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '官網連結格式不正確');
+      return;
+    }
     const colorChanged = fields.color !== item.color;
     if (await commitPatch({
       ...fields,
       name: draft.name.trim(),
+      officialUrl: normalizedUrl || undefined,
       colorHex: (colorChanged && hexFromColorName(fields.color || '')) || item.colorHex,
       tags: tagText.split(/[,，、\s]+/).filter(Boolean),
     })) setDraft(null);
@@ -226,6 +236,16 @@ export const ItemDetailModal: React.FC<{
                   ))}
                 </div>
                 <label className="block">
+                  <span className="mb-1 block text-[10px] text-[var(--text-muted)]">官網連結</span>
+                  <input
+                    type="url"
+                    value={draft.officialUrl ?? ''}
+                    onChange={(e) => setDraft({ ...draft, officialUrl: e.target.value })}
+                    placeholder="例：https://..."
+                    className={FIELD}
+                  />
+                </label>
+                <label className="block">
                   <span className="mb-1 block text-[10px] text-[var(--text-muted)]">
                     標籤（例：防水、久走舒適、可疊穿，推薦時會參考）
                   </span>
@@ -253,6 +273,24 @@ export const ItemDetailModal: React.FC<{
                       <div className="mt-0.5 font-medium text-[var(--text-primary)]">{f.value}</div>
                     </div>
                   ))}
+                  <div className="col-span-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5">
+                    <div className="text-[10px] text-[var(--text-muted)]">官網連結</div>
+                    {isSafeWebUrl(item.officialUrl) ? (
+                      <a
+                        href={item.officialUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="mt-0.5 inline-flex max-w-full items-center gap-1 break-all font-medium text-[var(--accent)] hover:underline"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                        <span>{item.officialUrl}</span>
+                      </a>
+                    ) : (
+                      <div className="mt-0.5 break-all font-medium text-[var(--text-primary)]">
+                        {item.officialUrl || '未填'}
+                      </div>
+                    )}
+                  </div>
                 </div>
                 {item.tags.length > 0 && (
                   <p className="text-[11px] text-[var(--text-secondary)]">標籤：{item.tags.join('、')}</p>
@@ -356,7 +394,7 @@ export const ItemDetailModal: React.FC<{
   );
 };
 
-const pickEditable = ({ name, category, color, fit, size, material, brand, location }: WardrobeItem) => ({
+const pickEditable = ({ name, category, color, fit, size, material, brand, location, officialUrl }: WardrobeItem) => ({
   name,
   category,
   color,
@@ -365,6 +403,7 @@ const pickEditable = ({ name, category, color, fit, size, material, brand, locat
   material,
   brand,
   location,
+  officialUrl: officialUrl ?? '',
 });
 
 /* =========================================================

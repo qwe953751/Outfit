@@ -47,6 +47,7 @@ export interface IntakeFields {
   size: string;
   material: string;
   location: string;
+  officialUrl?: string;
   tagText: string;
   wearStatus?: WearStatus;
   existingItemId?: string;
@@ -85,6 +86,7 @@ export interface WardrobeItem {
   size: string;
   material: string;
   location: string;
+  officialUrl?: string;
   ownershipStatus: '已擁有';
   wearStatus: WearStatus;
   mainPhotoId: string;
