@@ -61,7 +61,8 @@ test('publish-site.yml 必須先跑 build 與 npm test 門檻再發布', () => {
   assert.ok(buildIdx > 0 && testIdx > buildIdx && pubIdx > testIdx);
   assert.match(wf, /contents:\s*write/);
   assert.match(wf, /GH_PAGES_REMOTE=git@github\.com:frank-Outfit\/frank-outfit\.github\.io\.git/);
-  const verifyIdx = wf.indexOf('cmp -s dist/manifest.json');
+  const verifyIdx = wf.indexOf('cmp -s "dist/$file" "$downloaded"');
+  assert.match(wf, /for file in manifest\.json index\.html "\$entry_js" "\$entry_css"/);
   const retireIdx = wf.indexOf('if: ${{ inputs.retire_legacy }}');
   assert.ok(pubIdx < verifyIdx && verifyIdx < retireIdx);
 });

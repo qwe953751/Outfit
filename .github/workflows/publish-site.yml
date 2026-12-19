@@ -65,19 +65,30 @@ jobs:
             GH_PAGES_REMOTE=git@github.com:frank-Outfit/frank-outfit.github.io.git \
             bash scripts/publish-gh-pages.sh dist
 
-      - name: 核對正式網址的 manifest
+      - name: 核對正式網址的版本、首頁與入口資源
         run: |
-          manifest=$(mktemp)
-          trap 'rm -f "$manifest"' EXIT
+          entry_js=$(sed -n 's/.*<script type="module"[^>]*src="\.\/\([^"]*\.js\)".*/\1/p' dist/index.html)
+          entry_css=$(sed -n 's/.*<link rel="stylesheet"[^>]*href="\.\/\([^"]*\.css\)".*/\1/p' dist/index.html)
+          if [[ ! -f "dist/$entry_js" || ! -f "dist/$entry_css" ]]; then
+            echo "::error::找不到建置首頁引用的入口 JS 或 CSS。"
+            exit 1
+          fi
+
+          downloaded=$(mktemp)
+          trap 'rm -f "$downloaded"' EXIT
           for attempt in {1..30}; do
-            if curl --fail --silent --show-error --max-time 10 \
-              "https://frank-outfit.github.io/manifest.json?verify=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${attempt}" \
-              -o "$manifest" && cmp -s dist/manifest.json "$manifest"; then
-              exit 0
-            fi
-            sleep 10
+            for file in manifest.json index.html "$entry_js" "$entry_css"; do
+              if ! curl --fail --silent --show-error --max-time 10 \
+                "https://frank-outfit.github.io/$file?verify=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$attempt" \
+                -o "$downloaded" || ! cmp -s "dist/$file" "$downloaded"; then
+                echo "第 $attempt 次核對尚未取得本次發布的 $file。"
+                sleep 10
+                continue 2
+              fi
+            done
+            exit 0
           done
-          echo "::error::正式網址尚未提供剛發布的 manifest。"
+          echo "::error::正式網址尚未提供本次發布的版本、首頁或入口資源。"
           exit 1
 
       - name: 原網址僅發布空白頁
