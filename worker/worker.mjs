@@ -1,12 +1,12 @@
-import { createHash } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
-  GARMENTS, GARMENT_COLORS, MAX_PHOTOS, WORKER_VERSION, isDriveId, isPhotoHash, normalizeEvidence, validateResult,
+  GARMENTS, GARMENT_COLORS, MAX_PHOTOS, WORKER_VERSION, deviceLoginText, isDriveId, isPhotoHash, normalizeEvidence, validateResult,
 } from '../supabase/functions/outfit-sync/chat-contract.mjs';
 import { DRIVE_READ, isServiceEmail, serviceAccountToken } from '../supabase/functions/outfit-sync/google-account.mjs';
 import { runProvider, WorkerError } from './providers.mjs';
@@ -253,6 +253,22 @@ export async function processClaim(model, { input, workspace, ticket }, signal, 
   });
 }
 
+/** 這台裝置的私鑰（PEM）。只有建立時寫入一次，之後不覆蓋。 */
+export async function deviceKey(path, create = false) {
+  if (create) {
+    await mkdir(dirname(path), { recursive: true });
+    const { privateKey } = generateKeyPairSync('ed25519');
+    await writeFile(path, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600, flag: 'wx' })
+      .catch((error) => { if (error.code !== 'EEXIST') throw error; });
+  }
+  try {
+    return createPrivateKey(await readFile(path));
+  } catch {
+    throw new WorkerError('device_key');
+  }
+}
+export const devicePublicKey = (privateKey) => createPublicKey(privateKey).export({ format: 'jwk' }).x;
+
 export function workerApi(options, request = fetch) {
   const url = new URL(options.url);
   if (url.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(url.hostname)) {
@@ -278,11 +294,11 @@ export function workerApi(options, request = fetch) {
   }
   const token = async () => {
     if (auth && expiresAt > Date.now() + 120_000) return auth;
-    signingIn ??= json('/auth/v1/token?grant_type=password', { email: options.email, password: options.password })
+    const time = Date.now();
+    const signature = sign(null, Buffer.from(deviceLoginText(options.device, time)), options.privateKey).toString('base64url');
+    signingIn ??= json('/functions/v1/outfit-sync', { action: 'deviceSession', device: options.device, time, signature })
       .then((data) => {
-        if (!data.access_token || data.user?.app_metadata?.outfit_worker_device !== options.device) {
-          throw new WorkerError('device_auth');
-        }
+        if (!data.access_token) throw new WorkerError('device_auth');
         auth = data.access_token;
         expiresAt = Date.now() + (Number(data.expires_in) || 3600) * 1000;
         return auth;
@@ -405,6 +421,7 @@ async function runWorker(device, api, signal, openReader) {
   const allowed = ALLOWED[device];
   let loading = false;
   let listening = false;
+  let connected = false;
   const handle = (offer) => {
     if (!offer || signal.aborted || !allowed.includes(offer.model) || running.has(offer.model)) return;
     const handoff = workOffer(api, offer, signal, (model, claim, jobSignal) =>
@@ -422,6 +439,8 @@ async function runWorker(device, api, signal, openReader) {
     loading = true;
     try {
       const { offers } = await api.call('chatDeviceOffers');
+      if (!connected) report('已連上後端，等候派工');
+      connected = true;
       offers.forEach(handle);
     } catch (error) {
       report('等候派工：' + (error instanceof WorkerError ? error.code : 'network'));
@@ -466,6 +485,8 @@ async function main() {
   const [command, argument, question] = process.argv.slice(2);
   if (command === '--verify' && argument === 'research') return verifyResearch(question || '今年的台北國際書展，展期和場地在哪裡？');
   if (command === '--verify' && ['gpt', 'gemini'].includes(argument)) return verify(argument);
+  const keyPath = process.env.OUTFIT_WORKER_KEY_FILE || join(homedir(), '.config', 'outfit', 'worker-key.pem');
+  if (command === '--device-key') return console.log(devicePublicKey(await deviceKey(keyPath, true)));
   if (command === '--version') return report('協定版本 ' + WORKER_VERSION);
   if (command === '--check-workspace' || command === '--check-folder') {
     const [, rootId, previewId, viewerEmail] = process.argv.slice(2);
@@ -476,12 +497,11 @@ async function main() {
   const device = process.env.OUTFIT_WORKER_DEVICE;
   const options = {
     device, url: process.env.OUTFIT_SUPABASE_URL, key: process.env.OUTFIT_SUPABASE_PUBLISHABLE_KEY,
-    email: process.env.OUTFIT_WORKER_EMAIL, password: process.env.OUTFIT_WORKER_PASSWORD,
   };
   if (!Object.hasOwn(ALLOWED, device) || Object.values(options).some((value) => !value)) {
     throw new WorkerError('worker_config');
   }
-  const api = workerApi(options);
+  const api = workerApi({ ...options, privateKey: await deviceKey(keyPath) });
   const openReader = photoReader(api, process.env.OUTFIT_WORKER_GOOGLE_KEY_FILES ? workspaceReader(await workerKeys()) : null);
   const controller = new AbortController();
   for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => controller.abort());

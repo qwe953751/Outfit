@@ -1,4 +1,4 @@
-export const WORKER_VERSION = 6;
+export const WORKER_VERSION = 7;
 /** 網站和後端之間的聊天契約。網站看到後端支援這一版才派工，後端收到其他版本就請使用者重新整理。 */
 export const CHAT_CONTRACT = 2;
 export const isReaderUrl = (url) => typeof url === 'string' && /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url);
@@ -237,3 +237,6 @@ export function consensusIndices(primary, second, constraints) {
   }
   return matches;
 }
+
+/** Worker 登入時簽的內容，兩端共用。 */
+export const deviceLoginText = (device, time) => 'outfit-worker-login\n' + device + '\n' + time;

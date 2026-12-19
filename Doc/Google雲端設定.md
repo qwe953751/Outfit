@@ -98,7 +98,7 @@ Frank 的瀏覽器使用 Outfit 登入向後端傳送每段 2 MiB 的原檔和�
 
 更新或新增 `google/drive-reader/Code.gs` 和同目錄 `appsscript.json` 的 Web App 部署版本，核對 `/exec` 回應 `{"reader":5}`。指令碼只使用 `script.external_request`。Script Properties 和 PersionProjects 的 `OUTFIT_DRIVE_READER_KEY` 使用同一個 64 字元的隨機十六進位值，`OUTFIT_DRIVE_READER_URL` 指向此部署。可分開部署 v5，讓舊網站在切換前繼續使用原有的 v3 部署。
 
-Worker v6 透過 Outfit 後端唯讀讀取本輪的預覽圖。每次取圖都要帶當輪有效租約，後端核對裝置、租約和檔案是否列在本輪清單。純文字任務不取圖，也不需要照片授權。兩台裝置仍各自登入 Supabase，Google 憑證留在後端。其他 Google ACL 工作區的 Worker 以自己的 Google 服務帳號向 `oauth2.googleapis.com` 取得短效 `drive.readonly` token，直接呼叫 `www.googleapis.com/drive/v3`。JWT 裝置帳號用於 Supabase，Google 服務帳號用於工作區 ACL。兩個服務的私鑰和登入憑證均由 Worker 進程保管，模型 CLI 只接收到當輪穿搭內容與預覽。
+Worker v7 透過 Outfit 後端唯讀讀取本輪的預覽圖。每次取圖都要帶當輪有效租約，後端核對裝置、租約和檔案是否列在本輪清單。純文字任務不取圖，也不需要照片授權。兩台裝置仍各自登入 Supabase，Google 憑證留在後端。其他 Google ACL 工作區的 Worker 以自己的 Google 服務帳號向 `oauth2.googleapis.com` 取得短效 `drive.readonly` token，直接呼叫 `www.googleapis.com/drive/v3`。裝置金鑰用於登入 Supabase，Google 服務帳號用於工作區 ACL。兩個服務的私鑰和登入憑證均由 Worker 進程保管，模型 CLI 只接收到當輪穿搭內容與預覽。
 
 Windows 已在系統信任庫設定下探測到 OAuth 權杖端點有 HTTP 回應，Drive 端點則回 `ECONNRESET`。驗收時在使用組織核准網路或 Proxy 的同一個 Windows Worker 帳號下重試，並檢查 Mac 接手 GPT 的派工。
 
@@ -116,4 +116,4 @@ gh workflow run deploy-supabase.yml --repo qwe953751/Outfit --ref main -f reason
 ```
 
 3. 用帳號實際連結，核對固定試算表一筆寫入與讀回、原檔和預覽上傳及另一台裝置的預覽取得。用專門建立的非 Outfit 私人測試檔驗證，網站與兩個 Worker 的服務帳號均無法讀取或編輯它，也確認 Worker 在專用工作區內可下載、寫入回 403。
-4. 核對兩台 Worker 均以 v6 啟動並能讀取工作區。與使用者核對模型聊天會使用當輪衣櫃資料與預覽，完成設定後以實際衣櫃驗收 GPT 首選、Gemini 共識、選卡續聊及 Windows 失敗時的 Mac 接手。用公開 manifest 核對實際發布版本。正式設定或實機驗證失敗時保留可用版本，回報是哪個端點、裝置和驗證步驟失敗。
+4. 核對兩台 Worker 均以 v7 啟動並能讀取工作區。與使用者核對模型聊天會使用當輪衣櫃資料與預覽，完成設定後以實際衣櫃驗收 GPT 首選、Gemini 共識、選卡續聊及 Windows 失敗時的 Mac 接手。用公開 manifest 核對實際發布版本。正式設定或實機驗證失敗時保留可用版本，回報是哪個端點、裝置和驗證步驟失敗。

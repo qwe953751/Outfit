@@ -1,6 +1,6 @@
 /** 網站 → 後端 → 正式的 SQL 佇列 → Worker → 網站，只有 Google、Supabase 平台與模型 CLI 是假的。 */
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, sign } from 'node:crypto';
 import test from 'node:test';
 import { applyMe, signIn } from '../src/cloud/account.ts';
 import { appendChatMessage, applyChatStatus, chatFinished, chatInput } from '../src/cloud/chat.ts';
@@ -10,13 +10,12 @@ import { planRound, roundBlock } from '../src/cloud/round.ts';
 import { emptyRows, toRows } from '../src/cloud/rows.ts';
 import { diffRows } from '../src/cloud/merge.ts';
 import { emptyWorkspace, initialAppData } from '../src/state/workspace.ts';
-import { CHAT_CONTRACT, WORKER_VERSION } from '../supabase/functions/outfit-sync/chat-contract.mjs';
+import { CHAT_CONTRACT, WORKER_VERSION, deviceLoginText } from '../supabase/functions/outfit-sync/chat-contract.mjs';
 import { photoReader, processClaim, processResearch, workerApi, workOffer } from '../worker/worker.mjs';
 import { openChatDb } from './support/chat-db.mjs';
 import { createBackend } from './support/fake-cloud.mjs';
 
 const folderUrl = (id) => 'https://drive.google.com/drive/folders/' + id;
-const PASSWORD = 'device-test';
 
 /** Frank 已授權照片，衣櫃有三件已同步的單品與一件沒拍照的包；另有只綁試算表的 Amy，兩台 Worker。 */
 async function setup(t) {
@@ -60,9 +59,8 @@ async function setup(t) {
 
   const workers = {};
   for (const device of ['windows', 'mac']) {
-    b.addUser(device + '@device.test', PASSWORD, { outfit_worker_device: device });
     const api = workerApi({ device, url: 'https://project.test', key: (await import('../src/cloud/client.ts')).SUPABASE.publishableKey,
-      email: device + '@device.test', password: PASSWORD }, b.browserFetch);
+      privateKey: b.deviceKey(device) }, b.browserFetch);
     /** 領下一件指定模型的任務，走 Worker 正式的領件、取圖、核對和回寫。 */
     const take = async (model, provider) => {
       const { offers } = await api.call('chatDeviceOffers');
@@ -241,4 +239,27 @@ test('只綁試算表的帳號能用文字提問，要附照片才請他授權�
   assert.equal(link(), undefined);
   const { chat: _, ...older } = result;
   assert.equal(applyMe(data, data.currentUserId, older).cloud[data.currentUserId].chat, undefined);
+});
+
+test('裝置用私鑰登入、不需要密碼；沒列入清單、簽錯、過期或冒名都拒絕', async (t) => {
+  const { b, state, workers } = await setup(t);
+  assert.deepEqual((await workers.mac.api.call('chatDeviceOffers')).offers, []);
+  const device = state.users['worker-mac@outfit.local'];
+  assert.deepEqual([device.password, device.app_metadata], [undefined, { outfit_worker_device: 'mac' }]);
+  const sent = (name, key, time = Date.now()) => ({ action: 'deviceSession', device: name, time,
+    signature: sign(null, Buffer.from(deviceLoginText(name, time)), key).toString('base64url') });
+  const post = (body) => b.raw(body);
+  assert.ok((await post(sent('mac', b.deviceKey('mac')))).access_token);
+  const mac = b.deviceKey('mac');
+  for (const bad of [sent('windows', mac), sent('mac', mac, Date.now() - 6 * 60_000), { ...sent('mac', mac), time: Date.now() - 1000 },
+    { ...sent('mac', mac), signature: '' }, sent('phone', mac)]) {
+    assert.equal((await post(bad)).error, 'device_auth');
+  }
+  // 清單拿掉公鑰就不能再登入；同名帳號若有衣櫃權限也不發憑證。
+  state.deviceKeys.mac = '';
+  assert.equal((await post(sent('mac', mac))).error, 'device_auth');
+  state.users['worker-windows@outfit.local'] = { ...device, id: 'x', app_metadata: { outfit_worker_device: 'windows', outfit_access: 'owner' } };
+  assert.equal((await post(sent('windows', b.deviceKey('windows')))).error, 'device_auth');
+  // 沒登入仍不能領任務。
+  assert.equal((await post({ action: 'chatDeviceOffers', version: WORKER_VERSION })).error, 'auth');
 });

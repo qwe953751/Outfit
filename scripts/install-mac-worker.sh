@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # 在私人 Mac 安裝或更新 Outfit 常駐 Worker（macOS 內建的 bash 3.2 就能跑）。
 #
-#   bash scripts/install-mac-worker.sh               複製程式、驗證 CLI、設定裝置帳號並啟動
-#   bash scripts/install-mac-worker.sh --files-only  只複製程式，不碰帳號和背景服務
-#   bash scripts/install-mac-worker.sh --uninstall   停止並移除背景服務（程式、設定和鑰匙圈保留）
+#   bash scripts/install-mac-worker.sh               複製程式、驗證 CLI、建立裝置金鑰並啟動
+#   bash scripts/install-mac-worker.sh --files-only  只複製程式，不碰金鑰和背景服務
+#   bash scripts/install-mac-worker.sh --uninstall   停止並移除背景服務（程式、設定和金鑰保留）
 #
 # 程式放在 ~/Library/Application Support/Outfit/worker，不跟著 repo 目錄變動；改到 Worker 程式後要重跑一次。
-# 密碼只存進 macOS 鑰匙圈，設定檔 ~/.config/outfit/worker.env 只有本人可讀。
+# 不需要密碼：這台的私鑰在 ~/.config/outfit/worker-key.pem，和設定檔 worker.env 一樣只有本人可讀。
 set -euo pipefail
 
 LABEL=com.outfit.chat-worker
-SERVICE=outfit-chat-worker
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_DIR="${HOME}/Library/Application Support/Outfit/worker"
 ENV_FILE="${HOME}/.config/outfit/worker.env"
@@ -46,15 +45,13 @@ COMMIT="$(git -C "${REPO}" rev-parse HEAD 2>/dev/null || echo unknown)"
 printf '%s\n' "${COMMIT}" > "${STAGE}/PUBLISHED_COMMIT"
 cat > "${STAGE}/run.sh" <<'RUN'
 #!/usr/bin/env bash
-# 由 LaunchAgent 執行。設定讀本人的設定檔，密碼讀鑰匙圈。
+# 由 LaunchAgent 執行。設定讀本人的設定檔。
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 set -a
 # shellcheck disable=SC1091
 source "${HOME}/.config/outfit/worker.env"
 set +a
-OUTFIT_WORKER_PASSWORD="$(security find-generic-password -s outfit-chat-worker -a "${OUTFIT_WORKER_EMAIL}" -w)"
-export OUTFIT_WORKER_PASSWORD
 echo "發布提交 $(cat PUBLISHED_COMMIT)"
 exec "${OUTFIT_NODE_PATH}" worker/worker.mjs
 RUN
@@ -80,17 +77,10 @@ for MODEL in gpt gemini; do
     die "${MODEL} 驗證沒有通過。cli_auth 代表要重新登入：codex login 或 agy acp --login"
 done
 
-EMAIL="$(sed -n 's/^OUTFIT_WORKER_EMAIL=//p' "${ENV_FILE}" 2>/dev/null | tr -d "'" || true)"
-if [[ -z "${EMAIL}" ]]; then
-  [[ -t 0 ]] || die '還沒設定裝置帳號。請在終端機視窗執行這支腳本，依提示輸入 Mac 裝置帳號和密碼'
-  read -r -p 'Mac 裝置帳號（email）：' EMAIL
-fi
-[[ "${EMAIL}" =~ ^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+$ ]] || die '裝置帳號要是 email 格式'
-if ! security find-generic-password -s "${SERVICE}" -a "${EMAIL}" >/dev/null 2>&1; then
-  [[ -t 0 ]] || die '鑰匙圈裡還沒有這個裝置帳號的密碼。請在終端機視窗執行這支腳本'
-  say '接下來由 macOS 鑰匙圈詢問密碼（輸入時不會顯示），這支腳本不會看到內容'
-  security add-generic-password -s "${SERVICE}" -a "${EMAIL}" -l 'Outfit 聊天 Worker' -w
-fi
+# 裝置用自己的金鑰登入，不設密碼。私鑰只留在這台，後端的信任清單只有公鑰。
+PUBLIC_KEY="$("${NODE}" "${APP_DIR}/worker/worker.mjs" --device-key)" || die '裝置金鑰無法建立'
+grep -qF "mac: '${PUBLIC_KEY}'" "${REPO}/supabase/functions/outfit-sync/devices.mjs" ||
+  die "這台還不在信任清單。把 supabase/functions/outfit-sync/devices.mjs 的 mac 改成 '${PUBLIC_KEY}'，部署後端後再執行一次"
 
 # 網址與 publishable key 和網站前端相同，本來就是公開的。
 SITE="$("${NODE}" --input-type=module -e "
@@ -106,7 +96,6 @@ mkdir -p "$(dirname "${ENV_FILE}")" "${LOG_DIR}" "$(dirname "${PLIST}")"
 OUTFIT_WORKER_DEVICE=mac
 OUTFIT_SUPABASE_URL='${SITE% *}'
 OUTFIT_SUPABASE_PUBLISHABLE_KEY='${SITE#* }'
-OUTFIT_WORKER_EMAIL='${EMAIL}'
 OUTFIT_NODE_PATH='${NODE}'
 OUTFIT_CODEX_PATH='${CODEX}'
 OUTFIT_AGY_PATH='${AGY}'

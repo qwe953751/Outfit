@@ -1,6 +1,7 @@
 /** Auth identifies the user. Google roles and server-side IDs bound to that user define storage access. */
 import { createChatActions, isDeviceAction, workerEnabled } from './chat.mjs';
 import { CHAT_CONTRACT } from './chat-contract.mjs';
+import { DEVICE_KEYS, verifyDeviceLogin } from './devices.mjs';
 import { createDrivePhotoActions } from './drive-photo.mjs';
 import { DRIVE_WRITE, SHEETS_WRITE, serviceAccountToken } from './google-account.mjs';
 import { workspaceDirectory } from './workspace-drive.mjs';
@@ -43,7 +44,7 @@ const ACCOUNT_DOMAIN = 'outfit.local';
 const ROLES = ['owner', 'member'];
 /** 帳號（含 Frank）未滿這個數量時誰都能自己註冊；滿了只有 owner 能再新增。 */
 export const OPEN_SIGNUP_LIMIT = 10;
-const PUBLIC_ACTIONS = ['register', 'directory'];
+const PUBLIC_ACTIONS = ['register', 'directory', 'deviceSession'];
 const MIN_PASSWORD = 6;
 /** 隱藏的寫入序號。每次寫入都在同一批把它換成下一號，兩台同時寫時只有一台會成功。 */
 const GENERATION = 'outfit_generation';
@@ -72,7 +73,7 @@ const encode = (value) => {
 };
 const decode = (text) => String(text ?? '').replace(/^​/, '');
 
-export function createHandler(env, request = fetch) {
+export function createHandler(env, request = fetch, { deviceKeys = DEVICE_KEYS } = {}) {
   const need = (name) => {
     const value = env(name);
     if (!value) throw new Fail('not_ready', `後端還沒設定 ${name}`);
@@ -549,6 +550,22 @@ export function createHandler(env, request = fetch) {
   const actions = {
     ...createDrivePhotoActions({ env, request, drive, workspaces, admin, roleOf, fail, codec, leasedPhotoWorkspace }),
     ...chatActions,
+    /** Worker 裝置用自己的私鑰簽章換登入憑證，不設密碼。帳號名稱含「-」，一般註冊建不出來。 */
+    async deviceSession({ device, time, signature }) {
+      const denied = () => new Fail('device_auth', '這台裝置還沒加入信任清單，或電腦時間不正確');
+      if (!(await verifyDeviceLogin({ device, time, signature }, deviceKeys))) throw denied();
+      const email = `worker-${device}@${ACCOUNT_DOMAIN}`;
+      const created = await admin('/users', 'POST', { email, email_confirm: true, app_metadata: { outfit_worker_device: device } });
+      if (!created.res.ok && created.data.error_code !== 'email_exists') throw new Fail('server', `裝置帳號建立失敗（HTTP ${created.res.status}）`);
+      const { res, data } = await admin('/generate_link', 'POST', { type: 'magiclink', email });
+      if (!res.ok || !data.hashed_token) throw new Fail('server', `裝置登入失敗（HTTP ${res.status}）`);
+      if (data.app_metadata?.outfit_worker_device !== device || ROLES.includes(roleOf(data))) throw denied();
+      const verified = await supabaseJson('/auth/v1/verify', { type: 'magiclink', token_hash: data.hashed_token });
+      const login = await verified.json().catch(() => ({}));
+      if (!verified.ok || !login.access_token) throw new Fail('server', `裝置登入失敗（HTTP ${verified.status}）`);
+      return { access_token: login.access_token, expires_in: login.expires_in };
+    },
+
     /** 建立帳號。專用工作區由管理者針對新帳號 ID 設定；本人登入 Outfit 後再連結。 */
     async register({ account, password, name, sheet, folder, mode }, ctx) {
       const id = String(account ?? '').trim().toLowerCase();
@@ -846,7 +863,7 @@ export function createHandler(env, request = fetch) {
       if (req.method !== 'POST') throw new Fail('bad_request', 'Outfit 後端運作中');
       const authorization = req.headers.get('authorization') ?? '';
       const body = await req.json().catch(() => ({}));
-      // 只有註冊和帳號清單不用登入；帶了憑證就一定要有效，owner 才不會被當成訪客。
+      // 只有註冊、帳號清單和裝置簽章登入不用先登入；帶了憑證就一定要有效，owner 才不會被當成訪客。
       const externalReader = body.action === 'drivePhotoReadGrant';
       const user = externalReader || (PUBLIC_ACTIONS.includes(body.action) && !authorization)
         ? null : await currentUser(authorization, isDeviceAction(body.action));

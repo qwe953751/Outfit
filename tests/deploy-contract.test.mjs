@@ -1,7 +1,7 @@
 /** 實際執行部署 workflow 與 Mac 安裝腳本裡的 shell，不只比對文字。 */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -45,6 +45,10 @@ test('Mac 安裝腳本複製出來的 Worker 離開 repo 也能執行，並記�
   // 只複製檔案時不建立背景服務，也不寫帳號設定。
   assert.deepEqual([existsSync(join(home, 'Library/LaunchAgents')), existsSync(join(home, '.config'))], [false, false]);
   assert.throws(() => run('--unknown'), /不認得的參數/);
-  // 設定檔與腳本都不含密碼，啟動時才從鑰匙圈讀。
-  assert.match(readFileSync(join(installed, 'run.sh'), 'utf8'), /security find-generic-password/);
+  // 裝置金鑰只建立一次、只有本人可讀，印出來的是公鑰。
+  const key = () => execFileSync(process.execPath, [join(installed, 'worker/worker.mjs'), '--device-key'], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+  const publicKey = key();
+  assert.match(publicKey, /^[A-Za-z0-9_-]{43}\n$/);
+  assert.equal(key(), publicKey);
+  assert.equal(statSync(join(home, '.config/outfit/worker-key.pem')).mode & 0o777, 0o600);
 });

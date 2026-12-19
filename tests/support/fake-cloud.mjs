@@ -1,5 +1,8 @@
 /** 假 Supabase、Google Sheets 與 Drive。測試可呼叫 createBackend，或在 5199 啟動本機驗收服務。 */
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import crypto from 'node:crypto';
 import { createHandler } from '../../supabase/functions/outfit-sync/handler.js';
@@ -33,6 +36,7 @@ const newUser = (password, app_metadata = {}, user_metadata = {}) => ({
 });
 
 export function createBackend({ password = 'correct-horse' } = {}) {
+  const devices = { windows: crypto.generateKeyPairSync('ed25519'), mac: crypto.generateKeyPairSync('ed25519') };
   const state = {
     /** 已分享給 service account 的試算表；不在這裡的編號都打不開。BOOK 是 OUTFIT_SPREADSHEET_ID（Frank 的）。 */
     books: { BOOK: newBook('Outfit-Frank') },
@@ -48,6 +52,10 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     /** 測試用：App 看不到自己沒有權限的上層資料夾編號。 */
     hideForeignParents: false,
     sessions: [],
+    /** 後端產生、只能用一次的登入連結。 */
+    links: new Map(),
+    /** 兩台測試裝置的公鑰，取代正式的信任清單。 */
+    deviceKeys: Object.fromEntries(Object.entries(devices).map(([name, pair]) => [name, pair.publicKey.export({ format: 'jwk' }).x])),
     /** 換過的 refresh token → 它屬於哪一次登入。 */
     usedRefresh: new Map(),
     users: {
@@ -196,10 +204,17 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     if (url.pathname.startsWith('/auth/v1/admin/')) {
       if (apikey !== 'sb_secret_test') return json({}, 401);
       const id = url.pathname.split('/')[5];
+      if (url.pathname.endsWith('/generate_link')) {
+        if (body.type !== 'magiclink' || !state.users[body.email]) return json({ error_code: 'validation_failed' }, 400);
+        const hashed_token = crypto.randomUUID();
+        state.links.set(hashed_token, body.email);
+        return json({ ...user(body.email), hashed_token, verification_type: 'magiclink' });
+      }
       if (!id && init.method === 'POST') {
         if (state.users[body.email]) return json({ error_code: 'email_exists', msg: 'A user with this email address has already been registered' }, 422);
         if (!body.email_confirm) throw new Error('建立的帳號要直接確認，不寄信');
-        if (String(body.password).length < 6) return json({ error_code: 'weak_password' }, 422);
+        // 裝置帳號沒有密碼，只能由後端換憑證。
+        if (body.password !== undefined && String(body.password).length < 6) return json({ error_code: 'weak_password' }, 422);
         state.users[body.email] = newUser(body.password, body.app_metadata, body.user_metadata);
         return json(user(body.email));
       }
@@ -224,9 +239,14 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       }
       return json(user(email));
     }
+    if (url.pathname === '/auth/v1/verify') {
+      const email = state.links.get(body.token_hash);
+      state.links.delete(body.token_hash);
+      return email ? grant(email) : json({ error_code: 'otp_expired' }, 403);
+    }
     if (url.pathname === '/auth/v1/token') {
       if (url.searchParams.get('grant_type') === 'password') {
-        if (state.users[body.email]?.password !== body.password) return json({ error_code: 'invalid_credentials' }, 400);
+        if (!body.password || state.users[body.email]?.password !== body.password) return json({ error_code: 'invalid_credentials' }, 400);
         state.users[body.email].last_sign_in_at = new Date().toISOString();
         return grant(body.email);
       }
@@ -452,7 +472,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     OUTFIT_DRIVE_READER_KEY: crypto.randomBytes(32).toString('hex'),
   };
   let handler;
-  const handle = (req) => (handler ??= createHandler((name) => env[name] ?? '', request))(req);
+  const handle = (req) => (handler ??= createHandler((name) => env[name] ?? '', request, { deviceKeys: state.deviceKeys }))(req);
   const call = async (body, access) => {
     const res = await handle(
       new Request('https://project.test/functions/v1/outfit-sync', {
@@ -587,6 +607,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       return id;
     },
     /** 這個 Google 帳號的雲端硬碟容量上限（bytes）。 */
+    deviceKey: (device) => devices[device].privateKey,
     setQuota: (account, bytes) => state.google.quota.set(account, bytes),
   };
 }
@@ -633,13 +654,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         state.google.uploadGrants.set(code, { account, scope: DRIVE_FILE, picked: new Set() });
         return res.end(code);
       }
-      // 啟用訂閱 Worker，並建立兩台裝置的測試帳號：node worker/worker.mjs 用 windows@device.test／mac@device.test 登入。
+      // 啟用訂閱 Worker，並把兩台測試裝置的私鑰寫到暫存目錄：啟動 Worker 時設 OUTFIT_WORKER_KEY_FILE=<目錄>/mac.pem。
       if (req.url === '/chat/on') {
         backend.env.OUTFIT_WORKER_ENABLED = 'true';
+        const folder = mkdtempSync(join(tmpdir(), 'outfit-fake-devices-'));
         for (const device of ['windows', 'mac']) {
-          state.users[device + '@device.test'] ??= newUser('outfit-local-test', { outfit_worker_device: device });
+          writeFileSync(join(folder, device + '.pem'), backend.deviceKey(device).export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
         }
-        return res.end('ok');
+        return res.end(folder);
       }
       if (req.url === '/chat/jobs') {
         const { rows } = await (await (state.chatDb ??= openChatDb())).query(
