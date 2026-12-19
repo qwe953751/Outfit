@@ -11,7 +11,7 @@ import { DRIVE_READ, DRIVE_WRITE, serviceAccountToken } from '../supabase/functi
 import { OPEN_SIGNUP_LIMIT } from '../supabase/functions/outfit-sync/handler.js';
 import { CloudError, directory, login, lostLogin, register, session, SUPABASE } from '../src/cloud/client.ts';
 import { applyMe, forget, needsLogin, setSheet, signIn, signOut, switcherRows } from '../src/cloud/account.ts';
-import { demoWorkspace, emptyWorkspace, hasDemoContent, initialAppData } from '../src/state/workspace.ts';
+import { demoWorkspace, emptyWorkspace, hasDemoContent, initialAppData, removeItemPhoto } from '../src/state/workspace.ts';
 
 const hex = (c) => c.repeat(64);
 const item = (n, key, over = {}) => ({
@@ -1235,4 +1235,32 @@ test('新使用者只填名稱、密碼、資料夾：登入後同意一次就�
   assert.equal((await authorize()).sheetUrl, linked.sheetUrl);
   assert.equal((await amy.pull()).tables.Items[0].name, 'Amy 的外套');
   assert.deepEqual(state.users['amy@outfit.local'].app_metadata.outfit_personal_photos.folders, record.folders);
+});
+
+test('刪除單品主圖後同步：試算表移除舊照片列並更新主圖編號，另一台裝置同步後一致', async () => {
+  const b = await ready();
+  const multi = item('0002', 'a', {
+    mainPhotoId: 'PH-0002',
+    photos: [
+      { photoId: 'PH-0002', entityType: 'item', entityId: 'ITM-0002', url: `idb:${hex('a')}`, originalFilename: 'a.jpg', mimeType: 'image/jpeg', role: '主圖' },
+      { photoId: 'PH-0003', entityType: 'item', entityId: 'ITM-0002', url: `idb:${hex('b')}`, originalFilename: 'b.jpg', mimeType: 'image/jpeg', role: '細節' },
+    ],
+  });
+  const pc = device(closet(multi));
+  await syncDevice(b, pc);
+  const phone = device();
+  await syncDevice(b, phone);
+
+  // 手機刪掉原本的主圖 PH-0002
+  phone.ws = { ...phone.ws, items: phone.ws.items.map((i) => (i.itemId === 'ITM-0002' ? removeItemPhoto(i, 'PH-0002') : i)) };
+  await syncDevice(b, phone);
+  await syncDevice(b, pc);
+
+  const pulled = await b.call('pull');
+  assert.deepEqual(pulled.tables.Photos.map((p) => [p.photo_id, p.role]), [['PH-0003', '主圖']]);
+  assert.equal(pulled.tables.Items[0].main_photo_id, 'PH-0003');
+  for (const d of [pc, phone]) {
+    assert.equal(d.ws.items[0].mainPhotoId, 'PH-0003');
+    assert.deepEqual(d.ws.items[0].photos.map((p) => [p.photoId, p.role]), [['PH-0003', '主圖']]);
+  }
 });

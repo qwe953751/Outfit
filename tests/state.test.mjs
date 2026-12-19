@@ -13,6 +13,7 @@ import {
   nextId,
   normalizeWebUrl,
   removeDemoContent,
+  removeItemPhoto,
 } from '../src/state/workspace.ts';
 
 const userItem = (itemId, name = '我的外套') => ({
@@ -238,4 +239,48 @@ test('單品官網連結驗證、搜尋與示範卡異動保留', () => {
   assert.equal(itemMatchesQuery(ws.items[0], 'auralee.jp'), true);
   const cleaned = removeDemoContent(ws);
   assert.equal(cleaned.items.find((i) => i.itemId === ws.items[0].itemId)?.officialUrl, 'https://auralee.jp/item/123');
+});
+
+test('刪除單品照片：可刪副圖與主圖（自動遞補新主圖）、禁止刪光最後一張、示範卡異動保留', () => {
+  const base = {
+    ...userItem('ITM-0002', '橄欖綠針織開襟衫'),
+    mainPhotoId: 'PH-0105',
+    photos: [
+      { photoId: 'PH-0105', entityType: 'item', entityId: 'ITM-0002', url: 'idb:a', originalFilename: 'a.jpg', mimeType: 'image/jpeg', role: '主圖' },
+      { photoId: 'PH-0106', entityType: 'item', entityId: 'ITM-0002', url: 'idb:b', originalFilename: 'b.jpg', mimeType: 'image/jpeg', role: '細節' },
+      { photoId: 'PH-0107', entityType: 'item', entityId: 'ITM-0002', url: 'idb:c', originalFilename: 'c.jpg', mimeType: 'image/jpeg', role: '細節' },
+    ],
+  };
+
+  // 刪除副圖：主圖不變
+  const dropDetail = removeItemPhoto(base, 'PH-0106');
+  assert.equal(dropDetail.mainPhotoId, 'PH-0105');
+  assert.deepEqual(
+    dropDetail.photos.map((p) => [p.photoId, p.role]),
+    [['PH-0105', '主圖'], ['PH-0107', '細節']]
+  );
+
+  // 刪除主圖：剩餘第一張自動接替為主圖並更新 role
+  const dropMain = removeItemPhoto(dropDetail, 'PH-0105');
+  assert.equal(dropMain.mainPhotoId, 'PH-0107');
+  assert.deepEqual(
+    dropMain.photos.map((p) => [p.photoId, p.role]),
+    [['PH-0107', '主圖']]
+  );
+
+  // 僅剩最後一張時拒絕刪除
+  assert.throws(() => removeItemPhoto(dropMain, 'PH-0107'), /至少須保留 1 張照片/);
+
+  // 不存在的照片編號回傳原物件（不異動）
+  assert.equal(removeItemPhoto(dropMain, 'PH-9999'), dropMain);
+
+  // 示範卡補照或刪照後不再視為未改動的示範卡
+  const ws = structuredClone(demoWorkspace());
+  const demo = ws.items[0];
+  assert.equal(isDemoItem(demo), true);
+  const withExtra = {
+    ...demo,
+    photos: [...demo.photos, { ...demo.photos[0], photoId: 'PH-9998', role: '細節' }],
+  };
+  assert.equal(isDemoItem(withExtra), false);
 });

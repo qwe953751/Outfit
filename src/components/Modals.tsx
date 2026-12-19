@@ -19,6 +19,7 @@ import type {
   CategoryType,
   OutfitFeedback,
   OutfitSlot,
+  PhotoRecord,
   UserProfile,
   WardrobeItem,
   WearStatus,
@@ -34,17 +35,18 @@ const FIELD =
   'ui-pill w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs focus:border-[var(--accent)] focus:outline-none';
 
 /* =========================================================
-   1. ITEM DETAIL MODAL (單品卡：檢視、編輯、補照、換主圖)
+   1. ITEM DETAIL MODAL (單品卡：檢視、編輯、補照、換主圖、刪照片)
    ========================================================= */
 export const ItemDetailModal: React.FC<{
   item: WardrobeItem | null;
   onClose: () => void;
   onPatch: (itemId: string, patch: Partial<WardrobeItem>) => Promise<void>;
   onAddPhotos: (itemId: string, photos: ProcessedPhoto[]) => Promise<void>;
+  onDeletePhoto: (itemId: string, photoId: string) => Promise<void>;
   onDelete: (item: WardrobeItem) => void;
   onSelectMustWear: (itemId: string) => void;
   onOpenPrefConfirm: (rule: string, occasion: string, source: string) => void;
-}> = ({ item, onClose, onPatch, onAddPhotos, onDelete, onSelectMustWear, onOpenPrefConfirm }) => {
+}> = ({ item, onClose, onPatch, onAddPhotos, onDeletePhoto, onDelete, onSelectMustWear, onOpenPrefConfirm }) => {
   const [photoId, setPhotoId] = useState<string>();
   const [draft, setDraft] = useState<(Partial<WardrobeItem> & { tagText: string }) | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,6 +65,30 @@ export const ItemDetailModal: React.FC<{
       await onAddPhotos(item.itemId, photos);
     } catch (e) {
       setError(e instanceof Error ? e.message : '照片沒有存進去');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteActivePhoto = async (photo: PhotoRecord) => {
+    if (busy) return;
+    if (item.photos.length <= 1) {
+      setError('單品至少須保留 1 張照片，請先補新照片再刪除');
+      return;
+    }
+    const isMain = photo.photoId === item.mainPhotoId;
+    const prompt = isMain
+      ? `刪除主圖（${photo.photoId}）？刪除後將由另一張照片自動設為主圖，且無法復原。`
+      : `刪除這張照片（${photo.photoId}）？刪除後無法復原。`;
+    if (!window.confirm(prompt)) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const nextPhoto = item.photos.find((p) => p.photoId !== photo.photoId);
+      await onDeletePhoto(item.itemId, photo.photoId);
+      setPhotoId(nextPhoto?.photoId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '刪除照片失敗，請再試一次');
     } finally {
       setBusy(false);
     }
@@ -155,6 +181,7 @@ export const ItemDetailModal: React.FC<{
               {item.photos.map((ph) => (
                 <button
                   key={ph.photoId}
+                  type="button"
                   onClick={() => setPhotoId(ph.photoId)}
                   aria-pressed={ph === activePhoto}
                   className={`h-14 w-11 overflow-hidden rounded border ui-plinth ${
@@ -177,6 +204,7 @@ export const ItemDetailModal: React.FC<{
                 }}
               />
               <button
+                type="button"
                 onClick={() => photoInput.current?.click()}
                 disabled={busy}
                 aria-label="補照片"
@@ -185,14 +213,33 @@ export const ItemDetailModal: React.FC<{
                 <ImagePlus className="h-4 w-4" />
               </button>
             </div>
-            {activePhoto && activePhoto.photoId !== item.mainPhotoId && (
-              <button
-                disabled={busy}
-                onClick={() => void commitPatch({ mainPhotoId: activePhoto.photoId })}
-                className="text-[11px] font-medium text-[var(--accent)] hover:underline"
-              >
-                把這張設為主圖
-              </button>
+            {activePhoto && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                {activePhoto.photoId !== item.mainPhotoId && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void commitPatch({ mainPhotoId: activePhoto.photoId })}
+                    className="text-[11px] font-medium text-[var(--accent)] hover:underline disabled:opacity-50"
+                  >
+                    把這張設為主圖
+                  </button>
+                )}
+                {item.photos.length > 1 ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void deleteActivePhoto(activePhoto)}
+                    aria-label={`刪除照片 ${activePhoto.photoId}`}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--warn)] hover:underline disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>刪除此照片</span>
+                  </button>
+                ) : (
+                  <span className="text-[11px] text-[var(--text-muted)]">至少保留 1 張照片（可先補新照再刪）</span>
+                )}
+              </div>
             )}
             {error && <p className="text-[11px] text-[var(--warn)]">{error}</p>}
           </div>

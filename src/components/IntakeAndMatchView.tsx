@@ -11,6 +11,7 @@ import {
   Split,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type { CategoryType, IntakeDraft, IntakeFields, IntakeLink, WardrobeItem, WearStatus } from '../types';
 import { DeviceTier } from './AppShell';
@@ -570,12 +571,13 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                       </span>
                       <button
                         type="button"
+                        disabled={Boolean(busy)}
                         aria-label="移除此照"
                         onClick={(e) => {
                           e.stopPropagation();
                           setPhotos((prev) => prev.filter((x) => x !== ph));
                         }}
-                        className="absolute right-1 top-1 rounded bg-black/65 p-1 text-white"
+                        className="absolute right-1 top-1 rounded bg-black/65 p-1 text-white hover:bg-[var(--warn)] disabled:opacity-50"
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -672,13 +674,37 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                       className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5"
                     >
                       <div className="flex gap-2.5">
-                        <div className="flex max-w-[40%] shrink-0 flex-wrap gap-1">
+                        <div className="flex max-w-[40%] shrink-0 flex-wrap gap-1.5">
                           {g.photos.map((ph, n) => (
-                            <button key={ph.previewUrl} disabled={Boolean(busy)} aria-label={'將第 ' + (n + 1) + ' 張設為該組主圖'}
-                              aria-pressed={n === 0} onClick={() => patchGroup(g.id, { photos: [ph, ...g.photos.filter((p) => p !== ph)] })}
-                              className={'h-12 w-9 overflow-hidden rounded border-2 ' + (n === 0 ? 'border-[var(--accent)]' : 'border-transparent')}>
-                              <img src={ph.previewUrl} alt={ph.originalFilename} className="h-full w-full object-cover ui-plinth" />
-                            </button>
+                            <div key={ph.previewUrl} className="relative">
+                              <button
+                                type="button"
+                                disabled={Boolean(busy)}
+                                aria-label={'將第 ' + (n + 1) + ' 張設為該組主圖'}
+                                aria-pressed={n === 0}
+                                onClick={() => patchGroup(g.id, { photos: [ph, ...g.photos.filter((p) => p !== ph)] })}
+                                className={'block h-12 w-9 overflow-hidden rounded border-2 ' + (n === 0 ? 'border-[var(--accent)]' : 'border-transparent')}
+                              >
+                                <img src={ph.previewUrl} alt={ph.originalFilename} className="h-full w-full object-cover ui-plinth" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(busy)}
+                                aria-label={'移除該組第 ' + (n + 1) + ' 張照片'}
+                                onClick={() =>
+                                  setGroups((prev) =>
+                                    prev.flatMap((x) => {
+                                      if (x.id !== g.id) return [x];
+                                      const rest = x.photos.filter((p) => p !== ph);
+                                      return rest.length > 0 ? [{ ...x, photos: rest }] : [];
+                                    })
+                                  )
+                                }
+                                className="absolute -right-1 -top-1 rounded-full bg-black/75 p-0.5 text-white hover:bg-[var(--warn)] disabled:opacity-50"
+                              >
+                                <X className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
                           ))}
                         </div>
                         <div className="min-w-0 flex-1 space-y-1.5">

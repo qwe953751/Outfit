@@ -63,6 +63,7 @@ import {
   outfitsWithInspirationCounts,
   referencedItemIds,
   removeDemoContent,
+  removeItemPhoto,
 } from './state/workspace';
 import { detectOccasion, generateProposals, StyleContext } from './engine/stylist';
 import { adjustProposal, SLOT_CATEGORY } from './engine/followup';
@@ -595,6 +596,18 @@ export function App() {
     }, stored);
     void requestPersistentStorage();
     showToast(`已把 ${photos.length} 張照片補到 ${itemId}`);
+  };
+
+  const handleDeleteItemPhoto = async (itemId: string, photoId: string) => {
+    await save((w) => {
+      const target = w.items.find((i) => i.itemId === itemId);
+      if (!target) throw new Error('原單品已移除');
+      const updated = removeItemPhoto(target, photoId);
+      return updated === target
+        ? w
+        : { ...w, items: w.items.map((i) => (i.itemId === itemId ? updated : i)) };
+    });
+    showToast(`已刪除照片 ${photoId}`);
   };
 
   const handleSaveDraft = async (
@@ -1156,6 +1169,7 @@ export function App() {
         onClose={() => setActiveItemId(null)}
         onPatch={patchItem}
         onAddPhotos={handleAddPhotos}
+        onDeletePhoto={handleDeleteItemPhoto}
         onDelete={handleDeleteItem}
         onOpenPrefConfirm={openPreference}
         onSelectMustWear={(id) => {

@@ -128,6 +128,24 @@ export function isSafeWebUrl(raw?: string): raw is string {
   }
 }
 
+export function removeItemPhoto(item: WardrobeItem, photoId: string): WardrobeItem {
+  if (!item.photos.some((p) => p.photoId === photoId)) return item;
+  const remaining = item.photos.filter((p) => p.photoId !== photoId);
+  if (remaining.length === 0) {
+    throw new Error('單品至少須保留 1 張照片，請先補新照片再刪除');
+  }
+  const deletingMain = item.mainPhotoId === photoId || !remaining.some((p) => p.photoId === item.mainPhotoId);
+  const nextMainId = deletingMain ? remaining[0].photoId : item.mainPhotoId;
+  const photos = remaining.map((p) =>
+    p.photoId === nextMainId
+      ? { ...p, role: '主圖' as const }
+      : p.role === '主圖'
+        ? { ...p, role: '細節' as const }
+        : p
+  );
+  return { ...item, mainPhotoId: nextMainId, photos };
+}
+
 export function itemMatchesQuery(item: WardrobeItem, query: string): boolean {
   const haystack = [item.name, item.itemId, item.category, item.color, item.fit, item.brand, item.location, item.officialUrl ?? '', ...item.tags]
     .join(' ').toLowerCase();
@@ -147,7 +165,9 @@ export function isDemoItem(item: WardrobeItem): boolean {
   const fields = ['name', 'category', 'color', 'colorHex', 'fit', 'brand', 'size', 'material', 'location', 'wearStatus', 'mainPhotoId'] as const;
   return Boolean(seed && fields.every((key) => seed[key] === item[key]) &&
     (seed.officialUrl ?? '') === (item.officialUrl ?? '') &&
-    seed.tags.join() === item.tags.join() && !item.feedback && item.photos.every((p) => isBundled(p.url)));
+    seed.tags.join() === item.tags.join() && !item.feedback &&
+    seed.photos.length === item.photos.length &&
+    item.photos.every((p) => isBundled(p.url)));
 }
 
 export function hasDemoContent(ws: Workspace): boolean {
