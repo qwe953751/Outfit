@@ -7,24 +7,29 @@ import { applyMe, setDrive, setSheet, signedOut } from './account';
 import { CloudError, lostLogin, session, type GoogleWorkspace, type PullResult } from './client';
 import { clearRetiredDriveReturn, downloadFile, folderIdFrom, originalName, redirectToPhotoAuthorization, takePhotoAuthorization, trashFile, uploadFile } from './drive';
 import { diffRows, forgetMissing, replaceValues, resolveCollisions, suspiciousLoss, threeWay } from './merge';
-import { fromRows, indexRows, isStoredPhoto, pendingOriginals, sameRows, toRows, withDriveFiles, type Row } from './rows';
+import { recordsThenPhotos } from './photoQueue';
+import { TABLE_NAMES, fromRows, indexRows, isStoredPhoto, pendingOriginals, sameRows, toRows, withDriveFiles, type Row } from './rows';
 
 export type CloudState =
   /** guest＝訪客；local＝已登入但沒綁定試算表，只存在這台。 */
   | { kind: 'guest' | 'local' | 'pending' }
   /**
    * 已同步。note：照片有要使用者知道的事（原圖還沒上傳、缺原圖、雲端硬碟授權失效）。
+   * retry：有照片這次沒傳完或沒下載到，要自動再試。
    * held：只用連結時留在這台的原圖張數（使用者選的，不算待處理）。
    */
-  | { kind: 'idle'; note?: string; held?: number }
+  | { kind: 'idle'; note?: string; retry?: boolean; held?: number }
   /** 自動登入已失效，要重新輸入密碼；reason 是這次開站才知道的原因。 */
   | { kind: 'login'; reason?: string }
-  | { kind: 'syncing'; text: string }
+  | { kind: 'syncing'; text: string; /** 正在上傳照片，離開網頁會中斷。 */ uploading?: boolean }
   | { kind: 'error'; text: string }
   | { kind: 'loss'; count: number };
 
 /** 雲端少掉大半資料時怎麼辦：先停、用這台補回、確認刪除。 */
 type LossMode = 'stop' | 'restore' | 'accept';
+
+/** 頁面開著時多久看一次雲端有沒有其他裝置的更新。 */
+const POLL_MS = 60_000;
 
 const isStop = (e: unknown) => e instanceof CloudError && ['cancelled', 'auth', 'forbidden'].includes(e.code);
 
@@ -127,44 +132,105 @@ export function useCloudSync(
       };
 
       // 本機新照片用的是隨機編號，上傳前換成內容編號（照片、原圖和資料在同一個交易寫入）。
-      const renamed = new Map<string, string>();
-      const photos: PendingPhoto[] = [];
-      for (const row of Object.values(toRows(snapshot()).Photos)) {
-        const from = `idb:${row.photo_key}`;
-        if (isStoredPhoto(row.photo_key) || row.photo_key.startsWith('images/') || renamed.has(from)) continue;
-        const blob = await readPhoto(row.photo_key);
-        if (!blob) continue;
-        const original = await readOriginal(row.photo_key);
-        const url = `idb:${await contentKey(blob)}`;
-        renamed.set(from, url);
-        photos.push({ url, blob, ...(original ? { original } : {}) });
-      }
-      if (renamed.size) await patch((w) => ({ ws: replaceValues(w, renamed) }), photos);
+      const nameByContent = async () => {
+        const renamed = new Map<string, string>();
+        const photos: PendingPhoto[] = [];
+        for (const row of Object.values(toRows(snapshot()).Photos)) {
+          const from = `idb:${row.photo_key}`;
+          if (isStoredPhoto(row.photo_key) || row.photo_key.startsWith('images/') || renamed.has(from)) continue;
+          const blob = await readPhoto(row.photo_key);
+          if (!blob) continue;
+          const original = await readOriginal(row.photo_key);
+          const url = `idb:${await contentKey(blob)}`;
+          renamed.set(from, url);
+          photos.push({ url, blob, ...(original ? { original } : {}) });
+        }
+        if (renamed.size) await patch((w) => ({ ws: replaceValues(w, renamed) }), photos);
+      };
+
+      const exchange = async (): Promise<boolean> => {
+        await nameByContent();
+        for (let attempt = 0; ; attempt++) {
+          const pulled: PullResult = await api.pull();
+          still();
+          const remote = indexRows(pulled.tables);
+          let base = getData().cloud![profileId].base;
+          const loss = suspiciousLoss(base, toRows(snapshot()), remote);
+          if (loss && mode === 'stop') {
+            setState({ kind: 'loss', count: loss });
+            return false;
+          }
+          if (loss && mode === 'restore') base = forgetMissing(base, remote);
+
+          await patch((w) => ({ ws: resolveCollisions(w, base, remote), link: { base } }));
+          const local = toRows(snapshot());
+          const merged = threeWay(base, local, remote);
+
+          const { upserts, deletes, changes } = diffRows(merged, remote);
+          if (changes) {
+            setState({ kind: 'syncing', text: `寫入 ${changes} 筆資料` });
+            try {
+              await api.push({ rev: pulled.rev, upserts, deletes });
+            } catch (e) {
+              if (e instanceof CloudError && e.code === 'conflict' && attempt < 3) continue;
+              throw e;
+            }
+            still();
+          }
+
+          // 照片列刪掉了：雲端硬碟裡對應的原圖移到垃圾桶（30 天內可救回），還有別的照片列在用的不動。
+          const inUse = new Set(Object.values(merged.Photos).flatMap((p) => [p.drive_file_id, p.preview_file_id]));
+          const trash = new Map<string, string>();
+          for (const photoId of deletes.Photos) {
+            const row = remote.Photos[photoId];
+            if (row?.drive_file_id && !inUse.has(row.drive_file_id) && isStoredPhoto(row.photo_key)) {
+              trash.set(row.drive_file_id, row.photo_key);
+            }
+          }
+          if (trash.size) {
+            setState({ kind: 'syncing', text: `移除 ${trash.size} 個雲端硬碟檔案` });
+            await onDrive(async () => {
+              for (const [id, key] of trash) await trashFile(api, id, key);
+            }).catch((e) => {
+              if (isStop(e)) throw e;
+              // 移不到垃圾桶不影響同步，檔案留在雲端硬碟，使用者可以自己刪。
+            });
+          }
+
+          // 同步期間使用者可能又改了東西，再合併一次才寫回畫面。
+          await patch((w) => {
+            const safe = resolveCollisions(w, local, merged);
+            return {
+              ws: fromRows(threeWay(local, toRows(safe), merged), safe),
+              link: { base: merged, lastSyncAt: new Date().toISOString(), name: pulled.name },
+            };
+          });
+          return true;
+        }
+      };
 
       // 原圖在這台的照片：原圖上傳到專用工作區的原圖資料夾，縮小版放同一工作區的預覽資料夾給其他裝置顯示。
       // 原圖不在這台的不上傳縮小版（雲端硬碟只放原圖，不拿縮小版充當原圖）。
-      const todo: { key: string; row: Row; original?: Blob; preview?: Blob }[] = [];
-      const seen = new Set<string>();
-      for (const row of Object.values(toRows(snapshot()).Photos)) {
-        const key = row.photo_key;
-        if (!isStoredPhoto(key) || seen.has(key) || (row.drive_file_id && row.preview_file_id)) continue;
-        seen.add(key);
-        const original = row.drive_file_id ? undefined : await readOriginal(key);
-        if (!row.drive_file_id && !original) continue;
-        const preview = row.preview_file_id ? undefined : await readPhoto(key);
-        todo.push({ key, row, original, preview });
-      }
+      type Todo = { key: string; row: Row; original?: Blob; preview?: Blob };
+      const collect = async (tried: ReadonlySet<string>): Promise<Todo[]> => {
+        const todo: Todo[] = [];
+        const seen = new Set(tried);
+        for (const row of Object.values(toRows(snapshot()).Photos)) {
+          const key = row.photo_key;
+          if (!isStoredPhoto(key) || seen.has(key) || (row.drive_file_id && row.preview_file_id)) continue;
+          seen.add(key);
+          const original = row.drive_file_id ? undefined : await readOriginal(key);
+          if (!row.drive_file_id && !original) continue;
+          const preview = row.preview_file_id ? undefined : await readPhoto(key);
+          if (original || preview) todo.push({ key, row, original, preview });
+        }
+        return todo;
+      };
       let waiting = 0;
       let uploadError = '';
       let uploadAlert = '';
-      // 只用連結：沒有地方放原圖，留在這台，不顯示「上傳原圖」。
-      // 即使這台沒有原圖，也要更新帳號的方案，避免將紀錄模式誤報成照片待上傳。
-      await drive().catch((e) => {
-        if (isStop(e)) throw e;
-      });
-      if (linkOnly) waiting = todo.filter((t) => t.original).length;
-      for (const [n, { key, row, original, preview }] of linkOnly ? [] : todo.entries()) {
-        setState({ kind: 'syncing', text: `上傳原圖 ${n + 1}／${todo.length}` });
+      const upload = async ({ key, row, original, preview }: Todo, n: number, total: number) => {
+        setState({ kind: 'syncing', text: `上傳照片 ${n}／${total}`, uploading: true });
         try {
           const files = await onDrive(async () => {
             const out: Pick<PhotoRecord, 'driveFileId' | 'previewFileId'> = {};
@@ -185,74 +251,39 @@ export function useCloudSync(
           still();
           if (!files) {
             waiting += original ? 1 : 0;
-            continue;
+            return 'skip' as const;
           }
           await patch((w) => ({ ws: withDriveFiles(w, key, files) }));
+          return 'done' as const;
         } catch (e) {
           if (isStop(e)) throw e;
           uploadError = e instanceof Error ? e.message : '原圖上傳失敗';
           if (e instanceof CloudError && ['drive_full', 'drive_folder', 'drive_auth'].includes(e.code)) uploadAlert = uploadError;
-          break;
+          return 'failed' as const;
         }
-      }
+      };
 
-      for (let attempt = 0; ; attempt++) {
-        const pulled: PullResult = await api.pull();
-        still();
-        const remote = indexRows(pulled.tables);
-        let base = getData().cloud![profileId].base;
-        const loss = suspiciousLoss(base, toRows(snapshot()), remote);
-        if (loss && mode === 'stop') {
-          setState({ kind: 'loss', count: loss });
-          return;
-        }
-        if (loss && mode === 'restore') base = forgetMissing(base, remote);
-
-        await patch((w) => ({ ws: resolveCollisions(w, base, remote), link: { base } }));
-        const local = toRows(snapshot());
-        const merged = threeWay(base, local, remote);
-
-        const { upserts, deletes, changes } = diffRows(merged, remote);
-        if (changes) {
-          setState({ kind: 'syncing', text: `寫入 ${changes} 筆資料` });
-          try {
-            await api.push({ rev: pulled.rev, upserts, deletes });
-          } catch (e) {
-            if (e instanceof CloudError && e.code === 'conflict' && attempt < 3) continue;
-            throw e;
-          }
-          still();
-        }
-
-        // 照片列刪掉了：雲端硬碟裡對應的原圖移到垃圾桶（30 天內可救回），還有別的照片列在用的不動。
-        const inUse = new Set(Object.values(merged.Photos).flatMap((p) => [p.drive_file_id, p.preview_file_id]));
-        const trash = new Map<string, string>();
-        for (const photoId of deletes.Photos) {
-          const row = remote.Photos[photoId];
-          if (row?.drive_file_id && !inUse.has(row.drive_file_id) && isStoredPhoto(row.photo_key)) {
-            trash.set(row.drive_file_id, row.photo_key);
-          }
-        }
-        if (trash.size) {
-          setState({ kind: 'syncing', text: `移除 ${trash.size} 個雲端硬碟檔案` });
-          await onDrive(async () => {
-            for (const [id, key] of trash) await trashFile(api, id, key);
-          }).catch((e) => {
+      const finished = await recordsThenPhotos({
+        exchange,
+        upload,
+        // 只用連結：沒有地方放原圖，留在這台，不顯示「上傳照片」。
+        collect: async (tried) => {
+          // 即使這台沒有原圖，也要更新帳號的方案，避免將紀錄模式誤報成照片待上傳。
+          await drive().catch((e) => {
             if (isStop(e)) throw e;
-            // 移不到垃圾桶不影響同步，檔案留在雲端硬碟，使用者可以自己刪。
           });
-        }
-
-        // 同步期間使用者可能又改了東西，再合併一次才寫回畫面。
-        await patch((w) => {
-          const safe = resolveCollisions(w, local, merged);
-          return {
-            ws: fromRows(threeWay(local, toRows(safe), merged), safe),
-            link: { base: merged, lastSyncAt: new Date().toISOString(), name: pulled.name },
-          };
-        });
-        break;
-      }
+          const todo = await collect(tried);
+          if (!linkOnly) return todo;
+          waiting = todo.filter((t) => t.original).length;
+          return [];
+        },
+        hasNewRecords: () => {
+          const local = toRows(snapshot());
+          const { base } = getData().cloud![profileId];
+          return TABLE_NAMES.some((t) => t !== 'Photos' && !sameRows({ ...base, [t]: local[t] }, base));
+        },
+      });
+      if (!finished) return;
 
       // 這台沒有的照片：從雲端硬碟下載預覽圖（內容和編號相符才收）。
       const rows = Object.values(toRows(snapshot()).Photos);
@@ -300,7 +331,7 @@ export function useCloudSync(
         waiting && !linkOnly ? `${waiting} 張原圖還在這台，等待上傳` : '',
         absent && !linkOnly ? `${absent} 張照片的原圖不在雲端硬碟（拍照的裝置連上後會上傳；找不到原圖請重新上傳）` : '',
       ].filter(Boolean).join('；');
-      setState({ kind: 'idle', ...(note ? { note } : {}), ...(linkOnly ? { held: waiting } : {}) });
+      setState({ kind: 'idle', ...(note ? { note } : {}), ...(uploadError || failed ? { retry: true } : {}), ...(linkOnly ? { held: waiting } : {}) });
     },
     [getData, patch, profileId, connection, commit, notify]
   );
@@ -410,6 +441,31 @@ export function useCloudSync(
     );
     return () => clearTimeout(timer);
   }, [ready, ws, link, state, sync]);
+
+  // 頁面開著不動時，定期看雲端有沒有其他裝置的更新；沒有變化就不動畫面，也不重寫本機資料。
+  const idle = state.kind === 'idle';
+  const retry = state.kind === 'idle' && Boolean(state.retry);
+  useEffect(() => {
+    if (!ready || !link?.loginId || !link.sheetUrl || !idle) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'visible' || running.current) return;
+      void run(async () => {
+        if (!retry) {
+          const { api, still } = connection();
+          const pulled = await api.pull().catch((e) => {
+            // 一時連不上不打擾使用者，下一輪再看；登入失效、試算表打不開等照常顯示。
+            if (e instanceof CloudError && ['network', 'busy'].includes(e.code)) return null;
+            throw e;
+          });
+          if (!pulled) return;
+          still();
+          if (sameRows(indexRows(pulled.tables), getData().cloud![profileId].base)) return;
+        }
+        await syncOnce('stop');
+      });
+    }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [ready, link?.loginId, link?.sheetUrl, idle, retry, run, connection, getData, profileId, syncOnce]);
 
   /** 綁定這個帳號自己的試算表（存在帳號設定，換裝置也跟著走），綁好馬上同步。 */
   const bindSheet = useCallback(

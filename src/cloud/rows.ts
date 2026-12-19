@@ -80,7 +80,8 @@ export function indexRows(tables: Partial<Record<TableName, Row[]>>): RowSet {
 }
 
 export const photoKey = (url: string) => url.replace(/^idb:/, '').replace(/^\.\//, '');
-const photoUrl = (key: string) => (/^[0-9a-f]{64}$/.test(key) ? `idb:${key}` : key);
+/** 有路徑或協定的是內建圖片或外部網址，其他都是這台資料庫的編號（含剛入庫、還沒換成內容編號的）。 */
+export const photoUrl = (key: string) => (!key || /[/:]/.test(key) ? key : `idb:${key}`);
 export const isStoredPhoto = (key: string) => /^[0-9a-f]{64}$/.test(key);
 /** 沒有的欄位不放進物件，轉回來的資料才和原本完全一樣。 */
 const driveFiles = (p: Row): Pick<PhotoRecord, 'driveFileId' | 'previewFileId'> => ({

@@ -75,6 +75,9 @@ export const AppShell: React.FC<AppShellProps> = ({
               ? '照片待處理'
               : '';
 
+  /** 這台有東西還沒確定上雲端。 */
+  const unsynced = cloud.kind === 'syncing' || cloud.kind === 'pending';
+
   return (
     <div className="min-h-screen ui-canvas flex flex-col">
       {/* Editorial Atelier Top Masthead */}
@@ -135,11 +138,13 @@ export const AppShell: React.FC<AppShellProps> = ({
 
           {/* Right: 本機儲存狀態 + User Switcher */}
           <div className="flex items-center gap-3">
-            {(isDesktop || warn) && (
+            {(isDesktop || warn || cloud.kind !== 'guest') && (
               <div
                 className={`flex items-center gap-1.5 text-[11px] ${
                   warn
                     ? 'font-semibold text-[var(--warn)]'
+                    : !isDesktop
+                    ? 'text-[var(--text-muted)]'
                     : 'hidden border-r border-[var(--border-subtle)] pr-3 text-[var(--text-muted)] xl:flex'
                 }`}
                 title={
@@ -153,14 +158,18 @@ export const AppShell: React.FC<AppShellProps> = ({
                 }
               >
                 <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    warn ? 'bg-[var(--warn)]' : 'bg-[var(--ok)]'
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    warn || unsynced ? 'bg-[var(--warn)]' : 'bg-[var(--ok)]'
                   }`}
                 />
-                <span>
-                  {warn || (saveStatus === 'saving' ? '儲存中' : CLOUD_LABEL[cloud.kind])}
+                <span role="status" className="leading-tight">
+                  {warn || (cloud.kind === 'syncing' && cloud.uploading
+                    ? <>{cloud.text}<span className="block text-[10px]">請先別關閉</span></>
+                    : saveStatus === 'saving' && cloud.kind !== 'syncing' ? '儲存中'
+                    : !isDesktop && cloud.kind === 'idle' ? '已同步'
+                    : CLOUD_LABEL[cloud.kind])}
                 </span>
-                {!warn && (
+                {!warn && isDesktop && (
                   <span className="ui-mono text-[var(--text-secondary)]">{photoCount} 張照片</span>
                 )}
               </div>
