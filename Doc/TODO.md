@@ -20,6 +20,7 @@
 - 待確認 Google OAuth 同意畫面是「實際運作中」。停在「測試中」時授權 7 天就失效。
 - 待確認 Frank 資料夾的一般存取權。目前開著連結共用，建議把服務帳號加為具名「編輯者」後改成「限制」。
 - Windows 本機驗證使用模擬 Google API。正式仍要用 Windows 與 iPhone 檢查固定試算表讀寫、上傳原圖及跨裝置預覽，並用工作區外的測試檔核對 Google 存取拒絕。
+- 待 Frank 以 iPhone 與電腦驗收 2026-12-20 的同步修正：手機入庫後頁首顯示進度，電腦約一分鐘內出現單品，照片隨後補上。
 - 過往照片若僅剩縮小圖，補回原圖後再同步。舊 `outfit-photos` bucket 的移除另待確認。ChatSessions、Messages、Runs、Feedback 分頁待評估。
 
 ---
