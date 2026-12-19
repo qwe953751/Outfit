@@ -1,0 +1,64 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const root = process.cwd();
+const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+
+test('src/index.css 定義四邊獨立 safe-area-inset 與行動／觸控裝置左側關閉鍵規則', () => {
+  const css = read('src/index.css');
+  for (const inset of [
+    'env(safe-area-inset-top',
+    'env(safe-area-inset-right',
+    'env(safe-area-inset-bottom',
+    'env(safe-area-inset-left',
+  ]) {
+    assert.ok(css.includes(inset), `src/index.css 缺少 ${inset}`);
+  }
+  assert.match(css, /\.safe-modal-backdrop\b/);
+  assert.match(css, /\.safe-modal-panel\b/);
+  assert.match(css, /\.safe-px-3\b/);
+  assert.match(css, /\.safe-px-4\b/);
+  assert.match(css, /\.safe-px-nav\b/);
+  assert.match(css, /\.close-header\b/);
+  assert.match(css, /\.close-icon-btn\b/);
+  assert.match(
+    css,
+    /@media\s*\(max-width:\s*1023px\),\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?\.close-header\s*\{[\s\S]*?flex-direction:\s*row-reverse;/
+  );
+});
+
+test('所有彈窗、對話框與可關閉面板的 X 按鈕皆套用 close-header／close-icon-btn 與無障礙標籤', () => {
+  const expectedCounts = [
+    ['src/components/Modals.tsx', 3],
+    ['src/components/AccountModal.tsx', 1],
+    ['src/components/WeatherWidget.tsx', 1],
+    ['src/components/ArchiveDiaryView.tsx', 1],
+    ['src/components/NotesView.tsx', 1],
+    ['src/components/WorkbenchView.tsx', 1],
+  ];
+
+  for (const [file, count] of expectedCounts) {
+    const src = read(file);
+    const headers = src.match(/className="[^"]*(?<![\w-])close-header(?![\w-])[^"]*"/g) ?? [];
+    const bodies = src.match(/className="[^"]*(?<![\w-])close-header-body(?![\w-])[^"]*"/g) ?? [];
+    const buttons = src.match(/className="[^"]*(?<![\w-])close-icon-btn(?![\w-])[^"]*"/g) ?? [];
+    const closeLabels = src.match(/aria-label="關閉(?:編輯)?"/g) ?? [];
+    assert.equal(headers.length, count, `${file} 的 close-header 數量應為 ${count}`);
+    assert.equal(bodies.length, count, `${file} 的 close-header-body 數量應為 ${count}`);
+    assert.equal(buttons.length, count, `${file} 的 close-icon-btn 數量應為 ${count}`);
+    assert.ok(closeLabels.length >= count, `${file} 每個關閉按鈕須有 aria-label="關閉"`);
+  }
+
+  // 所有彈窗與外殼皆套用非對稱 safe-area 類別
+  assert.equal((read('src/components/Modals.tsx').match(/\bsafe-modal-backdrop\b/g) ?? []).length, 3);
+  assert.match(read('src/components/AccountModal.tsx'), /\bsafe-modal-backdrop\b/);
+  assert.match(read('src/components/LoginGate.tsx'), /\bsafe-modal-backdrop\b/);
+  assert.match(read('src/components/AppShell.tsx'), /\bsafe-top-inset\b/);
+  assert.match(read('src/components/AppShell.tsx'), /\bsafe-px-3\b/);
+  assert.match(read('src/components/AppShell.tsx'), /\bsafe-px-nav\b/);
+  assert.match(read('index.html'), /\bsafe-px-4\b/);
+  // 天氣彈出面板在手機／平板靠左展開，避免溢出螢幕左側
+  assert.match(read('src/components/WeatherWidget.tsx'), /\bleft-0\b[^\n]*\blg:right-0\b/);
+});

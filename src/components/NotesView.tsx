@@ -80,12 +80,12 @@ function NoteEditor({ section, note, onSave, onRemove, onClose }: Pick<Props, 'o
     } finally { setBusy(false); }
   };
   return <form onSubmit={(e) => void edit(e)}>
-    <header className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3 sm:px-5">
-      <div className="flex flex-wrap items-center gap-2">
+    <header className="close-header border-b border-[var(--border-subtle)] px-4 py-3 sm:px-5">
+      <div className="close-header-body flex flex-wrap items-center gap-2">
         <h3 className="text-sm font-semibold">{note ? '編輯紀錄' : section === 'maintenance' ? '新增筆記' : '新增異常紀錄'}</h3>
         {note && <span className="ui-mono text-[11px] text-[var(--text-secondary)]">{note.id} · {note.author}</span>}
       </div>
-      <button type="button" aria-label="關閉編輯" disabled={busy} onClick={() => onClose()} className="p-1 text-[var(--text-secondary)] hover:text-[var(--accent)]"><X className="h-4 w-4" /></button>
+      <button type="button" aria-label="關閉編輯" disabled={busy} onClick={() => onClose()} className="close-icon-btn"><X className="h-4 w-4" /></button>
     </header>
     <fieldset disabled={busy} className="grid min-w-0 gap-4 px-4 py-4 text-xs font-medium sm:px-5">
       <label className="grid gap-1.5">標題

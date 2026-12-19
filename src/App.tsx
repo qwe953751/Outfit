@@ -1142,7 +1142,7 @@ export function App() {
       {toast && (
         <div
           role="status"
-          className={`fixed left-1/2 z-[60] w-max max-w-[92vw] -translate-x-1/2 rounded-xs bg-[#1C1917]/95 px-4 py-2.5 text-xs font-medium text-[#FBF9F5] shadow-2xl backdrop-blur-md ${
+          className={`fixed left-1/2 z-[60] w-max max-w-[calc(100vw-1.5rem-env(safe-area-inset-left,0px)-env(safe-area-inset-right,0px))] -translate-x-1/2 rounded-xs bg-[#1C1917]/95 px-4 py-2.5 text-xs font-medium text-[#FBF9F5] shadow-2xl backdrop-blur-md ${
             device === 'mobile' ? 'bottom-24' : 'bottom-6'
           }`}
         >

@@ -532,11 +532,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             className="mt-2.5 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-[11px]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-1.5 flex items-center justify-between text-[var(--text-muted)]">
-              <span>
+            <div className="close-header mb-1.5 text-[var(--text-muted)]">
+              <span className="close-header-body">
                 補充這次評價原因（連結至 {proposal.code} v{activeVer.version}）：
               </span>
-              <button onClick={() => setExpandedFeedbackId(null)}>
+              <button type="button" onClick={() => setExpandedFeedbackId(null)} aria-label="關閉" className="close-icon-btn close-icon-btn-sm">
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>

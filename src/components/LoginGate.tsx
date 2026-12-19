@@ -47,7 +47,7 @@ export const LoginGate: React.FC<{
       onCancel={(event) => event.preventDefault()}
       className="ui-canvas m-0 h-dvh max-h-none w-full max-w-none border-0 p-0 text-[var(--text-primary)] backdrop:bg-[var(--bg-canvas)]"
     >
-      <div className="flex min-h-full flex-col items-center justify-center gap-6 p-6">
+      <div className="safe-modal-backdrop flex min-h-full flex-col items-center justify-center gap-6">
         <span className="ui-display text-3xl font-semibold tracking-[0.14em]">OUTFIT</span>
         <form onSubmit={submit} className="ui-surface w-full max-w-sm space-y-4 p-6">
           <div className="flex items-center gap-3">

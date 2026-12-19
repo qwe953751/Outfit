@@ -81,10 +81,10 @@ export const AppShell: React.FC<AppShellProps> = ({
   return (
     <div className="min-h-screen ui-canvas flex flex-col">
       {/* Editorial Atelier Top Masthead */}
-      <header className="sticky top-0 z-30 atelier-glass border-b border-[var(--border-subtle)]">
+      <header className="safe-top-inset sticky top-0 z-30 atelier-glass border-b border-[var(--border-subtle)]">
         <div
           className={`mx-auto flex w-full max-w-[1920px] items-center justify-between gap-3 ${
-            isMobile ? 'px-3 py-2.5' : 'px-4 py-2.5'
+            isMobile ? 'safe-px-3 py-2.5' : 'safe-px-4 py-2.5'
           }`}
         >
           {/* Brand Wordmark */}
@@ -196,7 +196,7 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Main Content — Wide editorial frame with minimal side gutters */}
       <main
         className={`mx-auto w-full max-w-[1920px] flex-1 ${
-          isMobile ? 'px-3 pt-3 pb-24' : isDesktop ? 'px-4 pt-3.5 pb-6' : 'px-4 pt-3.5 pb-24'
+          isMobile ? 'safe-px-3 pt-3 pb-24' : isDesktop ? 'safe-px-4 pt-3.5 pb-6' : 'safe-px-4 pt-3.5 pb-24'
         }`}
       >
         {children}
@@ -204,7 +204,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Mobile Bottom Editorial Bar */}
       {!isDesktop && (
-        <nav aria-label="主導覽" className="fixed bottom-0 inset-x-0 z-30 atelier-glass border-t border-[var(--border-subtle)] px-1.5 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
+        <nav aria-label="主導覽" className="safe-px-nav fixed bottom-0 inset-x-0 z-30 atelier-glass border-t border-[var(--border-subtle)] py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
           <div className="grid grid-cols-6 gap-1">
             {NAV_ITEMS.map(({ id, shortLabel, Icon }) => {
               const active = activePage === id;

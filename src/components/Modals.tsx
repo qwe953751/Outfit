@@ -113,24 +113,25 @@ export const ItemDetailModal: React.FC<{
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-xs sm:p-5"
+      className="safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="ui-surface max-h-[90vh] w-full max-w-2xl overflow-y-auto p-4 sm:p-6"
+        className="ui-surface safe-modal-panel w-full max-w-2xl overflow-y-auto p-4 sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mb-4 flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
-          <div>
+        <div className="close-header mb-4 border-b border-[var(--border-subtle)] pb-3">
+          <div className="close-header-body">
             <div className="ui-mono text-[11px] text-[var(--accent)]">
               {[item.itemId, item.category, item.brand].filter(Boolean).join(' · ')}
             </div>
             <h2 className="ui-display text-lg font-semibold sm:text-xl">{item.name}</h2>
           </div>
           <button
+            type="button"
             onClick={onClose}
             aria-label="關閉"
-            className="ui-pill p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
+            className="close-icon-btn"
           >
             <X className="h-5 w-5" />
           </button>
@@ -430,16 +431,18 @@ export const UnownedItemModal: React.FC<{
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-xs sm:p-5"
+      className="safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="ui-surface max-h-[90vh] w-full max-w-xl overflow-y-auto p-4 sm:p-6 space-y-4"
+        className="ui-surface safe-modal-panel w-full max-w-xl overflow-y-auto p-4 sm:p-6 space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between border-b border-[var(--border-subtle)] pb-3">
-          <h2 className="text-base font-semibold">你有「{target.slot.label}」或類似的嗎？</h2>
-          <button onClick={onClose} aria-label="關閉" className="ui-pill p-1 text-[var(--text-muted)]">
+        <div className="close-header border-b border-[var(--border-subtle)] pb-3">
+          <div className="close-header-body">
+            <h2 className="text-base font-semibold">你有「{target.slot.label}」或類似的嗎？</h2>
+          </div>
+          <button type="button" onClick={onClose} aria-label="關閉" className="close-icon-btn">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -549,20 +552,20 @@ export const PreferenceConfirmModal: React.FC<{
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-xs"
+      className="safe-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="ui-surface w-full max-w-md p-5 space-y-4"
+        className="ui-surface safe-modal-panel w-full max-w-md overflow-y-auto p-5 space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2.5">
-          <div className="flex items-center gap-1.5 text-sm font-semibold">
-            <Sparkles className="h-4 w-4 text-[var(--accent)]" />
+        <div className="close-header border-b border-[var(--border-subtle)] pb-2.5">
+          <div className="close-header-body flex items-center gap-1.5 text-sm font-semibold">
+            <Sparkles className="h-4 w-4 shrink-0 text-[var(--accent)]" />
             <span>確認記為我的個人偏好</span>
           </div>
-          <button onClick={onClose}>
-            <X className="h-4 w-4 text-[var(--text-muted)]" />
+          <button type="button" onClick={onClose} aria-label="關閉" className="close-icon-btn">
+            <X className="h-4 w-4" />
           </button>
         </div>
         <p className="text-xs text-[var(--text-secondary)]">

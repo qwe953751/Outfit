@@ -154,20 +154,24 @@ export const AccountModal: React.FC<{
 
   return (
     <dialog ref={dialog} aria-labelledby="account-heading"
-      className="ui-surface m-auto max-h-[90vh] w-[calc(100%-1.5rem)] max-w-xl overflow-y-auto p-4 text-[var(--text-primary)] backdrop:bg-black/65 backdrop:backdrop-blur-xs sm:p-6"
-      onCancel={(event) => { event.preventDefault(); onClose(); }}
-      onClick={(event) => {
-        if (event.target !== dialog.current) return;
-        const box = event.currentTarget.getBoundingClientRect();
-        if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) onClose();
-      }}>
-      <div className="space-y-4">
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
-          <h2 id="account-heading" className="ui-display text-2xl font-semibold">切換使用者</h2>
-          <button autoFocus onClick={onClose} aria-label="關閉" className="ui-pill p-1 text-[var(--text-muted)]">
-            <X className="h-5 w-5" />
-          </button>
-        </div>
+      className="m-0 h-dvh max-h-none w-full max-w-none border-0 bg-transparent p-0 text-[var(--text-primary)] backdrop:bg-black/65 backdrop:backdrop-blur-xs"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}>
+      <div
+        className="safe-modal-backdrop flex h-full w-full items-center justify-center"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) onClose();
+        }}
+      >
+        <div className="ui-surface safe-modal-panel w-full max-w-xl overflow-y-auto p-4 sm:p-6">
+          <div className="space-y-4">
+            <div className="close-header border-b border-[var(--border-subtle)] pb-3">
+              <div className="close-header-body">
+                <h2 id="account-heading" className="ui-display text-2xl font-semibold">切換使用者</h2>
+              </div>
+              <button type="button" autoFocus onClick={onClose} aria-label="關閉" className="close-icon-btn">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
 
         <div className="space-y-2">
           {rows.map((row) => {
@@ -441,6 +445,8 @@ export const AccountModal: React.FC<{
             </button>
           </div>
         </details>
+          </div>
+        </div>
       </div>
     </dialog>
   );

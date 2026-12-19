@@ -132,10 +132,10 @@ export const WeatherWidget: React.FC<WeatherWidgetProps> = ({
 
       {/* Popover Panel */}
       {open && (
-        <div className="ui-surface absolute right-0 top-full z-40 mt-2 w-[320px] max-w-[92vw] p-4 shadow-[var(--shadow-float)] space-y-3.5">
+        <div className="ui-surface absolute left-0 top-full z-40 mt-2 w-[320px] max-w-[calc(100vw-1.5rem-env(safe-area-inset-left,0px)-env(safe-area-inset-right,0px))] p-4 shadow-[var(--shadow-float)] space-y-3.5 lg:left-auto lg:right-0">
           {/* Header & Current Summary */}
-          <div className="flex items-start justify-between border-b border-[var(--border-subtle)] pb-3">
-            <div>
+          <div className="close-header border-b border-[var(--border-subtle)] pb-3">
+            <div className="close-header-body">
               <div className="flex items-center gap-1.5">
                 <span className="ui-mono text-[10px] uppercase tracking-wider text-[var(--accent)]">
                   {weather.source === 'geolocation'
@@ -170,7 +170,8 @@ export const WeatherWidget: React.FC<WeatherWidgetProps> = ({
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              aria-label="關閉"
+              className="close-icon-btn"
             >
               <X className="h-4 w-4" />
             </button>
@@ -220,6 +221,7 @@ export const WeatherWidget: React.FC<WeatherWidgetProps> = ({
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
+                  aria-label="清除搜尋"
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
                 >
                   <X className="h-3.5 w-3.5" />

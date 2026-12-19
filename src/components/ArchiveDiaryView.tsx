@@ -339,15 +339,15 @@ export const ArchiveDiaryView: React.FC<ArchiveDiaryViewProps> = ({
         <div className="space-y-4">
           {showAddWear && (
             <form onSubmit={handleSubmitWear} className="ui-surface p-4 sm:p-5 space-y-3.5">
-              <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2.5">
-                <div>
+              <div className="close-header border-b border-[var(--border-subtle)] pb-2.5">
+                <div className="close-header-body">
                   <h2 className="text-sm font-semibold">記錄實穿</h2>
                   <p className="text-[11px] text-[var(--text-muted)]">
                     照片只放在日記，不會自動新增單品。
                   </p>
                 </div>
-                <button type="button" onClick={() => setShowAddWear(false)}>
-                  <X className="h-4 w-4 text-[var(--text-muted)]" />
+                <button type="button" onClick={() => setShowAddWear(false)} aria-label="關閉" className="close-icon-btn">
+                  <X className="h-4 w-4" />
                 </button>
               </div>
 
