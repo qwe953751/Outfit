@@ -222,6 +222,15 @@ export function removeDemoContent(ws: Workspace): Workspace {
   }, savedOutfits);
 }
 
+/**
+ * 新對話：清掉訊息、這輪搭配與重試內容，下一題不會帶到舊的對話。
+ * 衣櫃、必穿單品、場合、偏好和已存的搭配保留。還有任務在跑時不清，免得結果回來找不到位置。
+ */
+export function startConversation(ws: Workspace): Workspace {
+  if (ws.workerChat) return ws;
+  return { ...ws, messages: [], proposals: [], selectedProposalId: undefined, run: undefined, chatRetry: undefined };
+}
+
 export function referencedItemIds(ws: Pick<Workspace, 'savedOutfits' | 'wearLogs'>): Set<string> {
   const ids = new Set<string>();
   ws.savedOutfits.forEach((o) => o.slots.forEach((s) => s.itemId && ids.add(s.itemId)));

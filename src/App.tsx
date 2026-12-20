@@ -64,6 +64,7 @@ import {
   referencedItemIds,
   removeDemoContent,
   removeItemPhoto,
+  startConversation,
 } from './state/workspace';
 import { asksForOutfit, detectOccasion, generateProposals, StyleContext } from './engine/stylist';
 import { adjustProposal, SLOT_CATEGORY } from './engine/followup';
@@ -988,6 +989,12 @@ export function App() {
               }))
             }
             messages={ws.messages}
+            roundPending={Boolean(ws.workerChat && ws.workerChat.input.id === ws.run?.workerId)}
+            onNewConversation={() => {
+              if (!window.confirm('開始新對話？這裡的訊息和還沒儲存的搭配會清掉，無法復原。衣櫃、必穿單品和已存的搭配會保留。')) return false;
+              update(startConversation);
+              return true;
+            }}
             weather={weather}
             weatherLoading={weatherLoading}
             weatherGeoError={weatherGeoError}

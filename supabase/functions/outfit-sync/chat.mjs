@@ -185,8 +185,6 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
     const gemini = visible('gemini');
     const consensus = gpt?.result && gemini?.result
       ? consensusIndices(gpt.result.proposals, gemini.result.proposals, run.input.context.constraints) : [];
-    // Gemini is used for comparison only. Never expose its standalone candidate text.
-    if (gemini) delete gemini.result;
     const research = visible('research');
     if (!research) return { id: run.id, gpt, gemini, consensus };
     delete research.result;

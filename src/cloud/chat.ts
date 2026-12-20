@@ -71,7 +71,9 @@ export function chatInput(
     photos: round.photos,
     context: {
       ...conditions, constraints: round.constraints, inspirationId: round.inspiration?.inspirationId, target: round.target,
-      history: workspace.messages.filter((message) => message.author !== 'status').slice(-8).map(({ role, text }) => ({ role, text })),
+      // 派工狀態和共識摘要是網站自己寫的，不佔最近對話的名額。兩個模型的回覆要分得出是誰說的。
+      history: workspace.messages.filter(({ author }) => author !== 'status' && author !== 'consensus').slice(-8)
+        .map(({ role, author, text }) => ({ role, text: author === 'gemini' ? 'Gemini：' + text : text })),
     },
   };
 }
@@ -91,7 +93,7 @@ export function retryChat(workspace: Workspace, textOnly = false): Workspace {
   };
 }
 
-type Kind = 'user' | 'gpt' | 'consensus' | 'status' | 'event';
+type Kind = 'user' | 'gpt' | 'gemini' | 'consensus' | 'status' | 'event';
 export function appendChatMessage(workspace: Workspace, pending: PendingChat, type: Kind, text: string, evidence?: EventEvidence) {
   const id = pending.input.id + '/' + type;
   if (workspace.messages.some((message) => message.id === id)) return workspace;
@@ -120,14 +122,15 @@ export const chatFinished = (status: ChatStatus) => Boolean(status.gpt) && finis
 
 const deviceName = (job: Job) => job.device === 'windows' ? 'Windows' : '私人 Mac';
 export function chatProgress(status: ChatStatus): string {
-  const { gpt, research } = status;
+  const { gpt, gemini, research } = status;
   if (!gpt) {
     if (!research || finished(research)) return '正在確認 Worker 裝置';
     return research.state === 'working' ? deviceName(research) + ' 正在查活動場次與服裝規定' : '等待 ' + deviceName(research) + ' 查活動資料';
   }
-  if (gpt.state === 'ok') return 'GPT 已回覆，正在等 Gemini 比對';
+  if (gpt.state === 'ok') return 'GPT 已回覆，正在等 Gemini';
   if (gpt.state === 'error') return 'GPT 未完成，正在收結本輪任務';
-  return gpt.state === 'working' ? deviceName(gpt) + ' 正在處理 GPT 搭配' : '等待 ' + deviceName(gpt) + ' 領取 GPT 任務';
+  const ready = gemini?.state === 'ok' ? 'Gemini 已回覆，' : '';
+  return ready + (gpt.state === 'working' ? deviceName(gpt) + ' 正在處理 GPT 搭配' : '等待 ' + deviceName(gpt) + ' 領取 GPT 任務');
 }
 
 const withDefaults = (evidence: NonNullable<ChatStatus['evidence']>): EventEvidence =>
@@ -173,10 +176,12 @@ function resolvedSlots(slots: ModelSlot[], workspace: Workspace): OutfitSlot[] |
   return resolved;
 }
 
-const primaryId = (pending: PendingChat, index: number) => pending.input.id + '/gpt/' + index;
-function resultCard(pending: PendingChat, card: ModelCard, slots: OutfitSlot[], index: number): OutfitProposal {
+type Model = 'gpt' | 'gemini';
+const cardId = (pending: PendingChat, model: Model, index: number) => pending.input.id + '/' + model + '/' + index;
+function resultCard(pending: PendingChat, model: Model, card: ModelCard, slots: OutfitSlot[], index: number): OutfitProposal {
   return {
-    proposalId: primaryId(pending, index), group: 'gpt', code: index === 0 ? '今日首選' : 'GPT 候選 #' + (index + 1),
+    proposalId: cardId(pending, model, index), group: model,
+    code: model === 'gemini' ? 'Gemini #' + (index + 1) : index === 0 ? '今日首選' : 'GPT 候選 #' + (index + 1),
     title: card.title, vibeTag: card.style, appliedPreferences: [], currentVersion: 1,
     versions: [{ version: 1, slots, summary: slots.map((slot) => slot.label).join('＋'), reason: card.reason, timestamp: localTime() }],
   };
@@ -189,58 +194,82 @@ function followupSlots(target: OutfitProposal, pending: PendingChat, slots: Outf
   return [...slots, ...(current?.slots.filter((entry) => !sent.has(entry.slot)) ?? [])];
 }
 
+/**
+ * 新一輪：把一個模型的回覆和搭配卡放進工作台。先到的模型開新的一輪，晚到的加進同一輪，已選的卡保留。
+ * GPT 的卡永遠排前面；Gemini 先到時不代選，等 GPT 的首選。
+ */
+function addModelResult(workspace: Workspace, pending: PendingChat, model: Model, result: ModelResult): Workspace {
+  const { id, prompt, context } = pending.input;
+  if (workspace.messages.some((message) => message.id === id + '/' + model)) return workspace;
+  let reply = plainReply(result.reply);
+  const joined = workspace.run?.workerId === id;
+  let next = workspace;
+  if (joined || pending.originalRunAt === workspace.run?.createdAt) {
+    const cards = result.proposals.flatMap((card, index) => {
+      const slots = resolvedSlots(card.slots, workspace);
+      return slots ? [resultCard(pending, model, card, slots, index)] : [];
+    });
+    const others = joined ? workspace.proposals : [];
+    next = {
+      ...workspace, proposals: model === 'gpt' ? [...cards, ...others] : [...others, ...cards],
+      selectedProposalId: (joined ? workspace.selectedProposalId : undefined) ?? (model === 'gpt' ? cards[0]?.proposalId : undefined),
+      run: joined ? workspace.run : { source: 'worker', workerId: id, prompt, occasion: context.occasion,
+        inspirationId: context.inspirationId ?? null, conditionKey: pending.conditionKey, createdAt: pending.startedAt, notes: [] },
+    };
+    if (cards.length !== result.proposals.length) reply += '\n部分單品在等待時已變更，相關卡片已略過。';
+  } else {
+    reply += '\n等待期間已開啟另一套搭配，本輪回覆保留在對話中。';
+  }
+  return appendChatMessage(next, pending, model, reply);
+}
+
 export function applyChatStatus(workspace: Workspace, status: ChatStatus, addVersion: AddVersion): Workspace {
   const pending = workspace.workerChat;
   if (!pending || pending.input.id !== status.id) return workspace;
   const result = status.gpt?.result;
-  const { kind, prompt, context } = pending.input;
+  const { kind, context } = pending.input;
   let next = workspace;
   if (status.evidence) {
     const evidence = withDefaults(status.evidence);
     next = appendChatMessage(next, pending, 'event', evidenceText(evidence), evidence);
   }
-  if (result && !next.messages.some((message) => message.id === status.id + '/gpt')) {
+  const second = status.gemini?.result;
+  if (kind === 'generate') {
+    if (result) next = addModelResult(next, pending, 'gpt', result);
+    if (second) next = addModelResult(next, pending, 'gemini', second);
+  } else if (result && !next.messages.some((message) => message.id === status.id + '/gpt')) {
     let reply = plainReply(result.reply);
-    const applies = pending.originalRunAt === next.run?.createdAt;
-    if (kind === 'generate' && applies) {
-      const proposals = result.proposals.flatMap((card, index) => {
-        const slots = resolvedSlots(card.slots, next);
-        return slots ? [resultCard(pending, card, slots, index)] : [];
-      });
-      next = {
-        ...next, proposals, selectedProposalId: proposals[0]?.proposalId,
-        run: { source: 'worker', workerId: status.id, prompt, occasion: context.occasion,
-          inspirationId: context.inspirationId ?? null, conditionKey: pending.conditionKey, createdAt: pending.startedAt, notes: [] },
-      };
-      if (proposals.length !== result.proposals.length) reply += '\n部分單品在等待時已變更，相關卡片已略過。';
-    } else if (kind === 'followup' && result.proposals.length) {
+    if (result.proposals.length) {
       const [card] = result.proposals;
       const target = next.proposals.find((p) => p.proposalId === pending.targetId);
       const slots = resolvedSlots(card.slots, next);
-      if (applies && target && slots && target.currentVersion === context.target?.version) {
+      if (pending.originalRunAt === next.run?.createdAt && target && slots && target.currentVersion === context.target?.version) {
         const edited = addVersion(target, followupSlots(target, pending, slots), 'GPT 續聊', card.reason);
         next = { ...next, proposals: next.proposals.map((p) => p === target ? edited : p) };
       } else {
         reply += '\n原搭配版本或衣櫃已變更，這次回覆可供參考。';
       }
-    } else if (kind === 'generate' && !applies) {
-      reply += '\n等待期間已開啟另一套搭配，本輪回覆保留在對話中。';
     }
     next = appendChatMessage(next, pending, 'gpt', reply);
   }
 
   if (!chatFinished(status)) return pending.accepted ? next : { ...next, workerChat: { ...pending, accepted: true } };
-  if (status.gpt?.state === 'error') return failChat(next, pending, status.gpt.error || 'GPT 這輪未能完成');
+  if (status.gpt?.state === 'error') {
+    const reason = status.gpt.error || 'GPT 這輪未能完成';
+    if (!second) return failChat(next, pending, reason);
+    const chosen = next.run?.workerId === status.id ? next.selectedProposalId ?? next.proposals[0]?.proposalId : next.selectedProposalId;
+    return failChat({ ...next, selectedProposalId: chosen }, pending, 'GPT 沒有完成（' + reason.replace(/。$/, '') + '），可以先看 Gemini 的搭配');
+  }
   if (kind === 'generate' && status.gemini?.state === 'error') {
     next = appendChatMessage(next, pending, 'consensus', '共識暫缺：' + (status.gemini.error || 'Gemini 尚未能完成本輪比對') + '。GPT 的搭配不受影響。');
   } else if (kind === 'generate' && result && status.gemini?.state === 'ok') {
     const shared = next.run?.workerId === status.id ? status.consensus.flatMap((index) => {
       const card = result.proposals[index];
-      if (!card || !next.proposals.some((p) => p.proposalId === primaryId(pending, index))) return [];
+      if (!card || !next.proposals.some((p) => p.proposalId === cardId(pending, 'gpt', index))) return [];
       const slots = resolvedSlots(card.slots, next);
       if (!slots) return [];
       const code = '共識 #' + (status.consensus.indexOf(index) + 1);
-      return [{ ...resultCard(pending, card, slots, index), proposalId: status.id + '/consensus/' + index, group: 'consensus' as const, code }];
+      return [{ ...resultCard(pending, 'gpt', card, slots, index), proposalId: status.id + '/consensus/' + index, group: 'consensus' as const, code }];
     }) : [];
     if (shared.length) next = { ...next, proposals: [...next.proposals, ...shared] };
     next = appendChatMessage(next, pending, 'consensus', shared.length

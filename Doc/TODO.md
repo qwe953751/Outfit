@@ -5,7 +5,7 @@
 | # | 待辦 | 狀態 |
 |---|---|---|
 | 1 | [Google Drive / Sheets 真實授權與後端自動建檔](#1-google-drive--sheets-真實授權與後端自動建檔) | 🟡 Frank 原試算表已通過正式站讀寫。照片模式已上線，本人同意一次就綁定，待原 Gmail 在正式站驗收 |
-| 2 | [視覺 AI 模型全圖推薦與拍照找衣實測串接](#2-視覺-ai-模型全圖推薦與拍照找衣實測串接) | 🟡 F03／F07 程式已完成（純文字、依題目附圖、活動查證），後端與 Mac 常駐 Worker v7 已上線。待開啟派工、Windows 換 v7 與正式驗收 |
+| 2 | [視覺 AI 模型全圖推薦與拍照找衣實測串接](#2-視覺-ai-模型全圖推薦與拍照找衣實測串接) | 🟡 正式站已由 GPT 與 Gemini 回覆（2026-12-20，私人 Mac）。Gemini 單獨顯示待部署後端，另待 Windows 換 v7 與其餘正式驗收 |
 | 3 | [獨立帳號密碼後端驗證與多使用者隔離](#3-獨立帳號密碼後端驗證與多使用者隔離) | 🟡 每人帳號、各自試算表與照片 2026-12-12 已發布，待正式站帳號操作實測 |
 | 4 | [HEIC 手機原圖後端轉檔與衍生快取驗證](#4-heic-手機原圖後端轉檔與衍生快取驗證) | ⚪ 未開始 |
 
@@ -29,17 +29,18 @@
 
 ### 已討論的結論
 - [F03／F07 左側 Chat 完整實作方案](待實作/F03-F07-Chat實作方案.md)的工項 01–06 已完成程式，實作與驗證紀錄寫在該文件最後。
-- [v1.11 聊天室規格](plan/Outfit_專案計劃與驗收_v1.11.md#05-ai-推薦的行為約定)：每次送出讀取該衣櫃已儲存的「穿搭 Prompt」，按題目附上選取的衣物、靈感圖或空清單。明確要求從衣櫃挑選時才讀取完整可穿衣櫃。具體活動先查場次和 dress code，兩個模型共用查證結果，保留 GPT 首選、風格候選及達門檻的雙模型共識。
+- [v1.12 聊天室規格](plan/Outfit_專案計劃與驗收_v1.12.md#05-ai-推薦的行為約定)：每次送出讀取該衣櫃已儲存的「穿搭 Prompt」，按題目附上選取的衣物、靈感圖或空清單。明確要求從衣櫃挑選時才讀取完整可穿衣櫃。具體活動先查場次和 dress code，兩個模型共用查證結果，保留 GPT 首選、風格候選、Gemini 搭配及達門檻的雙模型共識。
 - F03／F07 已實作雙模型派工、GPT 首選、共識、選卡續聊、只換鞋與重整續查。Worker 關閉、訪客及未授權的帳號使用規則引擎。拍照找衣用顏色與輪廓比對。
 - 拍照找衣只用同一張照片的變暗、裁切、旋轉版本測過（33/33 排第一），還沒用真的重拍照片測。
 - Worker 的裝置身分憑當輪租約經 Outfit 後端唯讀取預覽，只拿得到本輪清單裡的檔案。其他已配置的 Google 工作區以各自的檢視者身分直接呼叫 Drive API。Worker 核對預覽 SHA-256，Supabase 負責派工和租約。
-- 本機拍照找衣已支援手動框選單件與名稱／編號查找。拍照找衣的外部視覺模型、潮流查證及分開保存聊天主題仍待串接。
+- 本機拍照找衣已支援手動框選單件與名稱／編號查找。拍照找衣的外部視覺模型、潮流查證仍待串接。「新對話」會清掉舊對話，保留並切換多個聊天主題待評估。
 
 ### 待部署及驗收
-- 後端 v20 與佇列 migration 已部署（2026-12-20）。派工開關 `OUTFIT_WORKER_ENABLED` 目前關閉，使用者已同意開啟（2026-12-19），但 CI 的 `SUPABASE_ACCESS_TOKEN` 缺 `edge_functions_secrets_write` 權限。由管理者在 Supabase 的 Edge Functions → Secrets 新增 `OUTFIT_WORKER_ENABLED`，值填 `true`（清單裡原本沒有這一項），或替 token 補上權限後用 `deploy-supabase.yml` 的 `worker=on`。關閉時網站沿用規則引擎。
-- 私人 Mac 的 v7 常駐服務已啟動並以裝置金鑰登入正式後端。公司 Windows 待更新到 v7：執行 `node worker/worker.mjs --device-key`，把公鑰填進 `devices.mjs` 並部署。在那之前，GPT 與活動查證直接派給 Mac，不用等 Windows 逾時（後端 v20，2026-12-20 已部署，待正式派工驗收）。步驟見 [開發環境](開發環境.md#訂閱-worker)。
+- 派工已開啟。2026-12-20 22:42 正式站第一輪由私人 Mac 完成 GPT 與 Gemini，各附 2 張圖。CI 的 `SUPABASE_ACCESS_TOKEN` 仍缺 `edge_functions_secrets_write` 權限，`deploy-supabase.yml` 的 `worker=on`／`off` 不能用。要開關時由管理者在 Supabase 的 Edge Functions → Secrets 改 `OUTFIT_WORKER_ENABLED`。
+- **待部署後端**：讓網站拿到 Gemini 的回覆與搭配（`outfit-sync/chat.mjs`，沒有 migration、契約不變、Worker 不用重裝）。部署前網站只顯示 GPT 與共識。部署後在正式站問一題，確認左側有 Gemini 回覆、右側有「Gemini 搭配」。
+- 私人 Mac 的 v7 常駐服務已啟動並以裝置金鑰登入正式後端。公司 Windows 待更新到 v7：執行 `node worker/worker.mjs --device-key`，把公鑰填進 `devices.mjs` 並部署。在那之前，GPT 與活動查證直接派給 Mac，不用等 Windows 逾時（後端 v20，2026-12-20 已在正式站確認）。步驟見 [開發環境](開發環境.md#訂閱-worker)。
 - Windows 的 GPT 與 Gemini 合成實圖驗證已通過。GPT‑6.2 Sol 由本機 ChatGPT 帳號拒絕，改用可用的預設 High；Gemini 4 Hydrogen High 通過。私人 Mac 以 v6 真 CLI 對模擬雲端走過查證、GPT、Gemini、附圖與只換鞋（2026-12-19）。
-- 待 Frank 正式 Google 授權及派工開啟後，以 v7 Worker 驗收 GPT 首選、Gemini 共識、選卡續聊與 Mac 接手。見 [Drive API 設定](Google雲端設定.md#網站與-worker-的-drive-api)。
+- GPT 首選已在正式站出現。待驗收 Gemini 搭配、達門檻的共識、選卡續聊與活動查證，Windows 換 v7 後再驗 Mac 接手。見 [Drive API 設定](Google雲端設定.md#網站與-worker-的-drive-api)。
 - 100／300／500 張的取圖與核對已用模擬檔案量過，500 張約 5 秒（每張模擬 40 ms 延遲），501 張或合計超過 48 MB 會擋下。模型看 100 張以上真實照片的耗時、用量與命中率仍待正式衣櫃實測（目標先訂 10 次至少 7 次願穿）。
 
 ---

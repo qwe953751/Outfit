@@ -3,10 +3,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import test from 'node:test';
 import { DEFAULT_OUTFIT_PROMPT, MAX_OUTFIT_PROMPT } from '../src/state/outfitPrompt.ts';
-import { emptyWorkspace } from '../src/state/workspace.ts';
+import { emptyWorkspace, startConversation } from '../src/state/workspace.ts';
 import { appendChatMessage, applyChatStatus, chatInput, chatProgress, evidenceText, failChat, retryChat } from '../src/cloud/chat.ts';
 import { describeRound, planRound, roundBlock } from '../src/cloud/round.ts';
-import { toRows } from '../src/cloud/rows.ts';
+import { fromRows, toRows } from '../src/cloud/rows.ts';
 import { normalizeSnapshot, backupContents } from '../src/state/migrate.ts';
 import {
   WORKER_VERSION, consensusIndices, mentionsEvent, normalizeEvidence, validateResult,
@@ -518,4 +518,60 @@ test('查證、共識暫缺與沒有共識分開說明，晚到的查證不重�
   assert.match(close({ state: 'error', error: '模型執行失敗，可重新送出' }), /^共識暫缺：模型執行失敗/);
   assert.match(close({ state: 'ok' }), /^本輪沒有共識/);
   assert.match(close({ state: 'ok' }, [0]), /已補上 1 套共識/);
+});
+
+test('Gemini 的回覆和搭配自成一組：誰先到都不重複，GPT 排前面，GPT 失敗時仍可用', () => {
+  const input = send(emptyWorkspace(), '今天怎麼穿？').body;
+  const seed = { ...emptyWorkspace(), workerChat: { input, conditionKey: '', startedAt: '2026-12-20T00:00:00Z' } };
+  const look = (color) => [general('上衣', 'T恤', color), general('下身', '工裝褲', '黑'), general('鞋履', '運動鞋', '白')];
+  const gpt = { state: 'ok', result: { reply: 'GPT 的建議', proposals: [card(look('黑')), card(look('灰'))] } };
+  const gemini = { state: 'ok', result: { reply: 'Gemini 的建議', proposals: [card(look('白'))] } };
+  const apply = (ws, status) => applyChatStatus(ws, { id: input.id, consensus: [], ...status }, () => assert.fail());
+  const authors = (ws) => ws.messages.map((message) => message.author);
+  const codes = (ws) => ws.proposals.map((proposal) => [proposal.group, proposal.code]);
+  const all = [['gpt', '今日首選'], ['gpt', 'GPT 候選 #2'], ['gemini', 'Gemini #1']];
+
+  const usual = apply(apply(seed, { gpt, gemini: { state: 'working' } }), { gpt, gemini });
+  assert.deepEqual([authors(usual), codes(usual)], [['gpt', 'gemini', 'consensus'], all]);
+  assert.equal(usual.selectedProposalId, usual.proposals[0].proposalId);
+
+  const waiting = { gpt: { state: 'working', device: 'mac' }, gemini };
+  assert.match(chatProgress({ id: input.id, consensus: [], ...waiting }), /^Gemini 已回覆，私人 Mac 正在處理 GPT/);
+  const early = apply(apply(seed, waiting), waiting);
+  assert.deepEqual([authors(early), early.selectedProposalId], [['gemini'], undefined]);
+  const late = apply(early, { gpt, gemini });
+  assert.deepEqual([authors(late), codes(late)], [['gemini', 'gpt', 'consensus'], all]);
+  assert.equal(late.selectedProposalId, late.proposals[0].proposalId);
+  const chosen = early.proposals[0].proposalId;
+  assert.equal(apply({ ...early, selectedProposalId: chosen }, { gpt, gemini }).selectedProposalId, chosen);
+
+  const alone = apply(seed, { gpt: { state: 'error', error: '模型逾時' }, gemini });
+  assert.deepEqual([codes(alone), alone.selectedProposalId], [[['gemini', 'Gemini #1']], alone.proposals[0].proposalId]);
+  assert.match(alone.messages.at(-1).text, /GPT 沒有完成（模型逾時），可以先看 Gemini 的搭配/);
+  assert.equal(alone.chatRetry.input.id, input.id);
+
+  // 後端還沒更新時沒有 Gemini 內容，照舊只顯示 GPT。
+  assert.deepEqual(authors(apply(seed, { gpt, gemini: { state: 'ok' } })), ['gpt', 'consensus']);
+
+  // 下一題分得出哪句是誰說的；網站自己寫的共識摘要不送。
+  assert.deepEqual(send(usual, '再正式一點').body.context.history.map(({ text }) => text), ['GPT 的建議', 'Gemini：Gemini 的建議']);
+
+  const saved = { ...emptyWorkspace(), savedOutfits: [{ outfitId: 'OUT-1', title: 'Gemini 的搭配', occasion: '日常', createdAt: '2026-12-20',
+    sourceGroup: 'gemini', slots: [], notes: '', wearCount: 0 }] };
+  assert.equal(fromRows(toRows(saved), emptyWorkspace()).savedOutfits[0].sourceGroup, 'gemini');
+});
+
+test('新對話清掉訊息與這輪搭配，保留衣櫃與條件；任務進行中不清', () => {
+  const ws = {
+    ...closet(), constraints: [{ itemId: 'ITM-1', role: 'must' }], occasion: '聚餐', outfitPrompt: '偏好深綠',
+    messages: [{ id: 'm', role: 'user', text: '上一題', timestamp: '' }], proposals: [{ proposalId: 'p' }], selectedProposalId: 'p',
+    run: { source: 'worker', createdAt: '2026-12-20' }, chatRetry: { input: { id: 'old' } },
+  };
+  const fresh = startConversation(ws);
+  assert.deepEqual([fresh.messages, fresh.proposals, fresh.selectedProposalId, fresh.run, fresh.chatRetry],
+    [[], [], undefined, undefined, undefined]);
+  assert.deepEqual([fresh.items, fresh.constraints, fresh.occasion, fresh.outfitPrompt], [ws.items, ws.constraints, '聚餐', '偏好深綠']);
+  assert.deepEqual(send(fresh, '今天怎麼穿？').body.context.history, []);
+  const busy = { ...ws, workerChat: { input: { id: 'now' } } };
+  assert.equal(startConversation(busy), busy);
 });

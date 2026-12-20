@@ -141,7 +141,7 @@ export interface ProposalVersion {
 
 export interface OutfitProposal {
   proposalId: string;
-  group: 'ai_best' | 'my_wardrobe' | 'gpt' | 'consensus';
+  group: 'ai_best' | 'my_wardrobe' | 'gpt' | 'gemini' | 'consensus';
   code: string;
   title: string;
   vibeTag: string;
@@ -156,7 +156,7 @@ export interface ChatMessage {
   text: string;
   timestamp: string;
   boundProposalCode?: string;
-  author?: 'gpt' | 'consensus' | 'status' | 'event';
+  author?: 'gpt' | 'gemini' | 'consensus' | 'status' | 'event';
   /** 活動查證的結果與來源。 */
   evidence?: import('../supabase/functions/outfit-sync/chat-contract.mjs').EventEvidence;
 }

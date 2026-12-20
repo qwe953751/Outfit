@@ -136,9 +136,9 @@ test('活動文字題零照片：先查證一次，兩個模型讀同一份資�
   assert.equal(shared(prompts[0]).event, 'BABYMONSTER 台北場');
   assert.deepEqual(shared(prompts[0]), shared(prompts[1]));
   const last = await refresh();
-  assert.equal(last.gemini.result, undefined);
+  assert.equal(last.gemini.result.reply, site.messages.find((message) => message.author === 'gemini').text);
   assert.deepEqual([site.proposals.map((proposal) => proposal.group), site.selectedProposalId, site.workerChat],
-    [['gpt', 'consensus'], site.proposals[0].proposalId, undefined]);
+    [['gpt', 'gemini', 'consensus'], site.proposals[0].proposalId, undefined]);
 });
 
 test('從衣櫃搭：缺圖先擋；補齊後依租約取圖，別輪、過期租約或清單外的檔案都讀不到', async (t) => {

@@ -6,10 +6,12 @@ import {
   CheckCircle2,
   Columns2,
   History,
+  Info,
   Image as ImageIcon,
   Layers,
   Lock,
   MessageSquare,
+  MessageSquarePlus,
   Rows2,
   Send,
   RefreshCw,
@@ -80,6 +82,10 @@ interface WorkbenchViewProps {
   onSelectProposal: (proposalId: string) => void;
   onSwitchProposalVersion: (proposalId: string, version: number) => void;
   messages: ChatMessage[];
+  /** 畫面上這一輪還有模型沒回覆。 */
+  roundPending: boolean;
+  /** 清掉對話重新開始；使用者取消時回傳 false。 */
+  onNewConversation: () => boolean;
   weather: WeatherData;
   weatherLoading: boolean;
   weatherGeoError: string | null;
@@ -104,9 +110,19 @@ interface WorkbenchViewProps {
 const shorten = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max)}…` : text;
 
+const AUTHOR_NAMES: Record<NonNullable<ChatMessage['author']>, string> = {
+  gpt: 'GPT', gemini: 'Gemini', event: '活動查證', consensus: '共識摘要', status: '任務狀態',
+};
+const MODEL_NOTICE = '送出後，問題、穿搭 Prompt、偏好、最近對話，以及輸入欄上方列出的單品和照片會交給 OpenAI GPT 與 Google Gemini。續聊只用 GPT。';
+
 const isTouch = () => window.matchMedia('(pointer: coarse)').matches;
 /** 輸入框最多長到約六行，再多就在框內捲動。 */
 const COMPOSER_MAX_HEIGHT = 132;
+
+const scrollToMessage = (list: HTMLElement, index: number) => {
+  const message = list.querySelectorAll<HTMLElement>('[data-message]')[index];
+  if (message) list.scrollTop += message.getBoundingClientRect().top - list.getBoundingClientRect().top - 12;
+};
 
 const FEEDBACK_REASONS = ['配色協調', '比例修長', '久走舒適', '太正式', '鞋不便走', '怕太熱'];
 
@@ -136,6 +152,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   onSelectProposal,
   onSwitchProposalVersion,
   messages,
+  roundPending,
+  onNewConversation,
   weather,
   weatherLoading,
   weatherGeoError,
@@ -155,7 +173,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [closet, setCloset] = useState(false);
   const [textOnly, setTextOnly] = useState(false);
   const [skipLookup, setSkipLookup] = useState(false);
-  const [groupFilter, setGroupFilter] = useState<'all' | 'first' | 'second'>('all');
+  const [groupFilter, setGroupFilter] = useState<'all' | OutfitProposal['group']>('all');
   const [splitColumns, setSplitColumns] = useState(true);
   const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -163,10 +181,32 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const messagesRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
 
-  useEffect(() => {
+  const [showNotice, setShowNotice] = useState(false);
+  /** 捲在上面時到的第一則新回覆。 */
+  const [unread, setUnread] = useState<number>();
+  const atBottom = useRef(true);
+  const shownCount = useRef(0);
+
+  // 新回覆從開頭顯示，長回覆不用往回捲。正在往上讀舊內容時不移動畫面，只提示有新回覆。
+  useLayoutEffect(() => {
     const el = messagesRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    const from = shownCount.current;
+    shownCount.current = messages.length;
+    if (!el || messages.length <= from) {
+      setUnread(undefined);
+      atBottom.current = true;
+      return;
+    }
+    if (from === 0) el.scrollTop = el.scrollHeight;
+    else if (messages[from].role === 'user' || atBottom.current) scrollToMessage(el, from);
+    else setUnread((first) => first ?? from);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在訊息增減時移動
   }, [messages.length]);
+
+  const onMessagesScroll = (el: HTMLDivElement) => {
+    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    if (atBottom.current) setUnread(undefined);
+  };
 
   useLayoutEffect(() => {
     const el = composerRef.current;
@@ -187,10 +227,17 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   }, [items]);
 
   const modelGroups = run?.source === 'worker' || (workerMode && !run);
-  const firstTitle = modelGroups ? 'GPT 首選與候選' : '理想搭配';
-  const secondTitle = modelGroups ? '共識搭配' : '依我的衣櫃';
-  const firstProposals = proposals.filter((p) => p.group === (modelGroups ? 'gpt' : 'ai_best'));
-  const secondProposals = proposals.filter((p) => p.group === (modelGroups ? 'consensus' : 'my_wardrobe'));
+  const groups = (modelGroups ? [
+    { id: 'gpt' as const, title: 'GPT 首選與候選', hint: '依今日條件排序' },
+    { id: 'gemini' as const, title: 'Gemini 搭配', hint: 'Gemini 自己的推薦' },
+    { id: 'consensus' as const, title: '共識搭配', hint: '兩個模型選得相近' },
+  ] : [
+    { id: 'ai_best' as const, title: '理想搭配', hint: '衣櫃之外再補一件會更好' },
+    { id: 'my_wardrobe' as const, title: '依我的衣櫃', hint: '只用已入庫且可穿的單品' },
+  ]).map((group) => ({ ...group, cards: proposals.filter((p) => p.group === group.id) }))
+    // 以前的搭配和 Gemini 沒完成的那輪，沒有 Gemini 卡片可看。
+    .filter((group) => group.id !== 'gemini' || group.cards.length > 0 || roundPending);
+  const activeGroup = groups.some((group) => group.id === groupFilter) ? groupFilter : 'all';
 
   const selectedProposal =
     proposals.find((p) => p.proposalId === selectedProposalId) || proposals[0];
@@ -216,9 +263,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
 
   const bag = items.find((i) => i.category === '包' && i.wearStatus === '可穿');
   const quickPrompts = [
-    { text: '今天怎麼穿？', follow: false },
-    ...(selectedProposal ? [`針對 ${selectedProposal.code} 只換鞋`, '這套下雨能穿嗎？',
-      ...(bag ? [`加上${bag.name}`] : [])].map((text) => ({ text, follow: true })) : []),
+    { label: '今天怎麼穿？', text: '今天怎麼穿？', follow: false },
+    ...(selectedProposal ? [
+      { label: '只換鞋', text: `針對 ${selectedProposal.code} 只換鞋`, follow: true },
+      { label: '下雨能穿嗎？', text: '這套下雨能穿嗎？', follow: true },
+      ...(bag ? [{ label: `加上${shorten(bag.name, 6)}`, text: `加上${bag.name}`, follow: true }] : []),
+    ] : []),
   ];
 
   const handleSaveClick = async (p: OutfitProposal) => {
@@ -601,12 +651,12 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     <div
       className={
         isDesktop
-          ? 'flex h-[calc(100vh-4.6rem)] min-h-[620px] flex-col gap-3'
+          ? 'grid h-[calc(100vh-5.6rem)] min-h-[620px] grid-cols-[320px_minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)] gap-x-3.5 gap-y-3 xl:grid-cols-[392px_minmax(0,1fr)]'
           : 'space-y-4'
       }
     >
       {/* Compact Page Title & Full-Catalog Status Banner */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-subtle)] pb-2.5">
+      <div className={`flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-subtle)] pb-2.5 ${isDesktop ? 'col-start-2 row-start-1' : ''}`}>
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
           <h1
             className={`ui-display font-semibold tracking-tight ${
@@ -616,7 +666,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             今日搭配工作台
           </h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            問一次「今天怎麼穿」，同頁看兩組提案；點選任一套就能接著調整。
+            問一次「今天怎麼穿」，同頁比較各組提案；點選任一套就能接著調整。
           </p>
         </div>
 
@@ -633,7 +683,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
       </div>
 
       {/* Top Styling Conditions Bar (Occasion + Live Auto/City Weather + Trends + Constraints) */}
-      <section className="shrink-0 ui-surface px-3 py-2.5 space-y-2">
+      <section className={`ui-surface px-3 py-2.5 space-y-2 ${isDesktop ? 'col-start-2 row-start-2' : ''}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           {/* Occasion chips */}
           <div className="flex flex-wrap items-center gap-1.5">
@@ -766,18 +816,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         </div>
       </section>
 
-      {/* Main Split Layout: Full-Height Slim Chat (Left) + Expanded Scrollable OOTD Canvas (Right) */}
-      <div
-        className={`grid gap-3.5 ${
-          isDesktop
-            ? 'min-h-0 flex-1 grid-cols-[290px_minmax(0,1fr)] xl:grid-cols-[316px_minmax(0,1fr)]'
-            : 'grid-cols-1'
-        }`}
-      >
-        {/* Left: Full-Height Chat Panel with Tight Horizontal Padding & Zero Bottom Dead Space */}
+      {/* 桌機：左側聊天佔滿整頁高度，標題、條件和搭配都在右欄。其他裝置依序往下排。 */}
+      <div className={isDesktop ? 'contents' : 'grid grid-cols-1 gap-3.5'}>
         <section
           className={`ui-surface flex flex-col overflow-hidden ${
-            isDesktop ? 'h-full min-h-0' : 'min-h-[340px]'
+            isDesktop ? 'col-start-1 row-span-3 row-start-1 min-h-0' : 'min-h-[340px]'
           }`}
         >
           {/* Compact Chat Header */}
@@ -795,6 +838,28 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 </div>
               </div>
             </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {workerMode && (
+                <button type="button" onClick={() => setShowNotice((open) => !open)} aria-expanded={showNotice}
+                  aria-label="送出哪些內容給模型" title="送出哪些內容給模型"
+                  className={`ui-pill p-1.5 transition hover:text-[var(--accent)] ${showNotice ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}`}>
+                  <Info className="h-3.5 w-3.5" />
+                </button>
+              )}
+              <button type="button"
+                disabled={Boolean(workerProgress) || (!messages.length && run?.source !== 'worker')}
+                title={workerProgress ? '等這一輪完成再開始新對話' : '清掉訊息，重新開始'}
+                onClick={() => {
+                  if (!onNewConversation()) return;
+                  setFollowup(false);
+                  setGroupFilter('all');
+                  if (!isTouch()) composerRef.current?.focus();
+                }}
+                className="ui-pill flex items-center gap-1 border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:pointer-events-none disabled:opacity-50">
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                <span>新對話</span>
+              </button>
+            </div>
           </div>
 
           {!workerMode && (
@@ -802,17 +867,18 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               目前由搭配規則回覆，模型未啟用。
             </p>
           )}
-          {workerMode && (
-            <p className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-2 text-[10px] leading-relaxed text-[var(--text-muted)]">
-              送出後，問題、穿搭 Prompt、偏好、最近對話，以及輸入欄上方列出的單品和照片會交給 OpenAI GPT 與 Google Gemini。續聊只用 GPT。
+          {workerMode && showNotice && messages.length > 0 && (
+            <p className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+              {MODEL_NOTICE}
             </p>
           )}
 
           {/* Scrollable Messages — occupies 100% remaining vertical height */}
           <div
             ref={messagesRef}
+            onScroll={(e) => onMessagesScroll(e.currentTarget)}
             className={`flex-1 min-h-0 space-y-2.5 overflow-y-auto px-2.5 py-3 ${
-              isDesktop ? '' : 'max-h-[320px]'
+              isDesktop ? '' : 'max-h-[48vh]'
             }`}
           >
             {messages.length === 0 && (
@@ -821,9 +887,13 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 {workerMode && ' 沒有照片也能先拿到一般穿法。要用自己的衣服，打開「用我的衣櫃搭」或到衣櫃指定單品。'}
               </p>
             )}
+            {workerMode && messages.length === 0 && (
+              <p className="px-1 text-[11px] leading-relaxed text-[var(--text-muted)]">{MODEL_NOTICE}</p>
+            )}
             {messages.map((msg) => (
               <div
                 key={msg.id}
+                data-message
                 className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
               >
                 <div
@@ -869,8 +939,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 <div className="mt-1 flex items-center gap-1.5 ui-mono text-[10px] text-[var(--text-muted)]">
                   <span>
                     {msg.role === 'user' ? currentUser.displayName :
-                      msg.author === 'gpt' ? 'GPT' : msg.author === 'event' ? '活動查證' : msg.author === 'consensus' ? '共識摘要' :
-                      msg.author === 'status' ? '任務狀態' : '搭配助手'}
+                      msg.author ? AUTHOR_NAMES[msg.author] : '搭配助手'}
                   </span>
                   <span>{msg.timestamp}</span>
                 </div>
@@ -878,6 +947,15 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             ))}
           </div>
 
+          {unread !== undefined && (
+            <button type="button" onClick={() => {
+              const el = messagesRef.current;
+              if (el) scrollToMessage(el, unread);
+              setUnread(undefined);
+            }} className="ui-accent-soft shrink-0 px-3 py-1.5 text-left text-[11px] font-medium">
+              有新回覆，點這裡看
+            </button>
+          )}
           {workerProgress && (
             <p role="status" className="shrink-0 px-3 py-1.5 text-[11px] text-[var(--text-muted)]">
               {workerProgress}
@@ -938,14 +1016,14 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
               </>
             )}
             <div className="flex flex-wrap gap-1">
-              {quickPrompts.map(({ text: quick, follow }) => (
+              {quickPrompts.map(({ label, text: quick, follow }) => (
                 <button
                   key={quick}
                   disabled={Boolean(workerProgress)}
                   onClick={() => handleSubmitPrompt(quick, follow)}
                   className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
                 >
-                  {quick}
+                  {label}
                 </button>
               ))}
             </div>
@@ -990,25 +1068,22 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
         {/* Right: Expanded Dual-Group OOTD Canvas */}
         <section
           className={`min-w-0 space-y-3.5 ${
-            isDesktop ? 'h-full min-h-0 overflow-y-auto pr-1 pb-4' : ''
+            isDesktop ? 'col-start-2 row-start-3 min-h-0 overflow-y-auto pr-1 pb-4' : ''
           }`}
         >
           {/* Group Tabs + Layout Switcher */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1 bg-[var(--bg-subtle)] p-1">
-                {(
-                  [
-                    { id: 'all', label: `全部 (${firstProposals.length + secondProposals.length})` },
-                    { id: 'first', label: `${firstTitle} (${firstProposals.length})` },
-                    { id: 'second', label: `${secondTitle} (${secondProposals.length})` },
-                  ] as const
-                ).map((tab) => (
+                {[
+                  { id: 'all' as const, label: `全部 (${groups.reduce((sum, group) => sum + group.cards.length, 0)})` },
+                  ...groups.map(({ id, title, cards }) => ({ id, label: `${title} (${cards.length})` })),
+                ].map((tab) => (
                   <button
                     key={tab.id}
                     onClick={() => setGroupFilter(tab.id)}
                     className={`ui-pill px-2.5 py-1 text-xs font-medium transition ${
-                      groupFilter === tab.id
+                      activeGroup === tab.id
                         ? 'bg-[var(--bg-surface)] text-[var(--accent)] shadow-xs'
                         : 'text-[var(--text-secondary)]'
                     }`}
@@ -1018,7 +1093,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 ))}
               </div>
 
-              {isDesktop && groupFilter === 'all' && (
+              {isDesktop && activeGroup === 'all' && (
                 <div className="hidden items-center gap-0.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 xl:flex">
                   <button
                     onClick={() => setSplitColumns(true)}
@@ -1027,7 +1102,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                         ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
                         : 'text-[var(--text-muted)]'
                     }`}
-                    title="兩組並排對照"
+                    title="各組並排對照"
                   >
                     <Columns2 className="h-3.5 w-3.5" />
                     <span>雙欄並排</span>
@@ -1076,51 +1151,41 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             <div className="space-y-3">{proposals.map(renderProposalCard)}</div>
           ) : <div
             className={`grid gap-4 ${
-              groupFilter === 'all' && isDesktop && splitColumns
+              activeGroup === 'all' && isDesktop && splitColumns
                 ? 'grid-cols-1 xl:grid-cols-2 items-start'
                 : 'grid-cols-1'
             }`}
           >
-            {(groupFilter === 'all' || groupFilter === 'first') && (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="h-4 w-4 text-[var(--accent)]" />
-                    <h2 className="ui-display text-xl font-semibold">
-                      {firstTitle}（{firstProposals.length} 套）
-                    </h2>
-                  </div>
-                  <span className="text-[11px] text-[var(--text-muted)]">
-                    {modelGroups ? '依今日條件排序' : '衣櫃之外再補一件會更好'}
-                  </span>
+            {(activeGroup === 'all' ? [groups.slice(0, 1), groups.slice(1)] : [groups.filter((group) => group.id === activeGroup)])
+              .map((column) => (
+                <div key={column[0].id} className="min-w-0 space-y-5">
+                  {column.map(({ id, title, hint, cards }) => {
+                    const Icon = id === 'consensus' || id === 'my_wardrobe' ? CheckCircle2 : Sparkles;
+                    const waiting = roundPending && cards.length === 0;
+                    return (
+                      <div key={id} className="space-y-3">
+                        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
+                          <div className="flex items-center gap-2">
+                            <Icon className={`h-4 w-4 shrink-0 ${Icon === CheckCircle2 ? 'text-[var(--ok)]' : 'text-[var(--accent)]'}`} />
+                            <h2 className="ui-display text-xl font-semibold">
+                              {title}（{cards.length} 套）
+                            </h2>
+                          </div>
+                          <span className="text-[11px] text-[var(--text-muted)]">
+                            {waiting ? (id === 'consensus' ? '等兩邊都回覆再比對' : '還在等回覆') : modelGroups && !cards.length ? '' : hint}
+                          </span>
+                        </div>
+                        {id === 'my_wardrobe' && run?.closetNote && (
+                          <div className="border border-[var(--warn)]/35 bg-[var(--warn-soft)] p-3 text-xs text-[var(--warn)]">
+                            {run.closetNote}
+                          </div>
+                        )}
+                        {cards.map(renderProposalCard)}
+                      </div>
+                    );
+                  })}
                 </div>
-                <div className="space-y-3">{firstProposals.map(renderProposalCard)}</div>
-              </div>
-            )}
-
-            {(groupFilter === 'all' || groupFilter === 'second') && (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 text-[var(--ok)]" />
-                    <h2 className="ui-display text-xl font-semibold">
-                      {secondTitle}（{secondProposals.length} 套）
-                    </h2>
-                  </div>
-                  <span className="text-[11px] text-[var(--text-muted)]">
-                    {modelGroups ? (workerProgress ? '等候兩份結果比對' : '') : '只用已入庫且可穿的單品'}
-                  </span>
-                </div>
-
-                {run?.closetNote && (
-                  <div className="border border-[var(--warn)]/35 bg-[var(--warn-soft)] p-3 text-xs text-[var(--warn)]">
-                    {run.closetNote}
-                  </div>
-                )}
-
-                <div className="space-y-3">{secondProposals.map(renderProposalCard)}</div>
-              </div>
-            )}
+              ))}
           </div>}
         </section>
       </div>
