@@ -34,6 +34,12 @@ const PARTS: [RegExp, SlotName[]][] = [
   [/配件|帽|圍巾|皮帶|項鍊|手錶/u, ['配件']],
 ];
 
+/** 「不需要從衣櫃」「不用衣櫃裡的」「別穿自己的衣服」。「要不要從衣櫃挑」是在問，不算。 */
+const NOT_CLOSET = /(?<!要(?=不要)|需(?=不需)|想(?=不想)|用(?=不用))(?:不(?:一定)?(?:需要?|要|用|必|想|限|從|看|穿)|別|免|無須|無需|毋須|沒有?要)(?:再|只|去|從|用|看|挑|拿|選|穿|搭|限|於|在|我|自己|的|現有)*(?:衣櫃|衣櫥|衣服|單品)(?:裡|裏|內|中)?/gu;
+export const declinesCloset = (prompt: string) => prompt.search(NOT_CLOSET) >= 0;
+/** 先拿掉否定的那一段，剩下的還有說要用自己的衣服才算。 */
+const wantsCloset = (prompt: string) => USE_CLOSET.test(prompt.replace(NOT_CLOSET, ''));
+
 const wearable = (items: WardrobeItem[]) => items.filter((item) => item.wearStatus === '可穿');
 
 /** 可穿的衣櫃單品送編號，標準化的一般穿法送類型與色系。未入庫或不可穿的部位只附文字說明。 */
@@ -79,7 +85,7 @@ export interface RoundRequest {
 }
 
 export function planRound(ws: Workspace, { prompt, target, closet = false, textOnly = false, skipLookup = false }: RoundRequest): Round {
-  const fromCloset = closet || USE_CLOSET.test(prompt);
+  const fromCloset = closet || wantsCloset(prompt);
   let scope: RoundScope;
   let items: WardrobeItem[];
   let inspiration = ws.inspirations.find((entry) => entry.inspirationId === ws.attachedInspirationId);

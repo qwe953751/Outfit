@@ -263,3 +263,24 @@ test('裝置用私鑰登入、不需要密碼；沒列入清單、簽錯、過�
   // 沒登入仍不能領任務。
   assert.equal((await post({ action: 'chatDeviceOffers', version: WORKER_VERSION })).error, 'auth');
 });
+
+test('Windows 沒登記金鑰時，查證和 GPT 直接派給 Mac，不用等 Windows 逾時', async (t) => {
+  const { state, frank, ws, workers } = await setup(t);
+  state.deviceKeys.windows = '';
+  const { input } = ask(ws, '去 BABYMONSTER 台灣演唱會怎麼穿？').workerChat;
+  assert.equal((await frank.chatStart(input)).research.device, 'mac');
+  assert.ok(await workers.mac.take('research', async () => ({ modelName: 'test-search', seen: [],
+    result: { identified: false, event: '', sessions: [], rules: [], sources: [] } })));
+  const status = await frank.chatStatus(input.id);
+  assert.deepEqual([status.gpt.device, status.gpt.state, status.gemini.device], ['mac', 'queued', 'mac']);
+  let seen = '';
+  assert.ok(await workers.mac.take('gpt', async (_model, prompt) => { seen = prompt; return reply(look()); }));
+  assert.doesNotMatch(seen, /firstDevice/);
+  assert.ok(await workers.mac.take('gemini', async () => reply(look())));
+  assert.equal(chatFinished(await frank.chatStatus(input.id)), true);
+
+  // 登記之後恢復 Windows 優先。
+  state.deviceKeys.windows = 'registered';
+  const { input: next } = ask(ws, '今天怎麼穿？').workerChat;
+  assert.equal((await frank.chatStart(next)).gpt.device, 'windows');
+});

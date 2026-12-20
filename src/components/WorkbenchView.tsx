@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bookmark,
@@ -38,6 +38,7 @@ import { DeviceTier } from './AppShell';
 import { WeatherWidget } from './WeatherWidget';
 import { CityPreset } from '../utils/weather';
 import { assetUrl, mainPhoto } from '../utils/assets';
+import { sendsOnEnter } from '../utils/composer';
 import { OCCASION_NAMES } from '../engine/stylist';
 import type { RoundBlock } from '../cloud/round';
 import { GarmentTile } from './GarmentTile';
@@ -103,6 +104,10 @@ interface WorkbenchViewProps {
 const shorten = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max)}…` : text;
 
+const isTouch = () => window.matchMedia('(pointer: coarse)').matches;
+/** 輸入框最多長到約六行，再多就在框內捲動。 */
+const COMPOSER_MAX_HEIGHT = 132;
+
 const FEEDBACK_REASONS = ['配色協調', '比例修長', '久走舒適', '太正式', '鞋不便走', '怕太熱'];
 
 export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
@@ -156,11 +161,21 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
   const [savingId, setSavingId] = useState<string | null>(null);
   const [expandedFeedbackId, setExpandedFeedbackId] = useState<string | null>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     const el = messagesRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages.length]);
+
+  useLayoutEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const full = el.scrollHeight + el.offsetHeight - el.clientHeight;
+    el.style.height = `${Math.min(full, COMPOSER_MAX_HEIGHT)}px`;
+    el.style.overflowY = full > COMPOSER_MAX_HEIGHT ? 'auto' : 'hidden';
+  }, [promptInput]);
 
   const isMobile = device === 'mobile';
   const isDesktop = device === 'desktop';
@@ -195,6 +210,8 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
     setFollowup(follow);
     setTextOnly(false);
     setSkipLookup(false);
+    // 送出後游標留在輸入框；觸控裝置不重新叫出鍵盤。
+    if (!isTouch()) composerRef.current?.focus();
   };
 
   const bag = items.find((i) => i.category === '包' && i.wearStatus === '可穿');
@@ -780,6 +797,11 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             </div>
           </div>
 
+          {!workerMode && (
+            <p className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+              目前由搭配規則回覆，模型未啟用。
+            </p>
+          )}
           {workerMode && (
             <p className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-2 text-[10px] leading-relaxed text-[var(--text-muted)]">
               送出後，問題、穿搭 Prompt、偏好、最近對話，以及輸入欄上方列出的單品和照片會交給 OpenAI GPT 與 Google Gemini。續聊只用 GPT。
@@ -796,9 +818,7 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
             {messages.length === 0 && (
               <p className="px-1 text-xs leading-relaxed text-[var(--text-muted)]">
                 先選場合，或直接問「明天開會穿什麼」。選中一套可以問「這套下雨能穿嗎」或說「只換鞋」。
-                {workerMode
-                  ? ' 沒有照片也能先拿到一般穿法。要用自己的衣服，打開「用我的衣櫃搭」或到衣櫃指定單品。'
-                  : ' 目前由搭配規則回覆。'}
+                {workerMode && ' 沒有照片也能先拿到一般穿法。要用自己的衣服，打開「用我的衣櫃搭」或到衣櫃指定單品。'}
               </p>
             )}
             {messages.map((msg) => (
@@ -935,25 +955,31 @@ export const WorkbenchView: React.FC<WorkbenchViewProps> = ({
                 e.preventDefault();
                 handleSubmitPrompt();
               }}
-              className="flex items-center gap-1.5"
+              className="flex items-end gap-1.5"
             >
-              <input
-                type="text"
+              <textarea
+                ref={composerRef}
+                aria-label="穿搭問題"
+                rows={1}
                 value={promptInput}
                 maxLength={1200}
-                disabled={Boolean(workerProgress)}
                 onChange={(e) => setPromptInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (!sendsOnEnter({ key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode }, isTouch())) return;
+                  e.preventDefault();
+                  handleSubmitPrompt();
+                }}
                 placeholder={
                   continuing ? `對 ${selectedProposal.code} 說「只換鞋」` : !workerMode && selectedProposal
                     ? `對 ${selectedProposal.code} 說「只換鞋」，或問新場合` : '今天怎麼穿？'
                 }
-                className="ui-pill min-w-0 flex-1 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                className="ui-pill block min-w-0 flex-1 resize-none border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
               />
               <button
                 type="submit"
                 className="ui-accent-btn flex h-8 w-8 shrink-0 items-center justify-center"
                 aria-label="送出"
-                disabled={Boolean(workerProgress)}
+                disabled={Boolean(workerProgress) || !promptInput.trim()}
               >
                 <Send className="h-3.5 w-3.5" />
               </button>

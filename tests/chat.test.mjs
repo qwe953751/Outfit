@@ -103,7 +103,13 @@ test('從衣櫃搭要帶完整可穿衣櫃，另一台剛改過的衣櫃會被�
   for (const [prompt, closetOn] of [['從我的衣櫃搭一套', false], ['今天怎麼穿？', true]]) {
     assert.equal(planRound(ws, { prompt, closet: closetOn }).scope, 'closet');
   }
-  assert.equal(planRound(ws, { prompt: '不要用我的衣櫃，給我一般建議' }).scope, 'general');
+  for (const prompt of ['不要用我的衣櫃，給我一般建議', '不需要從衣櫃', '不用衣櫃裡的', '不要從衣櫃挑', '別穿我自己的衣服', '不一定要從衣櫃挑']) {
+    assert.equal(planRound(ws, { prompt }).scope, 'general', prompt);
+    assert.equal(planRound({ ...ws, constraints: [{ itemId: 'ITM-5', role: 'must' }] }, { prompt }).scope, 'selected', prompt);
+  }
+  for (const prompt of ['從衣櫃挑一套', '要不要從衣櫃挑一套', '從我的衣櫃搭，但不要用衣櫃裡的鞋', '不知道怎麼搭我的衣服']) {
+    assert.equal(planRound(ws, { prompt }).scope, 'closet', prompt);
+  }
   assert.throws(send(ws, '從我的衣櫃搭一套').input, { code: 'photo_invalid' });
   const complete = { ...ws, items: ws.items.filter((item) => item.itemId !== 'ITM-6') };
   const { input } = send(complete, '從我的衣櫃搭一套');

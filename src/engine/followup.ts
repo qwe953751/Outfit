@@ -1,6 +1,9 @@
 import type { CategoryType, OutfitProposal, OutfitSlot, SelectedConstraint, WardrobeItem } from '../types';
 import { hexFromColorName } from './color.ts';
+import { declinesCloset } from '../cloud/round.ts';
 import {
+  asksForOutfit,
+  asksNewScene,
   explain,
   isColorLike,
   readScene,
@@ -11,7 +14,7 @@ import {
   type StyleContext,
 } from './stylist.ts';
 
-/** 針對選中的那一套做調整；看不懂就回 null，由呼叫端重新產生兩組提案。 */
+/** 針對選中的那一套做調整；不是在調整這套就回 null，由呼叫端決定重新搭配或說明看不懂。 */
 export interface Adjustment {
   reply: string;
   slots?: OutfitSlot[];
@@ -160,7 +163,8 @@ export function adjustProposal(
   }
 
   /* 加上某件 */
-  if (/加|搭上|配上/.test(command)) {
+  // 「怎麼搭上衣」是在問上衣怎麼搭，「參加」「加班」也不是加一件。
+  if (/(?<![參更])加(?!班)|(?:搭|配)上(?!衣(?!櫃|櫥))/.test(command)) {
     const item = findMentionedItem(command, items);
     const kind = SLOT_WORDS.find((s) => s.words.test(command));
     if (item && item.wearStatus !== '可穿') {
@@ -190,7 +194,7 @@ export function adjustProposal(
   }
 
   /* 拿掉某件（骨架單品不能拿掉） */
-  if (/拿掉|去掉|移除|脫掉|不要/.test(command)) {
+  if (/拿掉|去掉|移除|脫掉|不要(?!從)/.test(command)) {
     const target = SLOT_WORDS.find((s) => s.words.test(command));
     const current = target && slots.find((s) => s.slot === target.slot);
     if (current) {
@@ -259,6 +263,20 @@ export function adjustProposal(
       if (pick) return result(place(slot, pick), `加一層：${pick.name}`, `加上「${pick.name}」，多一層比較暖。`);
     }
     return { reply: '衣櫃裡沒有可以再加的外套或背心了。' };
+  }
+
+  /* 這套的某個部位怎麼搭：說明這套現在的搭法，不重配。 */
+  if (/怎麼(?:搭|配|穿)|如何(?:搭|配)|(?:搭|配)(?:什麼|甚麼|哪)/.test(command) && !asksNewScene(command) &&
+      SLOT_WORDS.some((s) => s.words.test(command))) {
+    const general = slots.some((s) => !s.itemId);
+    return {
+      reply: `${proposal.code} 這樣搭：${slots.map((s) => `${s.slot}「${s.label}」${s.itemId ? '' : '（建議）'}`).join('、')}。` +
+        (general ? '標「建議」的不在你的衣櫃，可以當成添購或替換的參考。' : ''),
+    };
+  }
+
+  if (declinesCloset(command) && !asksForOutfit(command)) {
+    return { reply: '「理想搭配」那組不限你的衣櫃，可以直接從那裡挑；只有「依我的衣櫃」會限定已入庫的單品。搭配沒有更動。' };
   }
 
   return null;

@@ -544,7 +544,7 @@ export function createHandler(env, request = fetch, { deviceKeys = DEVICE_KEYS }
   };
 
   const { leasedPhotoWorkspace, ...chatActions } = createChatActions({
-    env, supabase, supabaseJson, readBook, fail, workspaces, admin, sheetOf, sheetAccess,
+    env, supabase, supabaseJson, readBook, fail, workspaces, admin, sheetOf, sheetAccess, deviceKeys,
   });
 
   const actions = {

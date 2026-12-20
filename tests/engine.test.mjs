@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateProposals, detectOccasion, readScene } from '../src/engine/stylist.ts';
+import { asksForOutfit, generateProposals, detectOccasion, readScene } from '../src/engine/stylist.ts';
 import { adjustProposal, findMentionedItem } from '../src/engine/followup.ts';
+import { sendsOnEnter } from '../src/utils/composer.ts';
 import { describePixels, descriptorDistance } from '../src/engine/vision.ts';
 import { hexFromColorName, nearestColor } from '../src/engine/color.ts';
 import { DEMO_WARDROBE as WARDROBE, DEMO_PREFERENCES } from '../src/data/demoData.ts';
@@ -176,6 +177,47 @@ test('續聊：加包、下雨檢查保留必穿外套、骨架不能拿掉、�
   assert.equal(adjustProposal('拿掉鞋子', p, WARDROBE, locks, ctx()).slots, undefined);
   assert.equal(adjustProposal('明天開會怎麼穿', p, WARDROBE, locks, ctx()), null);
   assert.equal(adjustProposal('明天會下雨，上班穿什麼', p, WARDROBE, locks, ctx()), null);
+});
+
+test('搭配規則不把「搭上衣」當成加一件，看不懂的句子不重配', () => {
+  const cardigan = { ...WARDROBE[0], itemId: 'ITM-0001', name: '橄欖綠馬海毛寬鬆針織開襟衫', category: '外套', wearStatus: '可穿' };
+  const locks = must('ITM-0001');
+  const p = ideal(run([cardigan], locks))[0];
+  const say = (text) => adjustProposal(text, p, [cardigan], locks, ctx());
+  for (const text of ['怎麼搭上衣和褲子', '怎麼搭配上衣和褲子', '上衣和褲子怎麼搭']) {
+    assert.equal(say(text).slots, undefined, text);
+    assert.match(say(text).reply, /上衣「.+」（建議）.*下身「.+」（建議）/, text);
+    assert.match(say(text).reply, /外套「橄欖綠馬海毛寬鬆針織開襟衫」、/);
+  }
+  for (const text of ['不需要從衣櫃', '不要從衣櫃挑上衣', '不用衣櫃裡的']) {
+    assert.equal(say(text).slots, undefined, text);
+    assert.match(say(text).reply, /不限你的衣櫃/, text);
+  }
+  // 真的要加一件時照舊處理。
+  assert.match(say('搭上包包').reply, /沒有可以加的包袋/);
+  assert.match(say('加一件上衣').reply, /沒有可以加的上衣/);
+  // 換了情境就交給新一輪，不是在聊這套。
+  for (const text of ['參加派對要穿什麼鞋', '明天加班怎麼搭外套', '不要用我的衣櫃，明天開會穿什麼']) {
+    assert.equal(say(text), null, text);
+    assert.equal(asksForOutfit(text), true, text);
+  }
+  for (const text of ['今天怎麼穿？', '我想穿這件外套(開襟衫）', '可以更正式一點嗎', '不要黑色', '跟客戶吃飯', '幫我配兩套']) {
+    assert.equal(asksForOutfit(text), true, text);
+  }
+  for (const text of ['為什麼這樣配', '這件適合什麼場合', '謝謝', '你是誰']) {
+    assert.equal(say(text), null, text);
+    assert.equal(asksForOutfit(text), false, text);
+  }
+});
+
+test('聊天輸入框：Enter 送出、Shift+Enter 換行，選字中與觸控裝置的 Enter 不送出', () => {
+  const enter = { key: 'Enter', shiftKey: false, isComposing: false, keyCode: 13 };
+  assert.equal(sendsOnEnter(enter, false), true);
+  assert.equal(sendsOnEnter({ ...enter, shiftKey: true }, false), false);
+  assert.equal(sendsOnEnter({ ...enter, isComposing: true }, false), false);
+  assert.equal(sendsOnEnter({ ...enter, keyCode: 229 }, false), false);
+  assert.equal(sendsOnEnter(enter, true), false);
+  assert.equal(sendsOnEnter({ ...enter, key: 'a' }, false), false);
 });
 
 test('文字理解：場合、單品、顏色', () => {

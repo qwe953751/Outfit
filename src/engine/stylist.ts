@@ -183,6 +183,18 @@ export function detectOccasion(prompt: string, fallback: string): string {
   return hit?.name ?? fallback;
 }
 
+/** 講到場合或時間，是在問另一個情境，不是在聊眼前這套。 */
+export const asksNewScene = (prompt: string): boolean =>
+  OCCASIONS.some((o) => o.words.test(prompt)) ||
+  /今[天晚]|明[天晚]|後天|[週周][一二三四五六日末]|禮拜|星期|出門|參加|[要想]去|去[看吃逛玩]/.test(prompt);
+
+/** 搭配規則讀得懂、值得重新搭配的句子：問穿搭、換情境，或提到風格、天氣、顏色。 */
+export const asksForOutfit = (prompt: string): boolean =>
+  asksNewScene(prompt) ||
+  /怎麼[穿搭配]|如何[穿搭配]|[穿搭配](?:什麼|甚麼|哪)|搭配|[搭配][一幾兩三]?套|幾套|重[搭配]|重新|推薦|建議|[想要]穿/.test(prompt) ||
+  /正式|西裝|婚禮|輕鬆|隨性|休閒|走路|久走|散步|逛街|雨|冷|熱|低調|大地色|低飽和/.test(prompt) ||
+  colorsIn(prompt).length > 0;
+
 interface Scene {
   formality: number;
   walk: boolean;

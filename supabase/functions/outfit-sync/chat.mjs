@@ -123,7 +123,7 @@ export function buildChatInput(body, tables, fail) {
   };
 }
 
-export function createChatActions({ env, supabase, supabaseJson, readBook, fail, workspaces, admin, sheetOf, sheetAccess }) {
+export function createChatActions({ env, supabase, supabaseJson, readBook, fail, workspaces, admin, sheetOf, sheetAccess, deviceKeys }) {
   const enabled = () => {
     if (!workerEnabled(env)) throw fail('worker_disabled', '訂閱 Worker 尚未啟用');
   };
@@ -211,7 +211,9 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
       const sheet = sheetAccess(ctx);
       const book = await readBook(sheet.id, sheet.token);
       const input = buildChatInput(body, book.tables, fail);
-      if (!(await rpc('enqueue', { p_id: id, p_owner: user.id, p_sheet: sheetId, p_root: rootId, p_input: input }))) {
+      // Windows 沒有登記金鑰就不可能領件，查證和 GPT 直接派給 Mac，不用等它逾時。
+      const queued = deviceKeys?.windows === '' ? { ...input, firstDevice: 'mac' } : input;
+      if (!(await rpc('enqueue', { p_id: id, p_owner: user.id, p_sheet: sheetId, p_root: rootId, p_input: queued }))) {
         throw fail('worker_busy', '此帳號已有一輪穿搭任務，請等它完成再送出');
       }
       return status(await getRun(id));
@@ -244,7 +246,8 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
         const workspace = await ownerWorkspace(run);
         // 查證只需要問題本身，衣櫃、偏好和照片都不交出去。
         if (model === 'research') return { claim: { lease: job.lease, input: { prompt: run.input.prompt }, workspace: null } };
-        const input = run.evidence ? { ...run.input, evidence: run.evidence } : run.input;
+        const { firstDevice: _, ...asked } = run.input;
+        const input = run.evidence ? { ...asked, evidence: run.evidence } : asked;
         if (!run.input.photos.length) return { claim: { lease: job.lease, input, workspace: null } };
         const viewerEmail = workspace?.viewers?.[device];
         if (!workspace || (!viewerEmail && workspace.transport !== 'edge')) throw fail('drive_auth', retryable.drive_auth);

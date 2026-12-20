@@ -65,7 +65,7 @@ import {
   removeDemoContent,
   removeItemPhoto,
 } from './state/workspace';
-import { detectOccasion, generateProposals, StyleContext } from './engine/stylist';
+import { asksForOutfit, detectOccasion, generateProposals, StyleContext } from './engine/stylist';
 import { adjustProposal, SLOT_CATEGORY } from './engine/followup';
 
 const notesTab = new URLSearchParams(window.location.search).get('notesTab');
@@ -432,6 +432,15 @@ export function App() {
           message('user', prompt, target.code),
           message('agent', adjustment.reply, target.code),
         ],
+      }));
+      return true;
+    }
+
+    if (!asksForOutfit(prompt)) {
+      update((w) => ({
+        ...w,
+        messages: [...w.messages, message('user', prompt), message('agent',
+          '模型未啟用，搭配規則看不懂這句，所以搭配沒有更動。可以問「明天開會怎麼穿」，或對選中的一套說「只換鞋」「這套下雨能穿嗎」。')],
       }));
       return true;
     }
