@@ -5,7 +5,7 @@
 | # | 待辦 | 狀態 |
 |---|---|---|
 | 1 | [Google Drive / Sheets 真實授權與後端自動建檔](#1-google-drive--sheets-真實授權與後端自動建檔) | 🟡 Frank 原試算表已通過正式站讀寫。照片模式已上線，本人同意一次就綁定，待原 Gmail 在正式站驗收 |
-| 2 | [視覺 AI 模型全圖推薦與拍照找衣實測串接](#2-視覺-ai-模型全圖推薦與拍照找衣實測串接) | 🟡 正式站已由 GPT 與 Gemini 回覆（2026-12-20，私人 Mac）。Gemini 單獨顯示待部署後端，另待 Windows 換 v7 與其餘正式驗收 |
+| 2 | [視覺 AI 模型全圖推薦與拍照找衣實測串接](#2-視覺-ai-模型全圖推薦與拍照找衣實測串接) | 🟡 正式站已由 GPT 與 Gemini 回覆（2026-12-20，私人 Mac）。Gemini 單獨顯示已部署，待正式站確認，另待 Windows 換 v7 與其餘正式驗收 |
 | 3 | [獨立帳號密碼後端驗證與多使用者隔離](#3-獨立帳號密碼後端驗證與多使用者隔離) | 🟡 每人帳號、各自試算表與照片 2026-12-12 已發布，待正式站帳號操作實測 |
 | 4 | [HEIC 手機原圖後端轉檔與衍生快取驗證](#4-heic-手機原圖後端轉檔與衍生快取驗證) | ⚪ 未開始 |
 
@@ -37,7 +37,7 @@
 
 ### 待部署及驗收
 - 派工已開啟。2026-12-20 22:42 正式站第一輪由私人 Mac 完成 GPT 與 Gemini，各附 2 張圖。CI 的 `SUPABASE_ACCESS_TOKEN` 仍缺 `edge_functions_secrets_write` 權限，`deploy-supabase.yml` 的 `worker=on`／`off` 不能用。要開關時由管理者在 Supabase 的 Edge Functions → Secrets 改 `OUTFIT_WORKER_ENABLED`。
-- **待部署後端**：讓網站拿到 Gemini 的回覆與搭配（`outfit-sync/chat.mjs`，沒有 migration、契約不變、Worker 不用重裝）。部署前網站只顯示 GPT 與共識。部署後在正式站問一題，確認左側有 Gemini 回覆、右側有「Gemini 搭配」。
+- 後端 v21 已部署（2026-12-20），會把 Gemini 的回覆與搭配一併回傳。待 Frank 在正式站問一題，確認左側有 Gemini 回覆、右側有「Gemini 搭配」。
 - 私人 Mac 的 v7 常駐服務已啟動並以裝置金鑰登入正式後端。公司 Windows 待更新到 v7：執行 `node worker/worker.mjs --device-key`，把公鑰填進 `devices.mjs` 並部署。在那之前，GPT 與活動查證直接派給 Mac，不用等 Windows 逾時（後端 v20，2026-12-20 已在正式站確認）。步驟見 [開發環境](開發環境.md#訂閱-worker)。
 - Windows 的 GPT 與 Gemini 合成實圖驗證已通過。GPT‑6.2 Sol 由本機 ChatGPT 帳號拒絕，改用可用的預設 High；Gemini 4 Hydrogen High 通過。私人 Mac 以 v6 真 CLI 對模擬雲端走過查證、GPT、Gemini、附圖與只換鞋（2026-12-19）。
 - GPT 首選已在正式站出現。待驗收 Gemini 搭配、達門檻的共識、選卡續聊與活動查證，Windows 換 v7 後再驗 Mac 接手。見 [Drive API 設定](Google雲端設定.md#網站與-worker-的-drive-api)。
