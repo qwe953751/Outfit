@@ -20,7 +20,7 @@ import {
 } from '../types';
 import { DeviceTier } from './AppShell';
 import { assetUrl, mainPhoto } from '../utils/assets';
-import { itemMatchesQuery } from '../state/workspace';
+import { filterWardrobeItems, wardrobeFilterOptions } from '../state/workspace';
 
 interface WardrobeViewProps {
   device: DeviceTier;
@@ -59,6 +59,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
   const [query, setQuery] = useState('');
   const [color, setColor] = useState('');
   const [fit, setFit] = useState('');
+  const [brand, setBrand] = useState('');
   const [activeSelectionMode, setActiveSelectionMode] = useState<SelectionRole>('must');
 
   const isMobile = device === 'mobile';
@@ -70,17 +71,31 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
     );
   };
 
-  const filteredItems = useMemo(() => {
-    return items.filter((item) => {
-      if (selectedCategories.length > 0 && !selectedCategories.includes(item.category)) {
-        return false;
-      }
-      if (statusFilter !== '全部' && item.wearStatus !== statusFilter) {
-        return false;
-      }
-      return (!color || item.color === color) && (!fit || item.fit === fit) && itemMatchesQuery(item, query);
-    });
-  }, [items, selectedCategories, statusFilter, query, color, fit]);
+  const facetOptions = useMemo(
+    () => ({
+      color: wardrobeFilterOptions(items, 'color'),
+      fit: wardrobeFilterOptions(items, 'fit'),
+      brand: wardrobeFilterOptions(items, 'brand'),
+    }),
+    [items]
+  );
+
+  const activeColor = color && facetOptions.color.includes(color) ? color : '';
+  const activeFit = fit && facetOptions.fit.includes(fit) ? fit : '';
+  const activeBrand = brand && facetOptions.brand.includes(brand) ? brand : '';
+
+  const filteredItems = useMemo(
+    () =>
+      filterWardrobeItems(items, {
+        categories: selectedCategories,
+        status: statusFilter,
+        query,
+        color: activeColor,
+        fit: activeFit,
+        brand: activeBrand,
+      }),
+    [items, selectedCategories, statusFilter, query, activeColor, activeFit, activeBrand]
+  );
 
   const constraintMap = useMemo(() => {
     const map = new Map<string, SelectionRole>();
@@ -190,16 +205,28 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
           </div>
         </div>
 
-        {/* Category Multi-Select Bar */}
+        {/* Facet Dropdown Filters */}
         <div className="flex flex-wrap gap-2">
-          {([{ key: 'color', label: '顏色', value: color, set: setColor }, { key: 'fit', label: '版型', value: fit, set: setFit }] as const)
-            .map(({ key, label, value, set }) => (
-              <select key={key} aria-label={label + '篩選'} value={value} onChange={(e) => set(e.target.value)}
-                className="ui-pill max-w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs">
-                <option value="">所有{label}</option>
-                {[...new Set(items.map((i) => i[key]).filter(Boolean))].sort().map((v) => <option key={v}>{v}</option>)}
-              </select>
-            ))}
+          {([
+            { key: 'color', label: '顏色', value: activeColor, set: setColor },
+            { key: 'fit', label: '版型', value: activeFit, set: setFit },
+            { key: 'brand', label: '品牌', value: activeBrand, set: setBrand },
+          ] as const).map(({ key, label, value, set }) => (
+            <select
+              key={key}
+              aria-label={label + '篩選'}
+              value={value}
+              onChange={(e) => set(e.target.value)}
+              className="ui-pill max-w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs"
+            >
+              <option value="">所有{label}</option>
+              {facetOptions[key].map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          ))}
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
           <div className="flex flex-wrap items-center gap-1.5">

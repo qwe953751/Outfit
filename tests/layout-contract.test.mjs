@@ -62,4 +62,9 @@ test('所有彈窗、對話框與可關閉面板的 X 按鈕皆套用 close-head
   assert.doesNotMatch(read('index.html'), /<footer\b/i, 'index.html 不應在 #root 下方附加多餘頁尾區塊');
   // 天氣彈出面板在手機／平板靠左展開，避免溢出螢幕左側
   assert.match(read('src/components/WeatherWidget.tsx'), /\bleft-0\b[^\n]*\blg:right-0\b/);
+  // 衣櫃篩選列包含顏色、版型與品牌下拉選單
+  const wardrobeView = read('src/components/WardrobeView.tsx');
+  assert.match(wardrobeView, /key:\s*'color',\s*label:\s*'顏色'/);
+  assert.match(wardrobeView, /key:\s*'fit',\s*label:\s*'版型'/);
+  assert.match(wardrobeView, /key:\s*'brand',\s*label:\s*'品牌'/);
 });

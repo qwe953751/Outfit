@@ -1,4 +1,4 @@
-import type { AppData, InspirationItem, OutfitSlot, SavedOutfit, UserProfile, WardrobeItem, Workspace } from '../types';
+import type { AppData, CategoryType, InspirationItem, OutfitSlot, SavedOutfit, UserProfile, WardrobeItem, WearStatus, Workspace } from '../types';
 import {
   DEMO_CONSTRAINTS,
   DEMO_INSPIRATIONS,
@@ -150,6 +150,44 @@ export function itemMatchesQuery(item: WardrobeItem, query: string): boolean {
   const haystack = [item.name, item.itemId, item.category, item.color, item.fit, item.brand, item.location, item.officialUrl ?? '', ...item.tags]
     .join(' ').toLowerCase();
   return query.trim().toLowerCase().split(/\s+/).every((word) => haystack.includes(word));
+}
+
+export type WardrobeFacetKey = 'color' | 'fit' | 'brand';
+
+export interface WardrobeFilterCriteria {
+  categories: CategoryType[];
+  status: '全部' | WearStatus;
+  query: string;
+  color: string;
+  fit: string;
+  brand: string;
+}
+
+export function wardrobeFilterOptions(items: WardrobeItem[], key: WardrobeFacetKey): string[] {
+  const values = new Set<string>();
+  for (const item of items) {
+    const value = (item[key] ?? '').trim();
+    if (value) values.add(value);
+  }
+  return [...values].sort((a, b) => a.localeCompare(b, 'zh-Hant'));
+}
+
+export function filterWardrobeItems(items: WardrobeItem[], criteria: WardrobeFilterCriteria): WardrobeItem[] {
+  const color = criteria.color.trim();
+  const fit = criteria.fit.trim();
+  const brand = criteria.brand.trim();
+  return items.filter((item) => {
+    if (criteria.categories.length > 0 && !criteria.categories.includes(item.category)) {
+      return false;
+    }
+    if (criteria.status !== '全部' && item.wearStatus !== criteria.status) {
+      return false;
+    }
+    if (color && (item.color ?? '').trim() !== color) return false;
+    if (fit && (item.fit ?? '').trim() !== fit) return false;
+    if (brand && (item.brand ?? '').trim() !== brand) return false;
+    return itemMatchesQuery(item, criteria.query);
+  });
 }
 
 const DEMO_ITEMS = new Map(DEMO_WARDROBE.map((i) => [i.itemId, i]));
