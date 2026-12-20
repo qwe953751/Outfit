@@ -36,8 +36,8 @@
 - 本機拍照找衣已支援手動框選單件與名稱／編號查找。拍照找衣的外部視覺模型、潮流查證及分開保存聊天主題仍待串接。
 
 ### 待部署及驗收
-- 後端 v17 與佇列 migration 已部署（2026-12-19）。派工開關 `OUTFIT_WORKER_ENABLED` 目前關閉，使用者已同意開啟（2026-12-19），但 CI 的 `SUPABASE_ACCESS_TOKEN` 缺 `edge_functions_secrets_write` 權限。由管理者在 Supabase 的 Edge Functions → Secrets 新增 `OUTFIT_WORKER_ENABLED`，值填 `true`（清單裡原本沒有這一項），或替 token 補上權限後用 `deploy-supabase.yml` 的 `worker=on`。關閉時網站沿用規則引擎。
-- 私人 Mac 的 v7 常駐服務已啟動並以裝置金鑰登入正式後端。公司 Windows 待更新到 v7：執行 `node worker/worker.mjs --device-key`，把公鑰填進 `devices.mjs` 並部署。在那之前，正式後端的 GPT 與活動查證要先等 Windows 逾時（90 秒、60 秒）才由 Mac 接手。程式已改成沒登記就直接派給 Mac（2026-12-20），待使用者同意後部署後端。步驟見 [開發環境](開發環境.md#訂閱-worker)。
+- 後端 v20 與佇列 migration 已部署（2026-12-20）。派工開關 `OUTFIT_WORKER_ENABLED` 目前關閉，使用者已同意開啟（2026-12-19），但 CI 的 `SUPABASE_ACCESS_TOKEN` 缺 `edge_functions_secrets_write` 權限。由管理者在 Supabase 的 Edge Functions → Secrets 新增 `OUTFIT_WORKER_ENABLED`，值填 `true`（清單裡原本沒有這一項），或替 token 補上權限後用 `deploy-supabase.yml` 的 `worker=on`。關閉時網站沿用規則引擎。
+- 私人 Mac 的 v7 常駐服務已啟動並以裝置金鑰登入正式後端。公司 Windows 待更新到 v7：執行 `node worker/worker.mjs --device-key`，把公鑰填進 `devices.mjs` 並部署。在那之前，GPT 與活動查證直接派給 Mac，不用等 Windows 逾時（後端 v20，2026-12-20 已部署，待正式派工驗收）。步驟見 [開發環境](開發環境.md#訂閱-worker)。
 - Windows 的 GPT 與 Gemini 合成實圖驗證已通過。GPT‑6.2 Sol 由本機 ChatGPT 帳號拒絕，改用可用的預設 High；Gemini 4 Hydrogen High 通過。私人 Mac 以 v6 真 CLI 對模擬雲端走過查證、GPT、Gemini、附圖與只換鞋（2026-12-19）。
 - 待 Frank 正式 Google 授權及派工開啟後，以 v7 Worker 驗收 GPT 首選、Gemini 共識、選卡續聊與 Mac 接手。見 [Drive API 設定](Google雲端設定.md#網站與-worker-的-drive-api)。
 - 100／300／500 張的取圖與核對已用模擬檔案量過，500 張約 5 秒（每張模擬 40 ms 延遲），501 張或合計超過 48 MB 會擋下。模型看 100 張以上真實照片的耗時、用量與命中率仍待正式衣櫃實測（目標先訂 10 次至少 7 次願穿）。
