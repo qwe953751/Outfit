@@ -57,8 +57,9 @@ test('所有彈窗、對話框與可關閉面板的 X 按鈕皆套用 close-head
   assert.match(read('src/components/LoginGate.tsx'), /\bsafe-modal-backdrop\b/);
   assert.match(read('src/components/AppShell.tsx'), /\bsafe-top-inset\b/);
   assert.match(read('src/components/AppShell.tsx'), /\bsafe-px-3\b/);
+  assert.match(read('src/components/AppShell.tsx'), /\bsafe-px-4\b/);
   assert.match(read('src/components/AppShell.tsx'), /\bsafe-px-nav\b/);
-  assert.match(read('index.html'), /\bsafe-px-4\b/);
+  assert.doesNotMatch(read('index.html'), /<footer\b/i, 'index.html 不應在 #root 下方附加多餘頁尾區塊');
   // 天氣彈出面板在手機／平板靠左展開，避免溢出螢幕左側
   assert.match(read('src/components/WeatherWidget.tsx'), /\bleft-0\b[^\n]*\blg:right-0\b/);
 });
