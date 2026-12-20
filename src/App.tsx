@@ -563,6 +563,7 @@ export function App() {
           colorHex: d.colorHex,
           fit: d.fit,
           brand: d.brand,
+          ...(d.collaboration ? { collaboration: d.collaboration } : {}),
           size: d.size,
           material: d.material,
           location: d.location,

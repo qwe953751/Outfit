@@ -44,6 +44,7 @@ export interface IntakeFields {
   color: string | null;
   fit: string;
   brand: string;
+  collaboration?: string;
   size: string;
   material: string;
   location: string;
@@ -83,6 +84,7 @@ export interface WardrobeItem {
   colorHex: string;
   fit: string;
   brand: string;
+  collaboration?: string;
   size: string;
   material: string;
   location: string;

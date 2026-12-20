@@ -28,6 +28,7 @@ export interface NewItemDraft {
   colorHex: string;
   fit: string;
   brand: string;
+  collaboration: string;
   size: string;
   material: string;
   location: string;
@@ -64,6 +65,7 @@ const EMPTY_FORM: IntakeFields = {
   color: null,
   fit: '',
   brand: '',
+  collaboration: '',
   size: '',
   material: '',
   location: '',
@@ -110,6 +112,7 @@ function toDraft(form: IntakeFields, photos: ProcessedPhoto[]): NewItemDraft {
     colorHex: (form.color !== null && hexFromColorName(color)) || photoHex,
     fit: form.fit.trim(),
     brand: form.brand.trim(),
+    collaboration: (form.collaboration ?? '').trim(),
     size: form.size.trim(),
     material: form.material.trim(),
     location: form.location.trim(),
@@ -863,6 +866,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                     { key: 'fit', label: '版型', hint: '例：寬鬆、短版' },
                     { key: 'size', label: '尺寸', hint: '' },
                     { key: 'brand', label: '品牌', hint: '' },
+                    { key: 'collaboration', label: '聯名', hint: '例：McGREGOR COLLECTION' },
                     { key: 'location', label: '收納位置', hint: '' },
                   ] as const
                 ).map((f) => (
@@ -871,7 +875,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                       {f.label}
                     </span>
                     <input
-                      value={form[f.key]}
+                      value={form[f.key] ?? ''}
                       onChange={(e) => setForm({ ...form, [f.key]: e.target.value })}
                       placeholder={f.hint}
                       className={FIELD}
@@ -885,7 +889,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                     <option>可穿</option><option>清洗中</option><option>收納中</option>
                   </select>
                 </label>
-                <label>
+                <label className="sm:col-span-2">
                   <span className="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
                     官網連結
                   </span>

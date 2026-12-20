@@ -110,7 +110,7 @@ export const ItemDetailModal: React.FC<{
 
   const saveDraft = async () => {
     if (!draft?.name?.trim()) return;
-    const { tagText, officialUrl, ...fields } = draft;
+    const { tagText, officialUrl, collaboration, ...fields } = draft;
     let normalizedUrl: string;
     try {
       normalizedUrl = normalizeWebUrl(officialUrl ?? '', '官網連結');
@@ -122,20 +122,28 @@ export const ItemDetailModal: React.FC<{
     if (await commitPatch({
       ...fields,
       name: draft.name.trim(),
+      collaboration: (collaboration ?? '').trim() || undefined,
       officialUrl: normalizedUrl || undefined,
       colorHex: (colorChanged && hexFromColorName(fields.color || '')) || item.colorHex,
       tags: tagText.split(/[,，、\s]+/).filter(Boolean),
     })) setDraft(null);
   };
 
-  const textFields: { key: 'color' | 'fit' | 'size' | 'material' | 'brand' | 'location'; label: string }[] = [
+  const textFields: {
+    key: 'color' | 'fit' | 'size' | 'material' | 'brand' | 'collaboration' | 'location';
+    label: string;
+    hint?: string;
+    full?: boolean;
+  }[] = [
     { key: 'color', label: '顏色' },
     { key: 'fit', label: '版型' },
     { key: 'size', label: '尺寸' },
     { key: 'material', label: '材質' },
     { key: 'brand', label: '品牌' },
-    { key: 'location', label: '收納位置' },
+    { key: 'collaboration', label: '聯名', hint: '例：McGREGOR COLLECTION' },
+    { key: 'location', label: '收納位置', full: true },
   ];
+  const brandLine = [item.brand, item.collaboration].filter(Boolean).join(' × ');
 
   return (
     <div
@@ -149,7 +157,7 @@ export const ItemDetailModal: React.FC<{
         <div className="close-header mb-4 border-b border-[var(--border-subtle)] pb-3">
           <div className="close-header-body">
             <div className="ui-mono text-[11px] text-[var(--accent)]">
-              {[item.itemId, item.category, item.brand].filter(Boolean).join(' · ')}
+              {[item.itemId, item.category, brandLine].filter(Boolean).join(' · ')}
             </div>
             <h2 className="ui-display text-lg font-semibold sm:text-xl">{item.name}</h2>
           </div>
@@ -273,11 +281,12 @@ export const ItemDetailModal: React.FC<{
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
                   {textFields.map((f) => (
-                    <label key={f.key} className="block">
+                    <label key={f.key} className={f.full ? 'col-span-2 block' : 'block'}>
                       <span className="mb-1 block text-[10px] text-[var(--text-muted)]">{f.label}</span>
                       <input
                         value={draft[f.key] || ''}
                         onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
+                        placeholder={f.hint}
                         className={FIELD}
                       />
                     </label>
@@ -308,9 +317,7 @@ export const ItemDetailModal: React.FC<{
               <div className="space-y-3 text-xs">
                 <div className="grid grid-cols-2 gap-2.5">
                   {[
-                    ...textFields
-                      .filter((f) => f.key !== 'brand')
-                      .map((f) => ({ label: f.label, value: item[f.key] || '未填' })),
+                    ...textFields.map((f) => ({ label: f.label, value: item[f.key] || '未填' })),
                     { label: '實穿', value: `${item.wearCount} 次${item.lastWorn ? `（最近 ${item.lastWorn}）` : ''}` },
                   ].map((f) => (
                     <div
@@ -442,7 +449,7 @@ export const ItemDetailModal: React.FC<{
   );
 };
 
-const pickEditable = ({ name, category, color, fit, size, material, brand, location, officialUrl }: WardrobeItem) => ({
+const pickEditable = ({ name, category, color, fit, size, material, brand, collaboration, location, officialUrl }: WardrobeItem) => ({
   name,
   category,
   color,
@@ -450,6 +457,7 @@ const pickEditable = ({ name, category, color, fit, size, material, brand, locat
   size,
   material,
   brand,
+  collaboration: collaboration ?? '',
   location,
   officialUrl: officialUrl ?? '',
 });

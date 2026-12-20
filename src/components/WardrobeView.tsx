@@ -60,6 +60,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
   const [color, setColor] = useState('');
   const [fit, setFit] = useState('');
   const [brand, setBrand] = useState('');
+  const [collaboration, setCollaboration] = useState('');
   const [activeSelectionMode, setActiveSelectionMode] = useState<SelectionRole>('must');
 
   const isMobile = device === 'mobile';
@@ -76,6 +77,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
       color: wardrobeFilterOptions(items, 'color'),
       fit: wardrobeFilterOptions(items, 'fit'),
       brand: wardrobeFilterOptions(items, 'brand'),
+      collaboration: wardrobeFilterOptions(items, 'collaboration'),
     }),
     [items]
   );
@@ -83,6 +85,8 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
   const activeColor = color && facetOptions.color.includes(color) ? color : '';
   const activeFit = fit && facetOptions.fit.includes(fit) ? fit : '';
   const activeBrand = brand && facetOptions.brand.includes(brand) ? brand : '';
+  const activeCollaboration =
+    collaboration && facetOptions.collaboration.includes(collaboration) ? collaboration : '';
 
   const filteredItems = useMemo(
     () =>
@@ -93,8 +97,9 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
         color: activeColor,
         fit: activeFit,
         brand: activeBrand,
+        collaboration: activeCollaboration,
       }),
-    [items, selectedCategories, statusFilter, query, activeColor, activeFit, activeBrand]
+    [items, selectedCategories, statusFilter, query, activeColor, activeFit, activeBrand, activeCollaboration]
   );
 
   const constraintMap = useMemo(() => {
@@ -169,7 +174,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜尋品名、顏色、品牌或編號（如 ITM-0001）..."
+              placeholder="搜尋品名、顏色、品牌、聯名或編號（如 ITM-0001）..."
               className="ui-pill w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-2 pl-9 pr-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
             />
             {query && (
@@ -211,6 +216,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
             { key: 'color', label: '顏色', value: activeColor, set: setColor },
             { key: 'fit', label: '版型', value: activeFit, set: setFit },
             { key: 'brand', label: '品牌', value: activeBrand, set: setBrand },
+            { key: 'collaboration', label: '聯名', value: activeCollaboration, set: setCollaboration },
           ] as const).map(({ key, label, value, set }) => (
             <select
               key={key}
@@ -423,7 +429,7 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="ui-mono text-[10px] text-[var(--text-muted)]">
-                      {[item.itemId, item.brand].filter(Boolean).join(' · ')}
+                      {[item.itemId, [item.brand, item.collaboration].filter(Boolean).join(' × ')].filter(Boolean).join(' · ')}
                     </span>
                     <span
                       className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/15"

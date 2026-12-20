@@ -287,33 +287,50 @@ test('刪除單品照片：可刪副圖與主圖（自動遞補新主圖）、�
   assert.equal(isDemoItem(withExtra), false);
 });
 
-test('衣櫃篩選：可依品牌、顏色、版型、類別、可穿狀態與關鍵字組合篩選，並去除品牌空白與重複', () => {
+test('衣櫃篩選：可依品牌、聯名、顏色、版型、類別、可穿狀態與關鍵字組合篩選，並去除空白與重複', () => {
   const items = [
-    { ...userItem('ITM-0101', '羊毛大衣'), category: '外套', color: '黑色', fit: '寬鬆', brand: ' UNIQLO ', wearStatus: '可穿' },
-    { ...userItem('ITM-0102', '法蘭絨襯衫'), category: '上衣', color: '米白', fit: '合身', brand: 'UNIQLO', wearStatus: '可穿' },
-    { ...userItem('ITM-0103', '西裝寬褲'), category: '褲裙', color: '黑色', fit: '寬鬆', brand: 'COS', wearStatus: '清洗中' },
-    { ...userItem('ITM-0104', '素面帆布包'), category: '包', color: '米白', fit: '', brand: '   ', wearStatus: '可穿' },
+    { ...userItem('ITM-0101', '羊毛大衣'), category: '外套', color: '黑色', fit: '寬鬆', brand: ' UNIQLO ', collaboration: ' JWA ', wearStatus: '可穿' },
+    { ...userItem('ITM-0102', '法蘭絨襯衫'), category: '上衣', color: '米白', fit: '合身', brand: 'UNIQLO', collaboration: 'JWA', wearStatus: '可穿' },
+    { ...userItem('ITM-0103', '西裝寬褲'), category: '褲裙', color: '黑色', fit: '寬鬆', brand: "FREAK'S STORE", collaboration: 'McGREGOR COLLECTION', wearStatus: '清洗中' },
+    { ...userItem('ITM-0104', '素面帆布包'), category: '包', color: '米白', fit: '', brand: '   ', collaboration: '   ', wearStatus: '可穿' },
   ];
 
-  assert.deepEqual(wardrobeFilterOptions(items, 'brand'), ['COS', 'UNIQLO']);
+  assert.deepEqual(wardrobeFilterOptions(items, 'brand'), ["FREAK'S STORE", 'UNIQLO']);
+  assert.deepEqual(wardrobeFilterOptions(items, 'collaboration'), ['JWA', 'McGREGOR COLLECTION']);
   assert.deepEqual(wardrobeFilterOptions(items, 'color'), ['米白', '黑色']);
   assert.deepEqual(wardrobeFilterOptions(items, 'fit'), ['合身', '寬鬆']);
 
-  const base = { categories: [], status: '全部', query: '', color: '', fit: '', brand: '' };
+  const base = { categories: [], status: '全部', query: '', color: '', fit: '', brand: '', collaboration: '' };
   assert.deepEqual(
     filterWardrobeItems(items, { ...base, brand: 'UNIQLO' }).map((i) => i.itemId),
     ['ITM-0101', 'ITM-0102']
   );
   assert.deepEqual(
-    filterWardrobeItems(items, { ...base, brand: 'UNIQLO', color: '黑色', fit: '寬鬆' }).map((i) => i.itemId),
+    filterWardrobeItems(items, { ...base, collaboration: 'McGREGOR COLLECTION' }).map((i) => i.itemId),
+    ['ITM-0103']
+  );
+  assert.deepEqual(
+    filterWardrobeItems(items, { ...base, query: 'mcgregor' }).map((i) => i.itemId),
+    ['ITM-0103']
+  );
+  assert.deepEqual(
+    filterWardrobeItems(items, { ...base, brand: 'UNIQLO', collaboration: 'JWA', color: '黑色', fit: '寬鬆' }).map((i) => i.itemId),
     ['ITM-0101']
   );
   assert.deepEqual(
-    filterWardrobeItems(items, { ...base, brand: 'COS', status: '可穿' }).map((i) => i.itemId),
+    filterWardrobeItems(items, { ...base, brand: "FREAK'S STORE", status: '可穿' }).map((i) => i.itemId),
     []
   );
   assert.deepEqual(
-    filterWardrobeItems(items, { ...base, brand: 'COS', status: '清洗中', categories: ['褲裙'] }).map((i) => i.itemId),
+    filterWardrobeItems(items, { ...base, brand: "FREAK'S STORE", status: '清洗中', categories: ['褲裙'] }).map((i) => i.itemId),
     ['ITM-0103']
   );
+
+  // 示範卡填入聯名後不再視為未改動的示範卡
+  const ws = structuredClone(demoWorkspace());
+  ws.items[0].collaboration = 'McGREGOR COLLECTION';
+  assert.equal(isDemoItem(ws.items[0]), false);
+  assert.equal(itemMatchesQuery(ws.items[0], 'McGREGOR'), true);
+  const cleaned = removeDemoContent(ws);
+  assert.equal(cleaned.items.find((i) => i.itemId === ws.items[0].itemId)?.collaboration, 'McGREGOR COLLECTION');
 });

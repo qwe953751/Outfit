@@ -12,7 +12,7 @@ import type {
 
 /** 和 supabase/functions/outfit-sync/handler.js 的 TABLES 相同。第一欄是編號。 */
 export const COLUMNS = {
-  Items: ['item_id', 'name', 'category', 'color', 'color_hex', 'fit', 'brand', 'size', 'material', 'location', 'ownership_status', 'wear_status', 'main_photo_id', 'tags', 'wear_count', 'last_worn', 'feedback_json', 'official_url'],
+  Items: ['item_id', 'name', 'category', 'color', 'color_hex', 'fit', 'brand', 'size', 'material', 'location', 'ownership_status', 'wear_status', 'main_photo_id', 'tags', 'wear_count', 'last_worn', 'feedback_json', 'official_url', 'collaboration'],
   Inspirations: ['inspiration_id', 'title', 'source_name', 'source_url', 'tags', 'notes', 'main_photo_id', 'created_at', 'linked_outfit_count', 'occasion'],
   Photos: ['photo_id', 'entity_type', 'entity_id', 'photo_key', 'role', 'sort', 'original_filename', 'mime_type', 'drive_file_id', 'preview_file_id'],
   Outfits: ['outfit_id', 'title', 'occasion', 'created_at', 'source_group', 'inspiration_id', 'notes', 'wear_count', 'slots_json', 'feedback_json'],
@@ -170,6 +170,7 @@ export function toRows(ws: Workspace): RowSet {
       last_worn: i.lastWorn,
       feedback_json: feedbackText(i.feedback),
       official_url: i.officialUrl,
+      collaboration: i.collaboration,
     });
     addPhotos('item', i.itemId, i.photos);
   }
@@ -291,6 +292,7 @@ export function fromRows(rows: RowSet, prev: Workspace): Workspace {
       lastWorn: r.last_worn || undefined,
       feedback: parseFeedback(r.feedback_json),
       ...(r.official_url ? { officialUrl: r.official_url } : {}),
+      ...(r.collaboration ? { collaboration: r.collaboration } : {}),
     })
   );
   const inspirations = newest('Inspirations').map(

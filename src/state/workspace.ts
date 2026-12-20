@@ -147,12 +147,12 @@ export function removeItemPhoto(item: WardrobeItem, photoId: string): WardrobeIt
 }
 
 export function itemMatchesQuery(item: WardrobeItem, query: string): boolean {
-  const haystack = [item.name, item.itemId, item.category, item.color, item.fit, item.brand, item.location, item.officialUrl ?? '', ...item.tags]
+  const haystack = [item.name, item.itemId, item.category, item.color, item.fit, item.brand, item.collaboration ?? '', item.location, item.officialUrl ?? '', ...item.tags]
     .join(' ').toLowerCase();
   return query.trim().toLowerCase().split(/\s+/).every((word) => haystack.includes(word));
 }
 
-export type WardrobeFacetKey = 'color' | 'fit' | 'brand';
+export type WardrobeFacetKey = 'color' | 'fit' | 'brand' | 'collaboration';
 
 export interface WardrobeFilterCriteria {
   categories: CategoryType[];
@@ -161,6 +161,7 @@ export interface WardrobeFilterCriteria {
   color: string;
   fit: string;
   brand: string;
+  collaboration?: string;
 }
 
 export function wardrobeFilterOptions(items: WardrobeItem[], key: WardrobeFacetKey): string[] {
@@ -176,6 +177,7 @@ export function filterWardrobeItems(items: WardrobeItem[], criteria: WardrobeFil
   const color = criteria.color.trim();
   const fit = criteria.fit.trim();
   const brand = criteria.brand.trim();
+  const collaboration = (criteria.collaboration ?? '').trim();
   return items.filter((item) => {
     if (criteria.categories.length > 0 && !criteria.categories.includes(item.category)) {
       return false;
@@ -186,6 +188,7 @@ export function filterWardrobeItems(items: WardrobeItem[], criteria: WardrobeFil
     if (color && (item.color ?? '').trim() !== color) return false;
     if (fit && (item.fit ?? '').trim() !== fit) return false;
     if (brand && (item.brand ?? '').trim() !== brand) return false;
+    if (collaboration && (item.collaboration ?? '').trim() !== collaboration) return false;
     return itemMatchesQuery(item, criteria.query);
   });
 }
@@ -202,6 +205,7 @@ export function isDemoItem(item: WardrobeItem): boolean {
   const seed = DEMO_ITEMS.get(item.itemId);
   const fields = ['name', 'category', 'color', 'colorHex', 'fit', 'brand', 'size', 'material', 'location', 'wearStatus', 'mainPhotoId'] as const;
   return Boolean(seed && fields.every((key) => seed[key] === item[key]) &&
+    (seed.collaboration ?? '') === (item.collaboration ?? '') &&
     (seed.officialUrl ?? '') === (item.officialUrl ?? '') &&
     seed.tags.join() === item.tags.join() && !item.feedback &&
     seed.photos.length === item.photos.length &&
