@@ -567,6 +567,7 @@ export function App() {
           fit: d.fit,
           brand: d.brand,
           ...(d.collaboration ? { collaboration: d.collaboration } : {}),
+          ...(d.productCode ? { productCode: d.productCode } : {}),
           size: d.size,
           material: d.material,
           location: d.location,

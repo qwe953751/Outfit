@@ -35,6 +35,7 @@ export interface NewItemDraft {
   fit: string;
   brand: string;
   collaboration: string;
+  productCode: string;
   size: string;
   material: string;
   location: string;
@@ -74,6 +75,7 @@ const EMPTY_FORM: IntakeFields = {
   fit: '',
   brand: '',
   collaboration: '',
+  productCode: '',
   size: '',
   material: '',
   location: '',
@@ -121,6 +123,7 @@ function toDraft(form: IntakeFields, photos: ProcessedPhoto[]): NewItemDraft {
     fit: form.fit.trim(),
     brand: form.brand.trim(),
     collaboration: (form.collaboration ?? '').trim(),
+    productCode: (form.productCode ?? '').trim(),
     size: form.size.trim(),
     material: form.material.trim(),
     location: form.location.trim(),
@@ -1060,6 +1063,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                     { key: 'size', label: '尺寸', hint: '' },
                     { key: 'brand', label: '品牌', hint: '' },
                     { key: 'collaboration', label: '聯名', hint: '例：McGREGOR COLLECTION' },
+                    { key: 'productCode', label: '貨號', hint: '例：479616 或 241-479616(54-31)' },
                     { key: 'location', label: '收納位置', hint: '' },
                   ] as const
                 ).map((f) => (

@@ -45,6 +45,7 @@ export interface IntakeFields {
   fit: string;
   brand: string;
   collaboration?: string;
+  productCode?: string;
   size: string;
   material: string;
   location: string;
@@ -85,6 +86,7 @@ export interface WardrobeItem {
   fit: string;
   brand: string;
   collaboration?: string;
+  productCode?: string;
   size: string;
   material: string;
   location: string;

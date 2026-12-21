@@ -131,7 +131,7 @@ export const ItemDetailModal: React.FC<{
 
   const saveDraft = async () => {
     if (!draft?.name?.trim()) return;
-    const { tagText, officialUrl, collaboration, ...fields } = draft;
+    const { tagText, officialUrl, collaboration, productCode, ...fields } = draft;
     let normalizedUrl: string;
     try {
       normalizedUrl = normalizeWebUrl(officialUrl ?? '', '官網連結');
@@ -144,6 +144,7 @@ export const ItemDetailModal: React.FC<{
       ...fields,
       name: draft.name.trim(),
       collaboration: (collaboration ?? '').trim() || undefined,
+      productCode: (productCode ?? '').trim() || undefined,
       officialUrl: normalizedUrl || undefined,
       colorHex: (colorChanged && hexFromColorName(fields.color || '')) || item.colorHex,
       tags: tagText.split(/[,，、\s]+/).filter(Boolean),
@@ -151,7 +152,7 @@ export const ItemDetailModal: React.FC<{
   };
 
   const textFields: {
-    key: 'color' | 'fit' | 'size' | 'material' | 'brand' | 'collaboration' | 'location';
+    key: 'color' | 'fit' | 'size' | 'material' | 'brand' | 'collaboration' | 'productCode' | 'location';
     label: string;
     hint?: string;
     full?: boolean;
@@ -162,7 +163,8 @@ export const ItemDetailModal: React.FC<{
     { key: 'material', label: '材質' },
     { key: 'brand', label: '品牌' },
     { key: 'collaboration', label: '聯名', hint: '例：McGREGOR COLLECTION' },
-    { key: 'location', label: '收納位置', full: true },
+    { key: 'productCode', label: '貨號', hint: '例：479616 或 241-479616(54-31)' },
+    { key: 'location', label: '收納位置' },
   ];
   const brandLine = [item.brand, item.collaboration].filter(Boolean).join(' × ');
 
@@ -369,15 +371,15 @@ export const ItemDetailModal: React.FC<{
               <div className="space-y-3 text-xs">
                 <div className="grid grid-cols-2 gap-2.5">
                   {[
-                    ...textFields.map((f) => ({ label: f.label, value: item[f.key] || '未填' })),
-                    { label: '實穿', value: `${item.wearCount} 次${item.lastWorn ? `（最近 ${item.lastWorn}）` : ''}` },
+                    ...textFields.map((f) => ({ label: f.label, value: item[f.key] || '未填', full: false })),
+                    { label: '實穿', value: `${item.wearCount} 次${item.lastWorn ? `（最近 ${item.lastWorn}）` : ''}`, full: true },
                   ].map((f) => (
                     <div
                       key={f.label}
-                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5"
+                      className={`${f.full ? 'col-span-2 ' : ''}rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5`}
                     >
                       <div className="text-[10px] text-[var(--text-muted)]">{f.label}</div>
-                      <div className="mt-0.5 font-medium text-[var(--text-primary)]">{f.value}</div>
+                      <div className="mt-0.5 break-words font-medium text-[var(--text-primary)]">{f.value}</div>
                     </div>
                   ))}
                   <div className="col-span-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5">
@@ -501,7 +503,7 @@ export const ItemDetailModal: React.FC<{
   );
 };
 
-const pickEditable = ({ name, category, color, fit, size, material, brand, collaboration, location, officialUrl }: WardrobeItem) => ({
+const pickEditable = ({ name, category, color, fit, size, material, brand, collaboration, productCode, location, officialUrl }: WardrobeItem) => ({
   name,
   category,
   color,
@@ -510,6 +512,7 @@ const pickEditable = ({ name, category, color, fit, size, material, brand, colla
   material,
   brand,
   collaboration: collaboration ?? '',
+  productCode: productCode ?? '',
   location,
   officialUrl: officialUrl ?? '',
 });

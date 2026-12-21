@@ -147,7 +147,7 @@ export function removeItemPhoto(item: WardrobeItem, photoId: string): WardrobeIt
 }
 
 export function itemMatchesQuery(item: WardrobeItem, query: string): boolean {
-  const haystack = [item.name, item.itemId, item.category, item.color, item.fit, item.brand, item.collaboration ?? '', item.location, item.officialUrl ?? '', ...item.tags]
+  const haystack = [item.name, item.itemId, item.category, item.color, item.fit, item.brand, item.collaboration ?? '', item.productCode ?? '', item.location, item.officialUrl ?? '', ...item.tags]
     .join(' ').toLowerCase();
   return query.trim().toLowerCase().split(/\s+/).every((word) => haystack.includes(word));
 }
@@ -206,6 +206,7 @@ export function isDemoItem(item: WardrobeItem): boolean {
   const fields = ['name', 'category', 'color', 'colorHex', 'fit', 'brand', 'size', 'material', 'location', 'wearStatus', 'mainPhotoId'] as const;
   return Boolean(seed && fields.every((key) => seed[key] === item[key]) &&
     (seed.collaboration ?? '') === (item.collaboration ?? '') &&
+    (seed.productCode ?? '') === (item.productCode ?? '') &&
     (seed.officialUrl ?? '') === (item.officialUrl ?? '') &&
     seed.tags.join() === item.tags.join() && !item.feedback &&
     seed.photos.length === item.photos.length &&

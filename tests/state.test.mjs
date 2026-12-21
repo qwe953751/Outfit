@@ -326,11 +326,18 @@ test('衣櫃篩選：可依品牌、聯名、顏色、版型、類別、可穿�
     ['ITM-0103']
   );
 
-  // 示範卡填入聯名後不再視為未改動的示範卡
+  // 示範卡填入聯名或貨號後不再視為未改動的示範卡，且關鍵字可搜尋貨號
   const ws = structuredClone(demoWorkspace());
   ws.items[0].collaboration = 'McGREGOR COLLECTION';
   assert.equal(isDemoItem(ws.items[0]), false);
   assert.equal(itemMatchesQuery(ws.items[0], 'McGREGOR'), true);
+  const ws2 = structuredClone(demoWorkspace());
+  ws2.items[0].productCode = '479616／標籤編號 241-479616(54-31)';
+  assert.equal(isDemoItem(ws2.items[0]), false);
+  assert.equal(itemMatchesQuery(ws2.items[0], '241-479616'), true);
+  assert.equal(itemMatchesQuery(ws2.items[0], '479616'), true);
   const cleaned = removeDemoContent(ws);
   assert.equal(cleaned.items.find((i) => i.itemId === ws.items[0].itemId)?.collaboration, 'McGREGOR COLLECTION');
+  const cleaned2 = removeDemoContent(ws2);
+  assert.equal(cleaned2.items.find((i) => i.itemId === ws2.items[0].itemId)?.productCode, '479616／標籤編號 241-479616(54-31)');
 });
