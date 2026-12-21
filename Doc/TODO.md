@@ -34,7 +34,7 @@
 - 拍照找衣只用同一張照片的變暗、裁切、旋轉版本測過（33/33 排第一），還沒用真的重拍照片測。
 - Worker 的裝置身分憑當輪租約經 Outfit 後端唯讀取預覽，只拿得到本輪清單裡的檔案。其他已配置的 Google 工作區以各自的檢視者身分直接呼叫 Drive API。Worker 核對預覽 SHA-256，Supabase 負責派工和租約。
 - 本機拍照找衣已支援手動框選單件與名稱／編號查找。拍照找衣的外部視覺模型、潮流查證仍待串接。「新對話」會清掉舊對話，保留並切換多個聊天主題待評估。
-- 單件入庫已接上共用任務佇列，主圖變更後交由 Mac Worker v8 用 Gemini 4 Hydrogen（Medium）搜尋已同步的衣櫃。搜尋最多列兩件，沒有相似單品時顯示訊息。待部署後在正式站以搜尋到、查無結果和補照各驗一次。
+- 單件入庫相似搜尋的網站與 Supabase 後端已發布。主圖變更後交由 Mac Worker v8 用 Gemini 4 Hydrogen（Medium）搜尋已同步的衣櫃，最多列兩件。待私人 Mac 載入 v8，並以正式帳號驗證相似單品、空結果和補照。發布證據見 [版本紀錄](版本紀錄.md)。
 
 ### 待部署及驗收
 - 派工已開啟。2026-12-20 22:42 正式站第一輪由私人 Mac 完成 GPT 與 Gemini，各附 2 張圖。CI 的 `SUPABASE_ACCESS_TOKEN` 仍缺 `edge_functions_secrets_write` 權限，`deploy-supabase.yml` 的 `worker=on`／`off` 不能用。要開關時由管理者在 Supabase 的 Edge Functions → Secrets 改 `OUTFIT_WORKER_ENABLED`。
