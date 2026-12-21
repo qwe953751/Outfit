@@ -104,14 +104,16 @@ test('入庫搜尋只派 Gemini，與聊天室並行，並在任務結束時清�
   assert.equal((await frank.similarityStatus(old)).job.state, 'error');
   await assert.rejects(frank.chatStatus(id), { code: 'worker_run' });
   await assert.rejects(frank.similarityStatus(chat.id), { code: 'worker_run' });
-  const macToken = await workers.mac.api.token();
-  const v7 = await b.raw({ action: 'chatDeviceOffers', version: 7 }, macToken);
-  assert.deepEqual(v7.offers.map((offer) => offer.model), ['gemini']);
-  const windows = await workers.windows.api.call('chatDeviceOffers');
-  assert.ok(windows.offers.every((offer) => offer.model !== 'similarity'));
+  // 常駐的 Windows 先接全部任務，Mac 只接手它沒做完的。換版期間 v8 照常領件，v7 拿不到入庫搜尋。
+  const windowsToken = await workers.windows.api.token();
+  const offered = async (version) => (await b.raw({ action: 'chatDeviceOffers', version }, windowsToken)).offers.map((offer) => offer.model).sort();
+  assert.deepEqual(await offered(7), ['gemini', 'gpt']);
+  assert.deepEqual(await offered(8), ['gemini', 'gpt', 'similarity']);
+  assert.deepEqual(await offered(WORKER_VERSION), ['gemini', 'gpt', 'similarity']);
+  assert.deepEqual((await workers.mac.api.call('chatDeviceOffers')).offers, []);
   const matches = [{ itemId: 'ITM-0', reason: '立領與門襟接近' }, { itemId: 'ITM-1', reason: '材質接近' }];
   const modelName = 'Gemini 4 Hydrogen (Medium)';
-  const found = await workers.mac.take('similarity', async (model, prompt, images) => {
+  const found = await workers.windows.take('similarity', async (model, prompt, images) => {
     assert.equal(model, 'similarity');
     assert.match(prompt, /附件 1 是這次上傳/);
     assert.match(prompt, /"index":2.*"entityId":"ITM-0"/);
@@ -131,11 +133,23 @@ test('入庫搜尋只派 Gemini，與聊天室並行，並在任務結束時清�
     [[matches[0], matches[0]], 'error'], [[{ itemId: 'OTHER-PROFILE', reason: '無效編號' }], 'error']]) {
     const probe = crypto.randomUUID();
     await frank.similarityStart(probe, image);
-    await workers.mac.take('similarity', async () => ({ modelName, result: { matches: matchRows } }));
+    // 不合格的結果改派 Mac 重做，兩台都不合格才結束。
+    for (const device of expected === 'ok' ? ['windows'] : ['windows', 'mac']) {
+      assert.ok(await workers[device].take('similarity', async () => ({ modelName, result: { matches: matchRows } })));
+    }
     const { job } = await frank.similarityStatus(probe);
     assert.equal(job.state, expected);
     if (expected === 'ok') assert.deepEqual(job.result.matches, []);
   }
+
+  // Windows 的 Gemini 失敗時改派 Mac，由 Mac 完成同一次搜尋。
+  const backup = crypto.randomUUID();
+  await frank.similarityStart(backup, image);
+  assert.equal((await workers.windows.take('similarity', async () => { throw new Error('CLI 中斷'); })).error, 'model_failed');
+  const moved = (await frank.similarityStatus(backup)).job;
+  assert.deepEqual([moved.device, moved.state], ['mac', 'queued']);
+  assert.ok(await workers.mac.take('similarity', async () => ({ modelName, result: { matches: [matches[0]] } })));
+  assert.deepEqual((await frank.similarityStatus(backup)).job.result.matches, [matches[0]]);
 });
 
 test('活動文字題零照片：先查證一次，兩個模型讀同一份資料，GPT 先出、共識晚到', async (t) => {
@@ -178,7 +192,7 @@ test('活動文字題零照片：先查證一次，兩個模型讀同一份資�
   assert.equal(site.messages[1].evidence.sources[0].url, seen[0]);
   assert.equal(site.proposals.length, 1);
   site = { ...site, selectedProposalId: site.proposals[0].proposalId };
-  assert.ok(await workers.mac.take('gemini', answer(look())));
+  assert.ok(await workers.windows.take('gemini', answer(look())));
   const shared = (prompt) => JSON.parse(prompt.split('\n').at(-1)).evidence;
   assert.equal(shared(prompts[0]).event, 'BABYMONSTER 台北場');
   assert.deepEqual(shared(prompts[0]), shared(prompts[1]));
@@ -230,11 +244,13 @@ test('Windows 離線由 Mac 接手；舊租約不能蓋掉結果；只換鞋的�
   let site = ask({ ...ws, constraints: [{ itemId: 'ITM-0', role: 'must' }, { itemId: 'ITM-1', role: 'must' }] }, '這兩件怎麼搭？');
   const { id } = site.workerChat.input;
   await frank.chatStart(site.workerChat.input);
-  const { offers: [offer] } = await workers.windows.api.call('chatDeviceOffers');
+  const offer = (await workers.windows.api.call('chatDeviceOffers')).offers.find((entry) => entry.model === 'gpt');
   const { claim } = await workers.windows.api.call('chatDeviceClaim', offer);
-  await db.query("update public.outfit_chat_jobs set wake_at = now() - interval '1 second' where run_id = $1 and model = 'gpt'", [id]);
+  // Windows 領了 GPT 後斷線，Gemini 也沒領。
+  await db.query("update public.outfit_chat_jobs set wake_at = now() - interval '1 second' where run_id = $1", [id]);
   // 網站查詢狀態時就會改派，不用等排程。
-  assert.deepEqual([(await frank.chatStatus(id)).gpt.device, (await frank.chatStatus(id)).gpt.state], ['mac', 'queued']);
+  const moved = await frank.chatStatus(id);
+  assert.deepEqual([moved.gpt.device, moved.gpt.state, moved.gemini.device, moved.gemini.state], ['mac', 'queued', 'mac', 'queued']);
   const slots = [{ slot: '上衣', itemId: 'ITM-0' }, { slot: '下身', itemId: 'ITM-1' }, { slot: '鞋履', itemId: '', garment: '樂福鞋', color: '黑', label: '黑色樂福鞋' }]
     .map((slot) => ({ garment: '', color: '', label: '', ...slot }));
   assert.ok(await workers.mac.take('gpt', async () => reply(slots, 'Mac 完成')));
@@ -311,9 +327,11 @@ test('裝置用私鑰登入、不需要密碼；沒列入清單、簽錯、過�
   assert.equal((await post({ action: 'chatDeviceOffers', version: WORKER_VERSION })).error, 'auth');
 });
 
-test('Windows 沒登記金鑰時，查證和 GPT 直接派給 Mac，不用等 Windows 逾時', async (t) => {
+test('Windows 沒登記金鑰時，查證、GPT、Gemini 和入庫搜尋都直接派給 Mac，不用等 Windows 逾時', async (t) => {
   const { state, frank, ws, workers } = await setup(t);
+  const image = Buffer.from('ffd8ff01', 'hex').toString('base64');
   state.deviceKeys.windows = '';
+  assert.equal((await frank.similarityStart(crypto.randomUUID(), image)).job.device, 'mac');
   const { input } = ask(ws, '去 BABYMONSTER 台灣演唱會怎麼穿？').workerChat;
   assert.equal((await frank.chatStart(input)).research.device, 'mac');
   assert.ok(await workers.mac.take('research', async () => ({ modelName: 'test-search', seen: [],
@@ -326,8 +344,10 @@ test('Windows 沒登記金鑰時，查證和 GPT 直接派給 Mac，不用等 Wi
   assert.ok(await workers.mac.take('gemini', async () => reply(look())));
   assert.equal(chatFinished(await frank.chatStatus(input.id)), true);
 
-  // 登記之後恢復 Windows 優先。
+  // 登記之後恢復 Windows 優先，Gemini 和入庫搜尋也一樣。
   state.deviceKeys.windows = 'registered';
   const { input: next } = ask(ws, '今天怎麼穿？').workerChat;
-  assert.equal((await frank.chatStart(next)).gpt.device, 'windows');
+  const started = await frank.chatStart(next);
+  assert.deepEqual([started.gpt.device, started.gemini.device], ['windows', 'windows']);
+  assert.equal((await frank.similarityStart(crypto.randomUUID(), image)).job.device, 'windows');
 });

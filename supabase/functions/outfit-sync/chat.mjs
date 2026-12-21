@@ -162,6 +162,8 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
     if (typeof id !== 'string' || !ID.test(id)) throw fail('bad_request', '任務識別碼無效');
     return id;
   };
+  // Windows 沒有登記金鑰就不可能領件，所有任務直接派給 Mac，不用等它逾時。
+  const routed = (input) => deviceKeys?.windows === '' ? { ...input, firstDevice: 'mac' } : input;
   const getRun = async (id) => (await rows('runs', { id: eq(requireId(id)) }))[0];
   const getJobs = (id) => rows('jobs', { run_id: eq(id) });
   /** 一輪任務屬於送出時的帳號、試算表和照片位置。只同步紀錄的帳號沒有照片位置，rootId 是空字串。 */
@@ -183,8 +185,8 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
 
   function checkDevice(body, user) {
     enabled();
-    // v7 can keep running chat while the Mac is being updated. Only v8 can read similarity work.
-    if (body.version !== WORKER_VERSION && !(body.version === 7 && body.model !== 'similarity')) {
+    // 換版期間舊 Worker 照常領件：v8 只是不會在 Windows 接 Gemini，v7 不能讀入庫搜尋。
+    if (body.version !== WORKER_VERSION && body.version !== 8 && !(body.version === 7 && body.model !== 'similarity')) {
       throw fail('worker_version', 'Worker 版本不符，請更新至 v' + WORKER_VERSION);
     }
     return user.app_metadata.outfit_worker_device;
@@ -232,9 +234,9 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
       const sheet = sheetAccess(ctx);
       const book = await readBook(sheet.id, sheet.token);
       const input = buildSimilarityInput(body, book.tables,
-        workspace?.transport === 'edge' || Boolean(workspace?.viewers.mac), fail);
+        workspace?.transport === 'edge' || Boolean(workspace?.viewers.windows || workspace?.viewers.mac), fail);
       if (!input.items.length) throw fail('empty_closet', '雲端衣櫃還沒有可搜尋的單品');
-      if (!(await rpc('enqueue', { p_id: id, p_owner: user.id, p_sheet: sheetId, p_root: rootId, p_input: input }))) {
+      if (!(await rpc('enqueue', { p_id: id, p_owner: user.id, p_sheet: sheetId, p_root: rootId, p_input: routed(input) }))) {
         throw fail('worker_busy', '另一個分頁正在啟動搜尋，請再試一次');
       }
       return status(await getRun(id));
@@ -262,9 +264,7 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
       const sheet = sheetAccess(ctx);
       const book = await readBook(sheet.id, sheet.token);
       const input = buildChatInput(body, book.tables, fail);
-      // Windows 沒有登記金鑰就不可能領件，查證和 GPT 直接派給 Mac，不用等它逾時。
-      const queued = deviceKeys?.windows === '' ? { ...input, firstDevice: 'mac' } : input;
-      if (!(await rpc('enqueue', { p_id: id, p_owner: user.id, p_sheet: sheetId, p_root: rootId, p_input: queued }))) {
+      if (!(await rpc('enqueue', { p_id: id, p_owner: user.id, p_sheet: sheetId, p_root: rootId, p_input: routed(input) }))) {
         throw fail('worker_busy', '此帳號已有一輪穿搭任務，請等它完成再送出');
       }
       return status(await getRun(id));

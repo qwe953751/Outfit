@@ -5,7 +5,7 @@ import { deviceLoginText } from './chat-contract.mjs';
  * 新裝置執行 `node worker/worker.mjs --device-key` 取得公鑰，填進來並部署後就能登入，不需要密碼。
  * 換掉或清空公鑰並部署，那台就不能再登入；已經登入的憑證最多一小時後失效。
  */
-export const DEVICE_KEYS = { mac: 'Lojr9YPAXrgnpsOUKm219g8_UNQZ0CJm30c6jkfU4XI', windows: '' };
+export const DEVICE_KEYS = { mac: 'Lojr9YPAXrgnpsOUKm219g8_UNQZ0CJm30c6jkfU4XI', windows: '18hTL-ThuM6cjgB6pcQVSElk-ph-71WP-11WVzCH4-0' };
 
 const LOGIN_WINDOW = 5 * 60_000;
 

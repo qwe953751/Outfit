@@ -1,4 +1,4 @@
-export const WORKER_VERSION = 8;
+export const WORKER_VERSION = 9;
 /** 網站和後端之間的聊天契約。網站看到後端支援這一版才派工，後端收到其他版本就請使用者重新整理。 */
 export const CHAT_CONTRACT = 2;
 export const isReaderUrl = (url) => typeof url === 'string' && /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url);

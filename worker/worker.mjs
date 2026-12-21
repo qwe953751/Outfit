@@ -433,16 +433,20 @@ export async function workOffer(api, offer, parent, processJob) {
 }
 
 const report = (message) => console.log('[Outfit Worker v' + WORKER_VERSION + '] ' + message);
-const ALLOWED = { windows: ['gpt', 'research'], mac: ['gpt', 'gemini', 'research', 'similarity'] };
+// 兩台都接全部任務，後端決定先派哪一台：常駐的 Windows 優先，Mac 接手它沒領、逾時或失敗的任務。
+const ALLOWED = { windows: ['gpt', 'gemini', 'research', 'similarity'], mac: ['gpt', 'gemini', 'research', 'similarity'] };
+/** 入庫搜尋和 Gemini 搭配共用同一個 Gemini 執行位，同一台一次只跑一件。 */
+const laneOf = (model) => model === 'similarity' ? 'gemini' : model;
 async function runWorker(device, api, signal, openReader) {
   const running = new Map();
   const allowed = ALLOWED[device];
+  const lanes = new Set(allowed.map(laneOf)).size;
   let loading = false;
   let listening = false;
   let connected = false;
   const handle = (offer) => {
     if (!offer || signal.aborted || !allowed.includes(offer.model)) return;
-    const lane = offer.model === 'similarity' ? 'gemini' : offer.model;
+    const lane = laneOf(offer.model);
     if (running.has(lane)) return;
     const handoff = workOffer(api, offer, signal, (model, claim, jobSignal) =>
       model === 'research' ? processResearch(claim, jobSignal) : processClaim(model, claim, jobSignal, { openReader }))
@@ -455,7 +459,7 @@ async function runWorker(device, api, signal, openReader) {
     running.set(lane, handoff);
   };
   const check = async () => {
-    if (loading || signal.aborted || running.size === allowed.length) return;
+    if (loading || signal.aborted || running.size === lanes) return;
     loading = true;
     try {
       const { offers } = await api.call('chatDeviceOffers');
