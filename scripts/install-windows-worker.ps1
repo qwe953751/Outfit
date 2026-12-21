@@ -192,19 +192,24 @@ Register-ScheduledTask -TaskName $TaskName -Description 'Outfit 聊天室與入�
 Start-ScheduledTask -TaskName $TaskName
 
 # 以 Worker 自己印的啟動訊息為準，「排程執行中」不代表是新版。
+# 用字串比對，不用 -like：版本字首的方括號在 -like 裡是萬用字元，會把連上的訊息判成失敗。
+# 啟動時偶爾先斷線一次，所以等滿時限都沒連上，才拿最後一筆「等候派工：原因」回報。
 $prefix = $Version.Substring(0, $Version.IndexOf(']') + 1)
 $line = $null
+$waiting = $null
 for ($i = 0; $i -lt 40 -and -not $line; $i++) {
     Start-Sleep -Seconds 1
     $log = Get-ChildItem -LiteralPath $LogDir -Filter 'chat-worker-*.out.log' -ErrorAction SilentlyContinue |
         Where-Object { $_.LastWriteTime -ge $started.AddSeconds(-2) } | Sort-Object LastWriteTime | Select-Object -Last 1
     if (-not $log) { continue }
-    $text = Read-Shared $log.FullName
-    if ($text -match '(?m)^(.*(?:已連上後端|等候派工：).*)$') { $line = $Matches[1] }
+    foreach ($row in ((Read-Shared $log.FullName) -split "`r?`n")) {
+        if ($row.StartsWith($prefix) -and $row.Contains('已連上後端')) { $line = $row; break }
+        if ($row.Contains('等候派工：')) { $waiting = $row }
+    }
+}
+if (-not $line -and $waiting) {
+    Stop-Install "背景服務已啟動但還不能領件：$waiting。device_auth 代表後端還沒部署含這台公鑰的版本"
 }
 if (-not $line) { Stop-Install "沒有看到 $prefix 的啟動與連線訊息，請查看 $LogDir 最新的 chat-worker-*.log" }
-if ($line -notlike "$prefix*已連上後端*") {
-    Stop-Install "背景服務已啟動但還不能領件：$line。device_auth 代表後端還沒部署含這台公鑰的版本"
-}
 Say "背景服務已啟動：$line"
 Say "記錄檔 $($log.FullName)"
