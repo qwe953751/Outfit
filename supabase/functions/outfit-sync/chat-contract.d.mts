@@ -13,6 +13,8 @@ export const MAX_PHOTOS: number;
 export const MAX_PROMPT: number;
 export const MAX_STYLE_PROMPT: number;
 export const MAX_LABEL: number;
+export const MAX_SIMILAR_ITEMS: number;
+export const MAX_QUERY_IMAGE: number;
 export const SLOT_CATEGORIES: Record<SlotName, string[]>;
 export const GARMENTS: Record<SlotName, string[]>;
 export const GARMENT_COLORS: Record<string, string>;

@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { WORKER_VERSION } from '../supabase/functions/outfit-sync/chat-contract.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const workflowText = () => readFileSync(join(root, '.github/workflows/deploy-supabase.yml'), 'utf8').replaceAll('\r\n', '\n');
+const shellPath = (directory) => directory.replaceAll('\\', '/');
 const temporary = (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'outfit-deploy-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -16,25 +18,27 @@ const temporary = (t) => {
 };
 
 test('部署 workflow 把全部 migration 依檔名順序合成同一次查詢', (t) => {
-  const workflow = readFileSync(join(root, '.github/workflows/deploy-supabase.yml'), 'utf8');
+  const workflow = workflowText();
   const step = workflow.split('- name: 套用 Outfit 聊天任務 migration')[1].split('\n      - name:')[0];
   const script = step.split('run: |\n')[1].replace(/^ {10}/gm, '');
   const bin = temporary(t);
   writeFileSync(join(bin, 'curl'), '#!/bin/sh\nfor a in "$@"; do case "$a" in @*) cat "${a#@}";; esac; done\n');
   chmodSync(join(bin, 'curl'), 0o755);
-  const sent = execFileSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
-    cwd: root, encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, RUNNER_TEMP: bin, PROJECT_REF: 'ref', SUPABASE_ACCESS_TOKEN: 'x' },
+  const run = 'curl() { bash "$RUNNER_TEMP/curl" "$@"; }\n' + script;
+  const sent = execFileSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', run], {
+    cwd: root, encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: shellPath(bin), PROJECT_REF: 'ref', SUPABASE_ACCESS_TOKEN: 'x' },
   });
   const folder = join(root, 'supabase/migrations');
   const files = readdirSync(folder).sort();
   assert.ok(files.length >= 2);
-  assert.equal(JSON.parse(sent).query, files.map((name) => readFileSync(join(folder, name), 'utf8')).join(''));
+  assert.equal(JSON.parse(sent).query.replaceAll('\r\n', '\n'),
+    files.map((name) => readFileSync(join(folder, name), 'utf8').replaceAll('\r\n', '\n')).join(''));
   // 資料庫要先有新的欄位和函式，才換上會用到它們的後端。
   assert.ok(workflow.indexOf('套用 Outfit 聊天任務 migration') < workflow.indexOf('name: 部署 outfit-sync'));
 });
 
 test('派工開關只在指定時才改，而且在後端部署之後', (t) => {
-  const workflow = readFileSync(join(root, '.github/workflows/deploy-supabase.yml'), 'utf8');
+  const workflow = workflowText();
   assert.match(workflow, /worker:[\s\S]*?default: keep/);
   const step = workflow.split('- name: 切換訂閱 Worker 派工')[1].split('\n      - name:')[0];
   assert.match(step, /if: inputs\.worker == 'on' \|\| inputs\.worker == 'off'/);
@@ -42,9 +46,10 @@ test('派工開關只在指定時才改，而且在後端部署之後', (t) => {
   const bin = temporary(t);
   writeFileSync(join(bin, 'supabase'), '#!/bin/sh\necho "$@"\n');
   chmodSync(join(bin, 'supabase'), 0o755);
+  const run = 'supabase() { bash "$OUTFIT_TEST_BIN/supabase" "$@"; }\n' + step.split('run: |\n')[1].replace(/^ {10}/gm, '');
   for (const [worker, value] of [['on', 'true'], ['off', 'false']]) {
-    const sent = execFileSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.split('run: |\n')[1].replace(/^ {10}/gm, '')], {
-      encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, PROJECT_REF: 'ref', WORKER: worker } });
+    const sent = execFileSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', run], {
+      encoding: 'utf8', env: { ...process.env, OUTFIT_TEST_BIN: shellPath(bin), PROJECT_REF: 'ref', WORKER: worker } });
     assert.equal(sent.trim(), 'secrets set OUTFIT_WORKER_ENABLED=' + value + ' --project-ref ref');
   }
 });

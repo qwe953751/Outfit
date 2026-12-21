@@ -1,10 +1,10 @@
 import {
-  CHAT_CONTRACT, MAX_LABEL, MAX_PHOTOS, MAX_PROMPT, MAX_STYLE_PROMPT, WORKER_VERSION, consensusIndices,
-  isDriveId, isPhotoHash, mentionsEvent, normalizeEvidence, validateResult, validateSlots,
+  CHAT_CONTRACT, MAX_LABEL, MAX_PHOTOS, MAX_PROMPT, MAX_QUERY_IMAGE, MAX_STYLE_PROMPT, WORKER_VERSION, consensusIndices,
+  isDriveId, isPhotoHash, mentionsEvent, normalizeEvidence, validateResult, validateSimilarity, validateSlots,
 } from './chat-contract.mjs';
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MODELS = ['gpt', 'gemini', 'research'];
+const MODELS = ['gpt', 'gemini', 'research', 'similarity'];
 const DEVICE_ACTIONS = ['chatDeviceOffers', 'chatDeviceClaim', 'chatDeviceRenew', 'chatDeviceFinish', 'chatDevicePhotoRead'];
 const list = (value) => Array.isArray(value) ? value : [];
 const str = (value, length) => typeof value === 'string' ? value.trim().slice(0, length) : '';
@@ -17,6 +17,7 @@ const retryable = {
   model_timeout: '模型在時間內沒有完成',
   model_failed: '模型執行失敗，可重新送出',
   model_invalid: '模型回覆未通過衣櫃與搭配限制核對',
+  model_unavailable: 'Worker 的訂閱目前無法使用指定的模型或推理強度',
   photo_invalid: 'Drive 預覽圖讀取失敗或雜湊不符，請同步或補齊照片，也可以改用文字條件',
   photo_limit: '本輪照片超過模型輸入上限，請縮小選取範圍',
   drive_auth: 'Worker 無法以檢視者身分讀取 Outfit 專用 Google 工作區',
@@ -34,6 +35,28 @@ export function manifestOf(tables, itemIds, inspirationId) {
     id: row.photo_id, entityType: row.entity_type, entityId: row.entity_id, role: row.role,
     fileId: row.preview_file_id, hash: row.photo_key,
   })).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function buildSimilarityInput(body, tables, withPreviews, fail) {
+  const image = body.image;
+  // The browser sends a JPEG preview made from the upload, without the original file or its metadata.
+  if (typeof image !== 'string' || image.length > MAX_QUERY_IMAGE || image.length % 4 !== 0 ||
+      !/^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(image)) {
+    throw fail('photo_invalid', '搜尋用照片無法讀取，請重新選擇照片');
+  }
+  const items = (tables.Items ?? []).filter((row) => row.item_id).map((row) => fields(row, [
+    'item_id', 'name', 'category', 'color', 'fit', 'material', 'brand', 'tags',
+  ]));
+  const mainIds = new Map((tables.Items ?? []).map((row) => [row.item_id, row.main_photo_id]));
+  const byItem = new Map();
+  const available = withPreviews ? manifestOf(tables, [...mainIds.keys()]) : [];
+  for (const photo of available) {
+    if (!isDriveId(photo.fileId) || !isPhotoHash(photo.hash)) continue;
+    if (!byItem.has(photo.entityId) || photo.id === mainIds.get(photo.entityId)) byItem.set(photo.entityId, photo);
+  }
+  const photos = [...byItem.values()];
+  if (photos.length >= MAX_PHOTOS) throw fail('photo_limit', '這次搜尋的照片超過 500 張上限');
+  return { kind: 'similarity', image, items, photos };
 }
 
 const photoKey = (photos) => JSON.stringify(photos.map((photo) =>
@@ -160,7 +183,10 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
 
   function checkDevice(body, user) {
     enabled();
-    if (body.version !== WORKER_VERSION) throw fail('worker_version', 'Worker 版本不符，請更新至 v' + WORKER_VERSION);
+    // v7 can keep running chat while the Mac is being updated. Only v8 can read similarity work.
+    if (body.version !== WORKER_VERSION && !(body.version === 7 && body.model !== 'similarity')) {
+      throw fail('worker_version', 'Worker 版本不符，請更新至 v' + WORKER_VERSION);
+    }
     return user.app_metadata.outfit_worker_device;
   }
   const transition = (action, id, model, device, key, extra) => rpc('transition', {
@@ -181,6 +207,7 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
       const job = jobs.find((entry) => entry.model === model);
       return job ? { state: job.state, device: job.device, error: job.error, result: job.result } : null;
     };
+    if (run.input.kind === 'similarity') return { id: run.id, job: visible('similarity') };
     const gpt = visible('gpt');
     const gemini = visible('gemini');
     const consensus = gpt?.result && gemini?.result
@@ -194,6 +221,32 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
   }
 
   return {
+    async similarityStart(body, ctx) {
+      enabled();
+      const { user } = ctx;
+      const { workspace, sheetId, rootId } = binding(user);
+      if (!sheetId) throw fail('worker_google', '請先在「Google 雲端」綁定試算表');
+      const id = requireId(body.id);
+      const existing = await getRun(id);
+      if (belongs(existing, user) && existing.input.kind === 'similarity') return status(existing);
+      const sheet = sheetAccess(ctx);
+      const book = await readBook(sheet.id, sheet.token);
+      const input = buildSimilarityInput(body, book.tables,
+        workspace?.transport === 'edge' || Boolean(workspace?.viewers.mac), fail);
+      if (!input.items.length) throw fail('empty_closet', '雲端衣櫃還沒有可搜尋的單品');
+      if (!(await rpc('enqueue', { p_id: id, p_owner: user.id, p_sheet: sheetId, p_root: rootId, p_input: input }))) {
+        throw fail('worker_busy', '另一個分頁正在啟動搜尋，請再試一次');
+      }
+      return status(await getRun(id));
+    },
+
+    async similarityStatus(body, { user }) {
+      enabled();
+      const run = await getRun(body.id);
+      if (!belongs(run, user) || run.input.kind !== 'similarity') throw fail('worker_run', '這次搜尋已過期或無法讀取');
+      return status(run);
+    },
+
     async chatStart(body, ctx) {
       enabled();
       const { user } = ctx;
@@ -201,7 +254,7 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
       if (!sheetId) throw fail('worker_google', '請先在「Google 雲端」綁定試算表，再送出穿搭問題');
       const id = requireId(body.id);
       const existing = await getRun(id);
-      if (belongs(existing, user)) return status(existing);
+      if (belongs(existing, user) && existing.input.kind !== 'similarity') return status(existing);
       if (list(body.photos).length &&
           (!workspace || (workspace.transport !== 'edge' && (!workspace.viewers.windows || !workspace.viewers.mac)))) {
         throw fail('worker_google', '這輪有附照片。請先在「Google 雲端」授權照片，或改用文字條件送出');
@@ -220,7 +273,7 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
     async chatStatus(body, { user }) {
       enabled();
       const run = await getRun(body.id);
-      if (!belongs(run, user)) throw fail('worker_run', '這輪任務已過期或無法讀取');
+      if (!belongs(run, user) || run.input.kind === 'similarity') throw fail('worker_run', '這輪任務已過期或無法讀取');
       return status(run);
     },
 
@@ -228,6 +281,7 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
       const device = checkDevice(body, user);
       const jobs = await rows('jobs', {
         device: eq(device), state: eq('queued'), wake_at: 'gt.' + new Date().toISOString(),
+        ...(body.version === 7 ? { model: 'neq.similarity' } : {}),
         select: 'run_id,model,offer', order: 'wake_at', limit: '20',
       });
       return { offers: jobs.map((job) => ({ runId: job.run_id, model: job.model, offer: job.offer })) };
@@ -282,8 +336,9 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
         return { accepted: Boolean(await transition('finish', id, model, device, lease, evidence
           ? { p_result: evidence } : { p_error: Object.hasOwn(retryable, body.error) ? retryable[body.error] : '活動查證沒有完成' })) };
       }
-      const photoCount = run?.input.photos.length;
-      const result = body.photoCount === photoCount && run && validateResult(body.result, run.input);
+      const photoCount = run ? run.input.photos.length + Number(model === 'similarity') : undefined;
+      const result = !body.error && body.photoCount === photoCount && run && (model === 'similarity'
+        ? validateSimilarity(body.result, run.input.items) : validateResult(body.result, run.input));
       const modelName = str(body.modelName, 80);
       const extra = result && modelName
         ? { p_result: { ...result, photoCount, modelName } }

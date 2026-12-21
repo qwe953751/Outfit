@@ -1,4 +1,4 @@
-export const WORKER_VERSION = 7;
+export const WORKER_VERSION = 8;
 /** 網站和後端之間的聊天契約。網站看到後端支援這一版才派工，後端收到其他版本就請使用者重新整理。 */
 export const CHAT_CONTRACT = 2;
 export const isReaderUrl = (url) => typeof url === 'string' && /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url);
@@ -6,6 +6,8 @@ export const MAX_PHOTOS = 500;
 export const MAX_PROMPT = 1200;
 export const MAX_STYLE_PROMPT = 1500;
 export const MAX_PROPOSALS = 7;
+export const MAX_SIMILAR_ITEMS = 2;
+export const MAX_QUERY_IMAGE = 1_000_000; // base64 characters
 export const isPhotoHash = (value) => /^[0-9a-f]{64}$/.test(value);
 export const isDriveId = (value) => /^[A-Za-z0-9_-]{10,200}$/.test(value);
 
@@ -53,6 +55,20 @@ const object = (properties) => ({
   type: 'object', additionalProperties: false, properties, required: Object.keys(properties),
 });
 const choice = (values) => ({ type: 'string', enum: values });
+export const SIMILARITY_SCHEMA = object({
+  matches: { type: 'array', maxItems: MAX_SIMILAR_ITEMS, items: object({ itemId: string, reason: string }) },
+});
+
+export function validateSimilarity(result, items) {
+  if (!Array.isArray(result?.matches) || result.matches.length > MAX_SIMILAR_ITEMS) return null;
+  const remaining = new Set(items.map((item) => item.item_id));
+  const matches = [];
+  for (const match of result.matches) {
+    if (!remaining.delete(match?.itemId) || typeof match.reason !== 'string' || !match.reason.trim()) return null;
+    matches.push({ itemId: match.itemId, reason: match.reason.trim().slice(0, 100) });
+  }
+  return { matches };
+}
 /** 衣櫃單品填 itemId，其餘三欄留空字串。一般穿法的 itemId 留空字串，填類型、色系和簡短描述。 */
 export const RESULT_SCHEMA = object({
   reply: string,

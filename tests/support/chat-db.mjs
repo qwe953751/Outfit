@@ -34,7 +34,7 @@ const RPC = {
   transition: ['p_action', 'p_run', 'p_model', 'p_device', 'p_key', 'p_result', 'p_error'],
   tick: [],
 };
-const OPERATORS = { eq: '=', gt: '>' };
+const OPERATORS = { eq: '=', gt: '>', neq: '<>' };
 
 /** PostgREST 的最小替身，只支援 chat.mjs 用到的查詢；其他寫法直接丟例外，不會默默回空資料。 */
 export async function chatRest(pg, url, init = {}) {
@@ -53,7 +53,7 @@ export async function chatRest(pg, url, init = {}) {
   if (!/^[\w,*]+$/.test(select) || (order && !/^\w+$/.test(order))) throw new Error('未支援的查詢');
   const values = [];
   const where = Object.entries(filters).map(([column, text]) => {
-    const [, operator, value] = /^(eq|gt)\.(.+)$/.exec(text);
+    const [, operator, value] = /^(eq|gt|neq)\.(.+)$/.exec(text);
     if (!/^\w+$/.test(column)) throw new Error('未支援的欄位');
     values.push(value);
     return column + ' ' + OPERATORS[operator] + ' $' + values.length;

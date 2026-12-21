@@ -2,8 +2,9 @@
 -- 只加欄位與放寬檢查，既有任務不受影響。可重複套用。
 alter table public.outfit_chat_runs add column if not exists evidence jsonb;
 alter table public.outfit_chat_jobs drop constraint if exists outfit_chat_jobs_model_check;
+-- CI 每次從頭重放 migration，已存在的入庫搜尋任務也要通過此檢查。
 alter table public.outfit_chat_jobs add constraint outfit_chat_jobs_model_check
-  check (model in ('gpt', 'gemini', 'research'));
+  check (model in ('gpt', 'gemini', 'research', 'similarity'));
 
 -- 查證佔用的時間不算進搭配的期限，所以派搭配任務時重新起算。
 create or replace function public.outfit_chat_dispatch(p_run uuid) returns void

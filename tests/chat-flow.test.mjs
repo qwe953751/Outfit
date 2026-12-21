@@ -12,7 +12,7 @@ import { diffRows } from '../src/cloud/merge.ts';
 import { emptyWorkspace, initialAppData } from '../src/state/workspace.ts';
 import { CHAT_CONTRACT, WORKER_VERSION, deviceLoginText } from '../supabase/functions/outfit-sync/chat-contract.mjs';
 import { photoReader, processClaim, processResearch, workerApi, workOffer } from '../worker/worker.mjs';
-import { openChatDb } from './support/chat-db.mjs';
+import { MIGRATIONS, openChatDb } from './support/chat-db.mjs';
 import { createBackend } from './support/fake-cloud.mjs';
 
 const folderUrl = (id) => 'https://drive.google.com/drive/folders/' + id;
@@ -90,6 +90,53 @@ const look = (garment = '運動鞋') => [
   { slot: '鞋履', itemId: '', garment, color: '白', label: '好走的白鞋' },
 ];
 const reply = (slots, text = '照這套穿。') => ({ modelName: 'test-model', result: { reply: text, proposals: [{ title: '好走俐落', style: '街頭', reason: '久站不累。', slots }] } });
+
+test('入庫搜尋只派 Gemini，與聊天室並行，並在任務結束時清除上傳圖', async (t) => {
+  const { b, frank, ws, workers, db } = await setup(t);
+  const image = Buffer.from('ffd8ff01', 'hex').toString('base64');
+  const chat = ask(ws, '今天上班怎麼穿？').workerChat.input;
+  const old = crypto.randomUUID();
+  const id = crypto.randomUUID();
+  await frank.similarityStart(old, image);
+  assert.equal((await frank.chatStart(chat)).gpt.state, 'queued');
+  assert.equal((await frank.similarityStart(id, image)).job.state, 'queued');
+  assert.equal((await frank.similarityStart(id, image)).job.state, 'queued');
+  assert.equal((await frank.similarityStatus(old)).job.state, 'error');
+  await assert.rejects(frank.chatStatus(id), { code: 'worker_run' });
+  await assert.rejects(frank.similarityStatus(chat.id), { code: 'worker_run' });
+  const macToken = await workers.mac.api.token();
+  const v7 = await b.raw({ action: 'chatDeviceOffers', version: 7 }, macToken);
+  assert.deepEqual(v7.offers.map((offer) => offer.model), ['gemini']);
+  const windows = await workers.windows.api.call('chatDeviceOffers');
+  assert.ok(windows.offers.every((offer) => offer.model !== 'similarity'));
+  const matches = [{ itemId: 'ITM-0', reason: '立領與門襟接近' }, { itemId: 'ITM-1', reason: '材質接近' }];
+  const modelName = 'Gemini 4 Hydrogen (Medium)';
+  const found = await workers.mac.take('similarity', async (model, prompt, images) => {
+    assert.equal(model, 'similarity');
+    assert.match(prompt, /附件 1 是這次上傳/);
+    assert.match(prompt, /"index":2.*"entityId":"ITM-0"/);
+    assert.match(prompt, /沒拍照的包/);
+    assert.equal(images.length, 4);
+    assert.equal(images[0].bytes.toString('base64'), image);
+    return { modelName, result: { matches } };
+  });
+  assert.deepEqual(found.result.matches, matches);
+  assert.deepEqual((await frank.similarityStatus(id)).job.result, { matches, modelName, photoCount: 4 });
+  await db.exec(MIGRATIONS.join('\n'));
+  assert.equal((await frank.similarityStatus(id)).job.state, 'ok');
+  const cleared = await db.query("select input ? 'image' as present from public.outfit_chat_runs where id in ($1, $2)", [id, old]);
+  assert.deepEqual(cleared.rows.map((row) => row.present), [false, false]);
+
+  for (const [matchRows, expected] of [[[], 'ok'], [[...matches, { itemId: 'ITM-2', reason: '多一件' }], 'error'],
+    [[matches[0], matches[0]], 'error'], [[{ itemId: 'OTHER-PROFILE', reason: '無效編號' }], 'error']]) {
+    const probe = crypto.randomUUID();
+    await frank.similarityStart(probe, image);
+    await workers.mac.take('similarity', async () => ({ modelName, result: { matches: matchRows } }));
+    const { job } = await frank.similarityStatus(probe);
+    assert.equal(job.state, expected);
+    if (expected === 'ok') assert.deepEqual(job.result.matches, []);
+  }
+});
 
 test('活動文字題零照片：先查證一次，兩個模型讀同一份資料，GPT 先出、共識晚到', async (t) => {
   const { frank, ws, workers } = await setup(t);
@@ -175,7 +222,7 @@ test('從衣櫃搭：缺圖先擋；補齊後依租約取圖，別輪、過期�
   await assert.rejects(api.call('chatDevicePhotoRead', { ...tickets[0], id: photos[0].fileId, key: photos[0].hash }), { code: 'lease' });
   site = applyChatStatus(site, await frank.chatStatus(id), addVersion);
   assert.deepEqual(site.proposals[0].versions[0].slots.map((slot) => slot.status), ['in_closet', 'in_closet', 'unowned_pending']);
-  assert.equal((await b.raw({ action: 'chatDeviceOffers', version: WORKER_VERSION - 1 }, await api.token())).error, 'worker_version');
+  assert.equal((await b.raw({ action: 'chatDeviceOffers', version: 6 }, await api.token())).error, 'worker_version');
 });
 
 test('Windows 離線由 Mac 接手；舊租約不能蓋掉結果；只換鞋的續聊只改鞋', async (t) => {

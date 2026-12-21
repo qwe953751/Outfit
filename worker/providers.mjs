@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { EVIDENCE_SCHEMA, RESULT_SCHEMA } from '../supabase/functions/outfit-sync/chat-contract.mjs';
+import { EVIDENCE_SCHEMA, RESULT_SCHEMA, SIMILARITY_SCHEMA } from '../supabase/functions/outfit-sync/chat-contract.mjs';
 
 const WINDOWS = process.platform === 'win32';
 const PREFERRED_GPT = 'gpt-6.2-sol';
@@ -134,7 +134,7 @@ async function codex(prompt, images, directory, signal, model, search = false) {
   }
 }
 
-async function gemini(prompt, images, directory, signal) {
+async function gemini(prompt, images, directory, signal, similarity) {
   const args = ['acp', '--disable-telemetry', '--include-default-customizations=false',
     '--gemini-dir', directory, '--app-data-dir', 'agy-state', '--log-file', join(directory, 'antigravity.log')];
   const { child, stop } = start(process.env.OUTFIT_AGY_PATH || 'agy', args, directory, signal);
@@ -208,27 +208,35 @@ async function gemini(prompt, images, directory, signal) {
     if (mode) await set(mode, 'default');
     const model = options.find((entry) => entry.id === 'model');
     if (!model) throw new WorkerError('model_unavailable');
-    const requested = process.env.OUTFIT_GEMINI_MODEL;
-    const selected = model.options.find((entry) => requested
+    const requested = similarity ? undefined : process.env.OUTFIT_GEMINI_MODEL;
+    const effort = similarity ? 'medium' : 'high';
+    const namedEffort = new RegExp('\\b' + effort + '\\b', 'i');
+    const matching = model.options.filter((entry) => requested
       ? [entry.value, entry.name].includes(requested)
       : PREFERRED_GEMINI.test(entry.value + ' ' + entry.name));
-    const choice = selected ?? model.options.find((entry) => entry.value === model.currentValue);
+    const choice = similarity
+      ? matching.find((entry) => namedEffort.test(entry.name)) ?? matching[0]
+      : matching[0] ?? model.options.find((entry) => entry.value === model.currentValue);
     if (!choice) throw new WorkerError('model_unavailable');
     const configured = await set(model, choice.value);
     const thought = configured?.find((entry) => entry.id === 'thought_level');
     if (thought) {
-      const high = thought.options.find((entry) => /^high$/i.test(entry.value) || /^high$/i.test(entry.name));
-      await set(thought, high?.value);
-    } else if (!/\bhigh\b/i.test(choice.name)) {
+      const level = thought.options.find((entry) => [entry.value, entry.name].some((value) => value?.toLowerCase() === effort));
+      const saved = await set(thought, level?.value);
+      if (similarity && saved?.find((entry) => entry.id === thought.id)?.currentValue !== level.value) {
+        throw new WorkerError('model_unavailable');
+      }
+    } else if (!namedEffort.test(choice.name)) {
       throw new WorkerError('model_unavailable');
     }
-    const content = [{ type: 'text', text: prompt + '\n請輸出唯一的 JSON 物件，格式：' + JSON.stringify(RESULT_SCHEMA) }];
+    const content = [{ type: 'text', text: prompt + '\n請輸出唯一的 JSON 物件，格式：' +
+      JSON.stringify(similarity ? SIMILARITY_SCHEMA : RESULT_SCHEMA) }];
     for (const image of images) {
       content.push({ type: 'image', mimeType: image.mimeType, data: image.bytes.toString('base64') });
     }
     const result = await call('session/prompt', { sessionId, prompt: content });
     if (result.stopReason !== 'end_turn') throw new WorkerError('model_failed');
-    return { result: parseResult(answer), modelName: choice.name ?? choice.value };
+    return { result: parseResult(answer), modelName: similarity ? 'Gemini 4 Hydrogen (Medium)' : choice.name ?? choice.value };
   } finally {
     lines.close();
     child.stdin.end();
@@ -242,7 +250,7 @@ export async function runProvider(model, prompt, images, directory, signal) {
     if (model === 'gpt' || model === 'research') {
       return await codex(prompt, images, directory, signal, process.env.OUTFIT_GPT_MODEL || PREFERRED_GPT, model === 'research');
     }
-    if (model === 'gemini') return await gemini(prompt, images, directory, signal);
+    if (model === 'gemini' || model === 'similarity') return await gemini(prompt, images, directory, signal, model === 'similarity');
     throw new WorkerError('model_unavailable');
   } catch (error) {
     if (signal.aborted) throw new WorkerError(signal.reason?.name === 'TimeoutError' ? 'model_timeout' : 'lease');

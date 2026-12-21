@@ -426,7 +426,7 @@ test('後端依帳號與裝置派工，版本不符拒收，租約只附唯讀�
   });
   const body = { runId: id, model: 'gpt', version: WORKER_VERSION, offer: randomUUID() };
   await assert.rejects(actions.chatStatus({ id }, { user: { ...owner, id: randomUUID() } }), { code: 'worker_run' });
-  await assert.rejects(actions.chatDeviceClaim({ ...body, version: WORKER_VERSION - 1 }, { user: device }), { code: 'worker_version' });
+  await assert.rejects(actions.chatDeviceClaim({ ...body, version: 6 }, { user: device }), { code: 'worker_version' });
   assert.deepEqual(await actions.chatDeviceClaim(body, { user: device }), { claim: null });
   allowClaim = true;
   const { claim } = await actions.chatDeviceClaim(body, { user: device });

@@ -2,6 +2,7 @@ import type { CloudLink } from '../types';
 import type { Row, TableName } from './rows.ts';
 
 import type { ChatInput, ChatStatus } from './chat';
+import type { SimilarityStatus } from './useSimilaritySearch';
 
 /**
  * 和 Investment 相同的做法：瀏覽器用公開的 publishable key 直接登入 Supabase Auth，
@@ -275,6 +276,8 @@ export function session(tokens: Tokens, store: TokenStore = NO_STORE) {
     me: () => send<Me>('me'),
     chatStart: (input: ChatInput) => send<ChatStatus>('chatStart', { ...input }),
     chatStatus: (id: string) => send<ChatStatus>('chatStatus', { id }),
+    similarityStart: (id: string, image: string) => send<SimilarityStatus>('similarityStart', { id, image }),
+    similarityStatus: (id: string) => send<SimilarityStatus>('similarityStatus', { id }),
     bindSheet: (url: string) => send<{ name: string; sheetUrl: string }>('bindSheet', { url }),
     unbindSheet: () => send<{ ok: true }>('unbindSheet'),
     /** 刪除自己的帳號，要再輸入一次密碼。 */

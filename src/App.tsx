@@ -1057,6 +1057,8 @@ export function App() {
             onDiscardDraft={(id) => save((w) => w.intakeDraft?.id === id ? { ...w, intakeDraft: undefined } : w)}
             onFindManually={() => navigate('wardrobe')}
             cloudLinked={Boolean(cloud.link?.loginId && cloud.link.sheetUrl)}
+            similarityEnabled={workerMode}
+            similarityApi={cloud.api}
             onAddItems={handleAddItems}
             onAddPhotos={handleAddPhotos}
             onSelectForToday={(id) => {

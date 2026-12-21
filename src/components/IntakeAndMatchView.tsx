@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
@@ -20,6 +20,8 @@ import { descriptorDistance, MATCH_THRESHOLD, matchLabel } from '../engine/visio
 import { hexFromColorName, nearestColor } from '../engine/color';
 import { SLOT_CATEGORY } from '../engine/followup';
 import { itemMatchesQuery, normalizeWebUrl } from '../state/workspace';
+import { MAX_SIMILAR_ITEMS } from '../../supabase/functions/outfit-sync/chat-contract.mjs';
+import { useSimilaritySearch } from '../cloud/useSimilaritySearch';
 
 export interface NewItemDraft {
   name: string;
@@ -44,6 +46,8 @@ interface IntakeAndMatchViewProps {
   initialTab: 'upload' | 'match';
   items: WardrobeItem[];
   cloudLinked: boolean;
+  similarityEnabled: boolean;
+  similarityApi: Parameters<typeof useSimilaritySearch>[2];
   draft?: IntakeDraft;
   startLink?: IntakeLink;
   onAddItems: (drafts: NewItemDraft[], draftId?: string, link?: IntakeLink) => Promise<void>;
@@ -246,6 +250,8 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
   draft,
   startLink,
   cloudLinked,
+  similarityEnabled,
+  similarityApi,
   onAddItems,
   onAddPhotos,
   onSaveDraft,
@@ -267,7 +273,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
   const [queryDescriptor, setQueryDescriptor] = useState<ProcessedPhoto>();
   const [cropOpen, setCropOpen] = useState(false);
   const [manualQuery, setManualQuery] = useState('');
-  const [duplicateQuery, setDuplicateQuery] = useState('');
+  const [duplicateSearch, setDuplicateSearch] = useState<{ photo: ProcessedPhoto; value: string }>();
   const [draftId, setDraftId] = useState<string>();
   const [link, setLink] = useState(startLink);
   const [confirmedId, setConfirmedId] = useState<string | null>(null);
@@ -278,20 +284,32 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
 
   const isMobile = device === 'mobile';
   const isDesktop = device === 'desktop';
+  const duplicateQuery = duplicateSearch?.photo === photos[0] ? duplicateSearch?.value ?? '' : '';
 
-  // 只和同類別比；還沒選類別時比全部。
-  const comparable = useMemo(
-    () => (form.category ? items.filter((i) => i.category === form.category) : items),
-    [items, form.category]
+  const duplicates = useSimilaritySearch(
+    activeTab === 'upload' && uploadMode === 'single' && items.length ? photos[0] : undefined,
+    similarityEnabled, similarityApi,
   );
-  const duplicates = useClosetMatches(uploadMode === 'single' ? photos[0] : undefined, comparable);
   const lookup = useClosetMatches(queryDescriptor ?? queryPhoto, items);
   const lookupResults: { item: WardrobeItem; distance?: number }[] = manualQuery.trim()
     ? items.filter((i) => itemMatchesQuery(i, manualQuery)).slice(0, 20).map((item) => ({ item }))
     : lookup.matches;
-  const duplicateResults: { item: WardrobeItem; distance?: number }[] = duplicateQuery.trim()
-    ? comparable.filter((i) => itemMatchesQuery(i, duplicateQuery)).slice(0, 10).map((item) => ({ item }))
-    : duplicates.matches;
+  const similar = duplicates.job?.result?.matches;
+  const duplicateResults: { item: WardrobeItem; reason?: string }[] = duplicateQuery.trim()
+    ? items.filter((i) => itemMatchesQuery(i, duplicateQuery)).slice(0, MAX_SIMILAR_ITEMS).map((item) => ({ item }))
+    : (similar ?? []).flatMap(({ itemId, reason }) => {
+      const item = items.find((entry) => entry.itemId === itemId);
+      return item ? [{ item, reason }] : [];
+    }).slice(0, MAX_SIMILAR_ITEMS);
+  let duplicateStatus = '等待 Gemini 搜尋衣櫃…';
+  if (duplicateQuery.trim()) duplicateStatus = duplicateResults.length ? '手動查找結果' : '找不到符合的單品';
+  else if (!items.length) duplicateStatus = '衣櫃還沒有單品';
+  else if (!similarityEnabled) duplicateStatus = cloudLinked ? 'Gemini 搜尋目前無法使用' : '登入並綁定 Google 雲端後可用 Gemini 搜尋';
+  else if (duplicates.error) duplicateStatus = duplicates.error;
+  else if (similar) duplicateStatus = duplicateResults.length
+    ? 'Gemini 找到相似單品，是同一件嗎？'
+    : similar.length ? '搜尋到的單品尚未出現在這台衣櫃，請同步後再試' : 'Gemini 在已同步的衣櫃裡找不到相似單品';
+  else if (duplicates.job?.state === 'working') duplicateStatus = 'Gemini 正在比對衣櫃…';
 
   const pick = async (
     input: HTMLInputElement,
@@ -323,7 +341,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
     }
   };
 
-  const singleReady = photos.length > 0 && Boolean(form.name.trim()) && form.category !== null && !duplicates.busy;
+  const singleReady = photos.length > 0 && Boolean(form.name.trim()) && form.category !== null;
   const batchReady = groups.length > 0 && groups.every((g) => g.existingItemId || (g.name.trim() && g.category));
 
   const saveDraft = () => run('儲存草稿中', async () => {
@@ -597,25 +615,26 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                     <span className="mt-0.5 text-[10px] opacity-75">可多選</span>
                   </button>
                 </div>
+                {similarityEnabled && items.length > 0 && (
+                  <p className="text-[11px] text-[var(--text-muted)]">主圖預覽會交給 Gemini 搜尋已同步的衣櫃。</p>
+                )}
 
                 {/* 先辨認，再決定是否新增 */}
-                {photos.length > 0 && items.length > 0 && (
+                {photos.length > 0 && (
                   <div className="border-t border-[var(--border-subtle)] pt-4 space-y-2.5">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--warn)]">
-                      <Sparkles className="h-3.5 w-3.5" />
-                      {duplicates.busy
-                        ? '比對衣櫃中…'
-                        : duplicates.matches.length > 0
-                          ? '衣櫃裡有相似的，是同一件嗎？'
-                          : '衣櫃裡沒有相似的單品'}
+                    <div role="status" className="flex items-center gap-1.5 text-xs font-semibold text-[var(--warn)]">
+                      <Sparkles aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                      {duplicateStatus}
                     </div>
+                    {duplicates.error && !duplicateQuery.trim() && (
+                      <button type="button" onClick={duplicates.retry} className="text-xs font-semibold text-[var(--accent)]">
+                        重試 Gemini 搜尋
+                      </button>
+                    )}
                     <input type="search" aria-label="手動查找相同單品" value={duplicateQuery}
-                      onChange={(e) => setDuplicateQuery(e.target.value)}
+                      onChange={(e) => setDuplicateSearch({ photo: photos[0], value: e.target.value })}
                       placeholder="依名稱或編號手動查找" className={FIELD} />
-                    {duplicates.unread > 0 && <p className="text-[11px] text-[var(--warn)]">有 {duplicates.unread} 張照片讀不到。</p>}
-                    {duplicateQuery.trim() && duplicateResults.length === 0 &&
-                      <p className="text-[11px] text-[var(--text-muted)]">找不到符合的單品。</p>}
-                    {duplicateResults.map(({ item, distance }) => (
+                    {duplicateResults.map(({ item, reason }) => (
                       <div
                         key={item.itemId}
                         className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2"
@@ -631,7 +650,7 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                           />
                           <div className="min-w-0">
                             <div className="text-[10px] text-[var(--text-muted)]">
-                              {item.itemId}{distance !== undefined && ' · ' + matchLabel(distance)}
+                              {item.itemId}{reason && ' · ' + reason}
                             </div>
                             <div className="truncate text-xs font-medium">{item.name}</div>
                           </div>
