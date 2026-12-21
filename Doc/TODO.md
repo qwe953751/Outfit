@@ -5,7 +5,7 @@
 | # | 待辦 | 狀態 |
 |---|---|---|
 | 1 | [Google Drive / Sheets 真實授權與後端自動建檔](#1-google-drive--sheets-真實授權與後端自動建檔) | 🟡 Frank 原試算表已通過正式站讀寫。照片模式已上線，本人同意一次就綁定，待原 Gmail 在正式站驗收 |
-| 2 | [視覺 AI 模型全圖推薦與拍照找衣實測串接](#2-視覺-ai-模型全圖推薦與拍照找衣實測串接) | 🟡 正式站已由 GPT 與 Gemini 回覆（2026-12-20，私人 Mac）。公司 Windows 的 v9 常駐 Worker 改為先接 GPT、Gemini 與入庫搜尋，待部署後端與正式站驗收 |
+| 2 | [視覺 AI 模型全圖推薦與拍照找衣實測串接](#2-視覺-ai-模型全圖推薦與拍照找衣實測串接) | 🟡 正式站已由 GPT 與 Gemini 回覆（2026-12-20，私人 Mac）。公司 Windows 的 v9 常駐 Worker 已上線，先接 GPT、Gemini 與入庫搜尋（2026-12-21），待正式站驗收與 Mac 換 v9 |
 | 3 | [獨立帳號密碼後端驗證與多使用者隔離](#3-獨立帳號密碼後端驗證與多使用者隔離) | 🟡 每人帳號、各自試算表與照片 2026-12-12 已發布，待正式站帳號操作實測 |
 | 4 | [HEIC 手機原圖後端轉檔與衍生快取驗證](#4-heic-手機原圖後端轉檔與衍生快取驗證) | ⚪ 未開始 |
 
@@ -41,7 +41,7 @@
 - 派工已開啟。2026-12-20 22:42 正式站第一輪由私人 Mac 完成 GPT 與 Gemini，各附 2 張圖。CI 的 `SUPABASE_ACCESS_TOKEN` 仍缺 `edge_functions_secrets_write` 權限，`deploy-supabase.yml` 的 `worker=on`／`off` 不能用。要開關時由管理者在 Supabase 的 Edge Functions → Secrets 改 `OUTFIT_WORKER_ENABLED`。
 - 後端 v21 已部署（2026-12-20），會把 Gemini 的回覆與搭配一併回傳。待 Frank 在正式站問一題，確認左側有 Gemini 回覆、右側有「Gemini 搭配」。
 - 私人 Mac 的常駐服務已以裝置金鑰登入正式後端，v7 和 v8 在後端換版期間照常可領件。待在 Mac 重跑 `bash scripts/install-mac-worker.sh` 換到 v9。
-- 公司 Windows 的金鑰已產生並列入 `devices.mjs`，常駐安裝腳本為 `scripts/install-windows-worker.ps1`。待部署後端後在公司 Windows 安裝工作排程器的「Outfit Chat Worker」並核對「已連上後端」。在那之前後端仍把全部任務直接派給 Mac。步驟見 [開發環境](開發環境.md#安裝成-windows-常駐服務)。
+- 公司 Windows 的常駐服務已上線（2026-12-21）：後端 v24 已登記它的公鑰，工作排程器「Outfit Chat Worker」以 v9 執行並印出「已連上後端」。待 Frank 在正式站問一題、入庫一張照片，確認由 Windows 領件（記錄在 `%LOCALAPPDATA%\Outfit\Logs`）。重裝或換版步驟見 [開發環境](開發環境.md#安裝成-windows-常駐服務)。
 - 公司 Windows 2026-12-21 以 Worker v9 真 CLI 對模擬雲端走過：GPT 與 Gemini 各看 2 張真實照片、各自給 3 套與 4 套並達 1 套共識，入庫搜尋從 5 張圖找到同一件外套。GPT‑6.2 Sol 由本機 ChatGPT 帳號拒絕，改用可用的預設 High；Gemini 4 Hydrogen High 與 Medium 通過。私人 Mac 以 v6 真 CLI 對模擬雲端走過查證、GPT、Gemini、附圖與只換鞋（2026-12-19）。
 - GPT 首選已在正式站出現。待驗收 Gemini 搭配、達門檻的共識、選卡續聊與活動查證，以及 Windows 失敗時由 Mac 接手。見 [Drive API 設定](Google雲端設定.md#網站與-worker-的-drive-api)。
 - 100／300／500 張的取圖與核對已用模擬檔案量過，500 張約 5 秒（每張模擬 40 ms 延遲），501 張或合計超過 48 MB 會擋下。模型看 100 張以上真實照片的耗時、用量與命中率仍待正式衣櫃實測（目標先訂 10 次至少 7 次願穿）。
