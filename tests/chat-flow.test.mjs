@@ -109,10 +109,11 @@ test('入庫搜尋只派 Gemini，與聊天室並行，並在任務結束時清�
   const offered = async (version) => (await b.raw({ action: 'chatDeviceOffers', version }, windowsToken)).offers.map((offer) => offer.model).sort();
   assert.deepEqual(await offered(7), ['gemini', 'gpt']);
   assert.deepEqual(await offered(8), ['gemini', 'gpt', 'similarity']);
+  assert.deepEqual(await offered(9), ['gemini', 'gpt', 'similarity']);
   assert.deepEqual(await offered(WORKER_VERSION), ['gemini', 'gpt', 'similarity']);
   assert.deepEqual((await workers.mac.api.call('chatDeviceOffers')).offers, []);
   const matches = [{ itemId: 'ITM-0', reason: '立領與門襟接近' }, { itemId: 'ITM-1', reason: '材質接近' }];
-  const modelName = 'Gemini 4 Hydrogen (Medium)';
+  const modelName = 'Gemini 4 Hydrogen (Low)';
   const found = await workers.windows.take('similarity', async (model, prompt, images) => {
     assert.equal(model, 'similarity');
     assert.match(prompt, /附件 1 是這次上傳/);

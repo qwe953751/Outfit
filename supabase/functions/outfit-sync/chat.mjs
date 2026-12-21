@@ -185,8 +185,8 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
 
   function checkDevice(body, user) {
     enabled();
-    // 換版期間舊 Worker 照常領件：v8 只是不會在 Windows 接 Gemini，v7 不能讀入庫搜尋。
-    if (body.version !== WORKER_VERSION && body.version !== 8 && !(body.version === 7 && body.model !== 'similarity')) {
+    // 換版期間舊 Worker 照常領件：v9 的入庫搜尋還用 Medium，v8 不會在 Windows 接 Gemini，v7 不能讀入庫搜尋。
+    if (![WORKER_VERSION, 9, 8].includes(body.version) && !(body.version === 7 && body.model !== 'similarity')) {
       throw fail('worker_version', 'Worker 版本不符，請更新至 v' + WORKER_VERSION);
     }
     return user.app_metadata.outfit_worker_device;

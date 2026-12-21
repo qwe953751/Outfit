@@ -34,11 +34,20 @@ const CATEGORIES: CategoryType[] = ['外套', '上衣', '褲裙', '洋裝', '鞋
 const FIELD =
   'ui-pill w-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs focus:border-[var(--accent)] focus:outline-none';
 
+export interface PendingItemPhotoAction {
+  itemId: string;
+  count: number;
+  label: string;
+  onConfirm: () => Promise<boolean>;
+}
+
 /* =========================================================
    1. ITEM DETAIL MODAL (單品卡：檢視、編輯、補照、換主圖、刪照片)
    ========================================================= */
 export const ItemDetailModal: React.FC<{
   item: WardrobeItem | null;
+  pendingPhotoAction?: PendingItemPhotoAction;
+  onClearPendingPhotoAction?: () => void;
   onClose: () => void;
   onPatch: (itemId: string, patch: Partial<WardrobeItem>) => Promise<void>;
   onAddPhotos: (itemId: string, photos: ProcessedPhoto[]) => Promise<void>;
@@ -46,11 +55,23 @@ export const ItemDetailModal: React.FC<{
   onDelete: (item: WardrobeItem) => void;
   onSelectMustWear: (itemId: string) => void;
   onOpenPrefConfirm: (rule: string, occasion: string, source: string) => void;
-}> = ({ item, onClose, onPatch, onAddPhotos, onDeletePhoto, onDelete, onSelectMustWear, onOpenPrefConfirm }) => {
+}> = ({
+  item,
+  pendingPhotoAction,
+  onClearPendingPhotoAction,
+  onClose,
+  onPatch,
+  onAddPhotos,
+  onDeletePhoto,
+  onDelete,
+  onSelectMustWear,
+  onOpenPrefConfirm,
+}) => {
   const [photoId, setPhotoId] = useState<string>();
   const [draft, setDraft] = useState<(Partial<WardrobeItem> & { tagText: string }) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [photoActionDone, setPhotoActionDone] = useState(false);
   const photoInput = useRef<HTMLInputElement>(null);
   if (!item) return null;
   const activePhoto = item.photos.find((p) => p.photoId === photoId) ?? mainPhoto(item);
@@ -170,6 +191,37 @@ export const ItemDetailModal: React.FC<{
             <X className="h-5 w-5" />
           </button>
         </div>
+
+        {pendingPhotoAction && !photoActionDone && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-3.5 py-2.5 text-xs">
+            <span className="font-medium text-[var(--text-primary)]">
+              比對剛上傳的 {pendingPhotoAction.count} 張照片：確認是這件單品嗎？
+            </span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError(null);
+                try {
+                  const ok = await pendingPhotoAction.onConfirm();
+                  if (ok) {
+                    setPhotoActionDone(true);
+                    onClearPendingPhotoAction?.();
+                  }
+                } catch (e) {
+                  setError(e instanceof Error ? e.message : '補照片失敗，請再試一次');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="ui-accent-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+            >
+              <ImagePlus className="h-3.5 w-3.5" />
+              <span>{pendingPhotoAction.label}</span>
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-12">
           {/* Left Gallery */}

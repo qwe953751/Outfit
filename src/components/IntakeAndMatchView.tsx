@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Camera,
   CheckCircle2,
   CloudUpload,
+  Eye,
+  ImagePlus,
   Loader2,
   Merge,
   Plus,
@@ -15,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { CategoryType, IntakeDraft, IntakeFields, IntakeLink, WardrobeItem, WearStatus } from '../types';
 import { DeviceTier } from './AppShell';
+import type { PendingItemPhotoAction } from './Modals';
 import { describePhotoRegion, mainPhoto, assetUrl, photoDescriptor, processPhoto, reopenPhoto, type PhotoRegion, type ProcessedPhoto } from '../utils/assets';
 import { descriptorDistance, MATCH_THRESHOLD, matchLabel } from '../engine/vision';
 import { hexFromColorName, nearestColor } from '../engine/color';
@@ -56,7 +60,7 @@ interface IntakeAndMatchViewProps {
   onDiscardDraft: (id: string) => Promise<void>;
   onFindManually: () => void;
   onSelectForToday: (itemId: string) => void;
-  onOpenItem: (item: WardrobeItem) => void;
+  onOpenItem: (item: WardrobeItem, pendingPhotoAction?: PendingItemPhotoAction) => void;
 }
 
 const CATEGORIES: CategoryType[] = ['外套', '上衣', '褲裙', '洋裝', '鞋', '包', '配件'];
@@ -277,6 +281,8 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
   const [draftId, setDraftId] = useState<string>();
   const [link, setLink] = useState(startLink);
   const [confirmedId, setConfirmedId] = useState<string | null>(null);
+  const [confirmAppendId, setConfirmAppendId] = useState<string | null>(null);
+  const [preferLocalMatch, setPreferLocalMatch] = useState(false);
   const nextGroup = useRef(1);
   const singleInput = useRef<HTMLInputElement>(null);
   const batchInput = useRef<HTMLInputElement>(null);
@@ -286,30 +292,77 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
   const isDesktop = device === 'desktop';
   const duplicateQuery = duplicateSearch?.photo === photos[0] ? duplicateSearch?.value ?? '' : '';
 
-  const duplicates = useSimilaritySearch(
-    activeTab === 'upload' && uploadMode === 'single' && items.length ? photos[0] : undefined,
-    similarityEnabled, similarityApi,
-  );
+  const useGeminiForMatch = similarityEnabled && !queryDescriptor && !preferLocalMatch;
+  const similarityPhoto =
+    activeTab === 'upload' && uploadMode === 'single' && items.length
+      ? photos[0]
+      : activeTab === 'match' && useGeminiForMatch && items.length
+        ? queryPhoto
+        : undefined;
+
+  const duplicates = useSimilaritySearch(similarityPhoto, similarityEnabled, similarityApi);
   const lookup = useClosetMatches(queryDescriptor ?? queryPhoto, items);
-  const lookupResults: { item: WardrobeItem; distance?: number }[] = manualQuery.trim()
-    ? items.filter((i) => itemMatchesQuery(i, manualQuery)).slice(0, 20).map((item) => ({ item }))
-    : lookup.matches;
   const similar = duplicates.job?.result?.matches;
-  const duplicateResults: { item: WardrobeItem; reason?: string }[] = duplicateQuery.trim()
-    ? items.filter((i) => itemMatchesQuery(i, duplicateQuery)).slice(0, MAX_SIMILAR_ITEMS).map((item) => ({ item }))
-    : (similar ?? []).flatMap(({ itemId, reason }) => {
+  const geminiMatches: { item: WardrobeItem; reason?: string }[] = (similar ?? [])
+    .flatMap(({ itemId, reason }) => {
       const item = items.find((entry) => entry.itemId === itemId);
       return item ? [{ item, reason }] : [];
-    }).slice(0, MAX_SIMILAR_ITEMS);
-  let duplicateStatus = '等待 Gemini 搜尋衣櫃…';
+    })
+    .slice(0, MAX_SIMILAR_ITEMS);
+
+  const lookupResults: { item: WardrobeItem; distance?: number; reason?: string }[] = manualQuery.trim()
+    ? items.filter((i) => itemMatchesQuery(i, manualQuery)).slice(0, 20).map((item) => ({ item }))
+    : useGeminiForMatch && queryPhoto
+      ? geminiMatches
+      : lookup.matches;
+
+  const duplicateResults: { item: WardrobeItem; reason?: string }[] = duplicateQuery.trim()
+    ? items.filter((i) => itemMatchesQuery(i, duplicateQuery)).slice(0, MAX_SIMILAR_ITEMS).map((item) => ({ item }))
+    : geminiMatches;
+
+  let duplicateStatus = '等待 Gemini 檢查衣櫃是否有重複單品…';
   if (duplicateQuery.trim()) duplicateStatus = duplicateResults.length ? '手動查找結果' : '找不到符合的單品';
   else if (!items.length) duplicateStatus = '衣櫃還沒有單品';
-  else if (!similarityEnabled) duplicateStatus = cloudLinked ? 'Gemini 搜尋目前無法使用' : '登入並綁定 Google 雲端後可用 Gemini 搜尋';
+  else if (!similarityEnabled) duplicateStatus = cloudLinked ? 'Gemini 重複檢查目前無法使用' : '登入並綁定 Google 雲端後會自動檢查重複單品';
   else if (duplicates.error) duplicateStatus = duplicates.error;
   else if (similar) duplicateStatus = duplicateResults.length
-    ? 'Gemini 找到相似單品，是同一件嗎？'
+    ? '疑似衣櫃已有相似單品，建議先查看確認'
+    : similar.length ? '搜尋到的單品尚未出現在這台衣櫃，請同步後再試' : '衣櫃裡沒有找到相似單品，可直接入庫';
+  else if (duplicates.job?.state === 'working') duplicateStatus = 'Gemini 正在比對衣櫃是否有重複單品…';
+
+  let matchAiStatus = '等待 Gemini 搜尋衣櫃…';
+  if (!items.length) matchAiStatus = '衣櫃還沒有單品';
+  else if (duplicates.error) matchAiStatus = duplicates.error;
+  else if (similar) matchAiStatus = geminiMatches.length
+    ? `Gemini 找到 ${geminiMatches.length} 件最相近的單品`
     : similar.length ? '搜尋到的單品尚未出現在這台衣櫃，請同步後再試' : 'Gemini 在已同步的衣櫃裡找不到相似單品';
-  else if (duplicates.job?.state === 'working') duplicateStatus = 'Gemini 正在比對衣櫃…';
+  else if (duplicates.job?.state === 'working') matchAiStatus = 'Gemini 正在比對衣櫃…';
+
+  const appendSinglePhotosToItem = async (item: WardrobeItem) => {
+    const ok = await run(
+      '補照片中',
+      () => onAddPhotos(item.itemId, photos, draft?.mode === 'single' ? draftId : undefined, link),
+      `照片已補到「${item.name}」，沒有新增單品。`
+    );
+    if (ok) {
+      setPhotos([]);
+      setDraftId(undefined);
+      setLink(undefined);
+      setConfirmAppendId(null);
+    }
+    return ok;
+  };
+
+  const appendMatchPhotoToItem = async (item: WardrobeItem) => {
+    if (!queryPhoto) return false;
+    const ok = await run(
+      '補照片中',
+      () => onAddPhotos(item.itemId, [queryPhoto]),
+      `照片已補到「${item.name}」。`
+    );
+    if (ok) setConfirmAppendId(null);
+    return ok;
+  };
 
   const pick = async (
     input: HTMLInputElement,
@@ -428,46 +481,86 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Header + Mode Tabs */}
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
+      {/* Header + Clear Mode Switcher */}
+      <div className="space-y-4 border-b border-[var(--border-subtle)] pb-4">
+        <div className="grid grid-cols-2 gap-2.5" role="tablist" aria-label="入庫與找衣模式">
+          {(
+            [
+              {
+                id: 'upload',
+                label: '新增單品（入庫）',
+                hint: '建檔新衣服或批次整理，自動檢查重複',
+                Icon: CloudUpload,
+              },
+              {
+                id: 'match',
+                label: '拍照找衣服（找衣）',
+                hint: '拍衣搜衣櫃、查看單品或加入今日必穿',
+                Icon: Camera,
+              },
+            ] as const
+          ).map(({ id, label, hint, Icon }) => {
+            const active = activeTab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => {
+                  setActiveTab(id);
+                  setConfirmAppendId(null);
+                  setNotice(null);
+                }}
+                className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition ${
+                  active
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] shadow-xs'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+                }`}
+              >
+                <span
+                  className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
+                    active
+                      ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
+                      : 'bg-[var(--bg-canvas)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                </span>
+                <span className="min-w-0">
+                  <span
+                    className={`block text-xs font-semibold sm:text-sm ${
+                      active ? 'text-[var(--accent)]' : 'text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {label}
+                  </span>
+                  <span className="mt-0.5 block text-[11px] leading-snug text-[var(--text-secondary)]">
+                    {hint}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
         <div>
           <h1
             className={`ui-display font-semibold tracking-tight ${
               isMobile ? 'text-2xl' : 'text-3xl lg:text-4xl'
             }`}
           >
-            單品入庫與拍照找衣
+            {activeTab === 'upload' ? '新增單品入庫' : '拍照找衣服'}
           </h1>
           <p className="mt-1 text-xs text-[var(--text-secondary)]">
-            {cloudLinked
-              ? '入庫後，原圖在同步時存進你連結的 Google 雲端硬碟；還沒連結雲端硬碟前，原圖先留在這台。'
-              : '照片只在這台裝置處理與保存，不會上傳。'}
+            {activeTab === 'upload'
+              ? cloudLinked
+                ? '填寫資料並確認入庫後，原圖在同步時存進你連結的 Google 雲端硬碟；還沒連結前先留在這台。'
+                : '照片只在這台裝置處理與保存，不會上傳。'
+              : similarityEnabled
+                ? '拍下照片後由 Gemini 搜尋已同步衣櫃，找到單品可直接查看詳情、加入今日必穿，或確認後再補照片。'
+                : '用顏色與輪廓比對你的衣櫃，找到單品後可查看詳情、加入今日必穿或補照片。'}
           </p>
-        </div>
-
-        <div className="ui-pill flex items-center gap-1 border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1">
-          {(
-            [
-              { id: 'upload', label: '新增單品', Icon: CloudUpload },
-              { id: 'match', label: '拍照找衣服', Icon: Camera },
-            ] as const
-          ).map(({ id, label, Icon }) => (
-            <button
-              key={id}
-              onClick={() => {
-                setActiveTab(id);
-                setNotice(null);
-              }}
-              className={`ui-pill flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold transition ${
-                activeTab === id
-                  ? 'ui-accent-btn'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{label}</span>
-            </button>
-          ))}
         </div>
       </div>
 
@@ -491,7 +584,12 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
         accept="image/*"
         multiple
         className="hidden"
-        onChange={(e) => void pick(e.target, (p) => setPhotos((prev) => [...prev, ...p]))}
+        onChange={(e) =>
+          void pick(e.target, (p) => {
+            setPhotos((prev) => [...prev, ...p]);
+            setConfirmAppendId(null);
+          })
+        }
       />
       <input
         ref={batchInput}
@@ -522,6 +620,8 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
             setManualQuery('');
             setCropOpen(false);
             setConfirmedId(null);
+            setConfirmAppendId(null);
+            setPreferLocalMatch(false);
           })
         }
       />
@@ -616,65 +716,139 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
                   </button>
                 </div>
                 {similarityEnabled && items.length > 0 && (
-                  <p className="text-[11px] text-[var(--text-muted)]">主圖預覽會交給 Gemini 搜尋已同步的衣櫃。</p>
+                  <p className="text-[11px] text-[var(--text-muted)]">主圖預覽會交給 Gemini 檢查衣櫃是否已有相似單品，避免重複入庫。</p>
                 )}
 
-                {/* 先辨認，再決定是否新增 */}
+                {/* 先檢查重複，確認前不誤觸補照 */}
                 {photos.length > 0 && (
-                  <div className="border-t border-[var(--border-subtle)] pt-4 space-y-2.5">
-                    <div role="status" className="flex items-center gap-1.5 text-xs font-semibold text-[var(--warn)]">
-                      <Sparkles aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-                      {duplicateStatus}
+                  <div className="border-t border-[var(--border-subtle)] pt-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div role="status" className="flex items-center gap-1.5 text-xs font-semibold text-[var(--warn)]">
+                        <Sparkles aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+                        <span>{duplicateStatus}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQueryPhoto(photos[0]);
+                          setQueryDescriptor(undefined);
+                          setManualQuery('');
+                          setCropOpen(false);
+                          setConfirmedId(null);
+                          setConfirmAppendId(null);
+                          setPreferLocalMatch(false);
+                          setActiveTab('match');
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--accent)] hover:underline"
+                      >
+                        <span>只是想找衣？切去拍照找衣服</span>
+                        <ArrowRight className="h-3 w-3" />
+                      </button>
                     </div>
                     {duplicates.error && !duplicateQuery.trim() && (
-                      <button type="button" onClick={duplicates.retry} className="text-xs font-semibold text-[var(--accent)]">
+                      <button type="button" onClick={duplicates.retry} className="text-xs font-semibold text-[var(--accent)] hover:underline">
                         重試 Gemini 搜尋
                       </button>
                     )}
                     <input type="search" aria-label="手動查找相同單品" value={duplicateQuery}
-                      onChange={(e) => setDuplicateSearch({ photo: photos[0], value: e.target.value })}
-                      placeholder="依名稱或編號手動查找" className={FIELD} />
-                    {duplicateResults.map(({ item, reason }) => (
-                      <div
-                        key={item.itemId}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2"
-                      >
-                        <button
-                          onClick={() => onOpenItem(item)}
-                          className="flex min-w-0 items-center gap-2.5 text-left"
+                      onChange={(e) => {
+                        setDuplicateSearch({ photo: photos[0], value: e.target.value });
+                        setConfirmAppendId(null);
+                      }}
+                      placeholder="依名稱或編號手動查找既有單品" className={FIELD} />
+                    {duplicateResults.map(({ item, reason }) => {
+                      const confirming = confirmAppendId === item.itemId;
+                      const pendingAction: PendingItemPhotoAction = {
+                        itemId: item.itemId,
+                        count: photos.length,
+                        label: `確認是同一件，補入這 ${photos.length} 張照片`,
+                        onConfirm: () => appendSinglePhotosToItem(item),
+                      };
+                      return (
+                        <div
+                          key={item.itemId}
+                          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 space-y-2.5"
                         >
-                          <img
-                            src={assetUrl(mainPhoto(item)?.url)}
-                            alt={item.name}
-                            className="h-11 w-9 shrink-0 rounded object-cover ui-plinth"
-                          />
-                          <div className="min-w-0">
-                            <div className="text-[10px] text-[var(--text-muted)]">
-                              {item.itemId}{reason && ' · ' + reason}
+                          <div className="flex items-start gap-3">
+                            <button
+                              type="button"
+                              onClick={() => onOpenItem(item, pendingAction)}
+                              className="shrink-0 overflow-hidden rounded-md ui-plinth focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+                              aria-label={`查看單品「${item.name}」`}
+                            >
+                              <img
+                                src={assetUrl(mainPhoto(item)?.url)}
+                                alt={item.name}
+                                className="h-16 w-12 object-cover"
+                              />
+                            </button>
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+                                <span className="ui-mono font-medium">{item.itemId}</span>
+                                <span>·</span>
+                                <span>{item.category}</span>
+                                <span>·</span>
+                                <span>{item.wearStatus}</span>
+                              </div>
+                              <div className="text-sm font-semibold leading-snug text-[var(--text-primary)]">
+                                {item.name}
+                              </div>
+                              {reason && (
+                                <p className="rounded-md bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                                  {reason}
+                                </p>
+                              )}
                             </div>
-                            <div className="truncate text-xs font-medium">{item.name}</div>
                           </div>
-                        </button>
-                        <button
-                          disabled={Boolean(busy)}
-                          onClick={async () => {
-                            const ok = await run(
-                              '補照片中',
-                              () => onAddPhotos(item.itemId, photos, draft?.mode === 'single' ? draftId : undefined, link),
-                              `照片已補到「${item.name}」，沒有新增單品。`
-                            );
-                            if (ok) {
-                              setPhotos([]);
-                              setDraftId(undefined);
-                              setLink(undefined);
-                            }
-                          }}
-                          className="ui-pill shrink-0 border border-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)] disabled:opacity-50"
-                        >
-                          同一件，補照片
-                        </button>
-                      </div>
-                    ))}
+
+                          <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-2.5">
+                            <button
+                              type="button"
+                              onClick={() => onOpenItem(item, pendingAction)}
+                              className="ui-accent-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              <span>查看單品</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={Boolean(busy)}
+                              onClick={() => setConfirmAppendId(confirming ? null : item.itemId)}
+                              className="ui-pill inline-flex items-center gap-1.5 border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-50"
+                            >
+                              <ImagePlus className="h-3.5 w-3.5" />
+                              <span>改為補照到此單品</span>
+                            </button>
+                          </div>
+
+                          {confirming && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-3 py-2 text-xs">
+                              <span className="text-[var(--text-primary)]">
+                                確定把這 {photos.length} 張照片補進「{item.name}」？（不建立新單品）
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={Boolean(busy)}
+                                  onClick={() => void appendSinglePhotosToItem(item)}
+                                  className="ui-accent-btn px-3 py-1 text-xs font-semibold disabled:opacity-50"
+                                >
+                                  確認補照片
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(busy)}
+                                  onClick={() => setConfirmAppendId(null)}
+                                  className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)]"
+                                >
+                                  取消
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </>
@@ -962,7 +1136,9 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
             <div>
               <h2 className="text-sm font-semibold">拍下想找的衣服</h2>
               <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                用顏色與輪廓比對你的衣櫃。單件、背景乾淨的照片最準；是不是同一件由你確認。
+                {useGeminiForMatch
+                  ? '上傳後由 Gemini 搜尋已同步衣櫃；若要只比對畫面其中一件，可改用下方框選。'
+                  : '用顏色與輪廓比對你的衣櫃。單件、背景乾淨的照片最準；是不是同一件由你確認。'}
               </p>
             </div>
             <button
@@ -989,19 +1165,38 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
             </button>
             {queryPhoto && (
               <div className="space-y-2">
-                <button disabled={Boolean(busy)} onClick={() => setCropOpen((v) => !v)}
-                  className="ui-pill border border-[var(--border-subtle)] px-3 py-1.5 text-xs">
-                  {cropOpen ? '收合框選' : '框選照片中的單品'}
-                </button>
-                {queryDescriptor && <button disabled={Boolean(busy)} onClick={() => {
-                  setQueryDescriptor(undefined);
-                  setConfirmedId(null);
-                }} className="ml-2 text-xs text-[var(--accent)] underline">改用整張比對</button>}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" disabled={Boolean(busy)} onClick={() => setCropOpen((v) => !v)}
+                    className="ui-pill border border-[var(--border-subtle)] px-3 py-1.5 text-xs">
+                    {cropOpen ? '收合框選' : '框選照片中的單品（本機比對）'}
+                  </button>
+                  {queryDescriptor && (
+                    <button type="button" disabled={Boolean(busy)} onClick={() => {
+                      setQueryDescriptor(undefined);
+                      setConfirmedId(null);
+                      setConfirmAppendId(null);
+                    }} className="text-xs text-[var(--accent)] underline">改用整張比對</button>
+                  )}
+                  {similarityEnabled && !queryDescriptor && (
+                    <button
+                      type="button"
+                      disabled={Boolean(busy)}
+                      onClick={() => {
+                        setPreferLocalMatch((v) => !v);
+                        setConfirmAppendId(null);
+                      }}
+                      className="text-xs text-[var(--text-secondary)] underline hover:text-[var(--accent)]"
+                    >
+                      {preferLocalMatch ? '切回 Gemini 搜尋' : '改用本機顏色比對'}
+                    </button>
+                  )}
+                </div>
                 {cropOpen && <PhotoCrop photo={queryPhoto} disabled={Boolean(busy)} onApply={(region) =>
                   void run('更新框選中', async () => {
                     setQueryDescriptor(await describePhotoRegion(queryPhoto, region));
                     setManualQuery('');
                     setConfirmedId(null);
+                    setConfirmAppendId(null);
                   }, '已依框選範圍比對。')} />}
               </div>
             )}
@@ -1009,96 +1204,171 @@ export const IntakeAndMatchView: React.FC<IntakeAndMatchViewProps> = ({
           </div>
 
           <div className={`ui-surface p-4 sm:p-5 space-y-4 ${isDesktop ? 'col-span-7' : ''}`}>
-            <h2 className="text-sm font-semibold">
-              {manualQuery.trim() ? `手動查找 · ${lookupResults.length} 件` : lookup.busy
-                ? '比對中…'
-                : queryPhoto
-                  ? `找到 ${lookup.matches.length} 件可能的單品`
-                  : '比對結果'}
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold">
+                {manualQuery.trim()
+                  ? `手動查找 · ${lookupResults.length} 件`
+                  : useGeminiForMatch && queryPhoto
+                    ? matchAiStatus
+                    : lookup.busy
+                      ? '比對中…'
+                      : queryPhoto
+                        ? `找到 ${lookup.matches.length} 件可能的單品`
+                        : '搜尋結果'}
+              </h2>
+              {useGeminiForMatch && queryPhoto && duplicates.error && !manualQuery.trim() && (
+                <button type="button" onClick={duplicates.retry} className="text-xs font-semibold text-[var(--accent)] hover:underline">
+                  重試 Gemini 搜尋
+                </button>
+              )}
+            </div>
             <div className="flex flex-wrap gap-2">
               <input type="search" aria-label="手動搜尋衣櫃" value={manualQuery}
-                onChange={(e) => setManualQuery(e.target.value)} placeholder="依名稱、顏色或編號查找" className={FIELD + ' flex-1'} />
-              <button onClick={onFindManually} className="text-xs text-[var(--accent)] underline">瀏覽我的衣櫃</button>
+                onChange={(e) => {
+                  setManualQuery(e.target.value);
+                  setConfirmAppendId(null);
+                }} placeholder="依名稱、顏色或編號查找" className={FIELD + ' flex-1'} />
+              <button type="button" onClick={onFindManually} className="text-xs text-[var(--accent)] underline">瀏覽我的衣櫃</button>
             </div>
-            {lookup.unread > 0 && (
+            {(!useGeminiForMatch || Boolean(queryDescriptor)) && lookup.unread > 0 && (
               <p className="text-[11px] text-[var(--warn)]">有 {lookup.unread} 張衣櫃照片讀不到，沒有列入比對。</p>
             )}
 
-            {!queryPhoto && (
-              <p className="text-xs text-[var(--text-muted)]">選一張照片後，最像的最多 5 件會列在這裡。</p>
+            {!queryPhoto && !manualQuery.trim() && (
+              <p className="text-xs text-[var(--text-muted)]">
+                {similarityEnabled
+                  ? '選一張照片後，Gemini 會在已同步衣櫃中找出最相近的單品並列出比對理由。'
+                  : '選一張照片後，最像的最多 5 件會列在這裡。'}
+              </p>
             )}
 
-            {lookupResults.map(({ item, distance }) => {
+            {lookupResults.map(({ item, distance, reason }) => {
               const confirmed = confirmedId === item.itemId;
+              const confirmingAppend = confirmAppendId === item.itemId;
+              const pendingAction: PendingItemPhotoAction | undefined = queryPhoto ? {
+                itemId: item.itemId,
+                count: 1,
+                label: '確認是同一件，補入這張照片',
+                onConfirm: () => appendMatchPhotoToItem(item),
+              } : undefined;
               return (
                 <div
                   key={item.itemId}
-                  className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 transition ${
+                  className={`rounded-xl border p-3 space-y-2.5 transition ${
                     confirmed
                       ? 'border-[var(--ok)] bg-[var(--ok-soft)]/40'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]'
                   }`}
                 >
-                  <button
-                    className="flex items-center gap-3 text-left"
-                    onClick={() => onOpenItem(item)}
-                  >
-                    <img
-                      src={assetUrl(mainPhoto(item)?.url)}
-                      alt={item.name}
-                      className="h-16 w-12 rounded object-cover ui-plinth"
-                    />
-                    <div>
-                      {distance !== undefined && <div className="text-[10px] text-[var(--accent)]">{matchLabel(distance)}</div>}
-                      <div className="text-sm font-semibold">{item.name}</div>
-                      <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                        {[item.itemId, item.location, item.wearStatus].filter(Boolean).join(' · ')}
+                  <div className="flex items-start gap-3">
+                    <button
+                      type="button"
+                      className="shrink-0 overflow-hidden rounded-md ui-plinth focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+                      onClick={() => onOpenItem(item, pendingAction)}
+                      aria-label={`查看單品「${item.name}」`}
+                    >
+                      <img
+                        src={assetUrl(mainPhoto(item)?.url)}
+                        alt={item.name}
+                        className="h-16 w-12 object-cover"
+                      />
+                    </button>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+                        {distance !== undefined && (
+                          <span className="font-semibold text-[var(--accent)]">{matchLabel(distance)}</span>
+                        )}
+                        <span className="ui-mono">{item.itemId}</span>
+                        {item.location && <><span>·</span><span>{item.location}</span></>}
+                        <span>·</span>
+                        <span>{item.wearStatus}</span>
                       </div>
+                      <div className="text-sm font-semibold leading-snug text-[var(--text-primary)]">{item.name}</div>
+                      {reason && (
+                        <p className="rounded-md bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                          {reason}
+                        </p>
+                      )}
                     </div>
-                  </button>
-                  <div className="flex items-center gap-2">
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-2.5">
                     {item.wearStatus === '可穿' && (
                       <button
+                        type="button"
                         onClick={() => {
                           setConfirmedId(item.itemId);
                           onSelectForToday(item.itemId);
                         }}
                         className="ui-accent-btn px-3 py-1.5 text-xs font-semibold"
                       >
-                        {confirmed ? '已加入今日搭配' : '是這件，今天穿'}
+                        {confirmed ? '已加入今日必穿' : '是這件，今天穿'}
                       </button>
                     )}
-                    {queryPhoto && <button
-                      disabled={Boolean(busy)}
-                      onClick={() =>
-                        void run(
-                          '補照片中',
-                          () => onAddPhotos(item.itemId, [queryPhoto!]),
-                          `照片已補到「${item.name}」。`
-                        )
-                      }
-                      className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] disabled:opacity-50"
+                    <button
+                      type="button"
+                      onClick={() => onOpenItem(item, pendingAction)}
+                      className="ui-pill inline-flex items-center gap-1.5 border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
                     >
-                      補這張照
-                    </button>}
+                      <Eye className="h-3.5 w-3.5" />
+                      <span>查看單品</span>
+                    </button>
+                    {queryPhoto && (
+                      <button
+                        type="button"
+                        disabled={Boolean(busy)}
+                        onClick={() => setConfirmAppendId(confirmingAppend ? null : item.itemId)}
+                        className="ui-pill inline-flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] disabled:opacity-50"
+                      >
+                        <ImagePlus className="h-3.5 w-3.5" />
+                        <span>補這張照</span>
+                      </button>
+                    )}
                   </div>
+
+                  {confirmingAppend && queryPhoto && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--warn)]/40 bg-[var(--warn-soft)] px-3 py-2 text-xs">
+                      <span className="text-[var(--text-primary)]">
+                        確定把這張照片補進「{item.name}」？
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={Boolean(busy)}
+                          onClick={() => void appendMatchPhotoToItem(item)}
+                          className="ui-accent-btn px-3 py-1 text-xs font-semibold disabled:opacity-50"
+                        >
+                          確認補照片
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(busy)}
+                          onClick={() => setConfirmAppendId(null)}
+                          className="ui-pill border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs text-[var(--text-secondary)]"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
 
-            {queryPhoto && !lookup.busy && (
+            {queryPhoto && !(useGeminiForMatch ? duplicates.job?.state === 'queued' || duplicates.job?.state === 'working' : lookup.busy) && (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--border-strong)] p-3 text-xs">
                 <span className="flex items-center gap-2 text-[var(--text-secondary)]">
                   <Search className="h-4 w-4" />
-                  {lookup.matches.length > 0 ? '都不是？' : '衣櫃裡找不到相似的單品。'}
+                  {lookupResults.length > 0 ? '都不是？' : '衣櫃裡找不到相似的單品。'}
                 </span>
                 <button
+                  type="button"
                   onClick={() => {
                     setPhotos([queryPhoto]);
                     setForm(EMPTY_FORM);
                     setLink(undefined);
                     setUploadMode('single');
+                    setConfirmAppendId(null);
                     setNotice(null);
                     setActiveTab('upload');
                   }}

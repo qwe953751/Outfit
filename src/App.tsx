@@ -29,6 +29,7 @@ import {
   ItemDetailModal,
   PreferenceConfirmModal,
   UnownedItemModal,
+  type PendingItemPhotoAction,
 } from './components/Modals';
 import {
   buildFallbackWeather,
@@ -211,6 +212,7 @@ export function App() {
   const weatherRequest = useRef(0);
 
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
+  const [pendingItemPhotoAction, setPendingItemPhotoAction] = useState<PendingItemPhotoAction | null>(null);
   const [unownedTarget, setUnownedTarget] = useState<{
     proposalId: string;
     slotIndex: number;
@@ -236,6 +238,7 @@ export function App() {
 
   useEffect(() => {
     setActiveItemId(null);
+    setPendingItemPhotoAction(null);
     setPrefDraft(null);
     setUnownedTarget(null);
     setIntakeLink(undefined);
@@ -933,7 +936,10 @@ export function App() {
 
   const photoCount = allPhotoIds(ws).length + ws.wearLogs.filter((l) => l.photoUrl).length;
   const activeItem = ws.items.find((i) => i.itemId === activeItemId) ?? null;
-  const openItem = (item: WardrobeItem) => setActiveItemId(item.itemId);
+  const openItem = (item: WardrobeItem, photoAction?: PendingItemPhotoAction) => {
+    setActiveItemId(item.itemId);
+    setPendingItemPhotoAction(photoAction ?? null);
+  };
   const attached = ws.inspirations.find((i) => i.inspirationId === ws.attachedInspirationId) ?? null;
 
   return (
@@ -1185,7 +1191,12 @@ export function App() {
       <ItemDetailModal
         key={`item-${profileId}-${activeItemId}`}
         item={activeItem}
-        onClose={() => setActiveItemId(null)}
+        pendingPhotoAction={pendingItemPhotoAction && pendingItemPhotoAction.itemId === activeItem?.itemId ? pendingItemPhotoAction : undefined}
+        onClearPendingPhotoAction={() => setPendingItemPhotoAction(null)}
+        onClose={() => {
+          setActiveItemId(null);
+          setPendingItemPhotoAction(null);
+        }}
         onPatch={patchItem}
         onAddPhotos={handleAddPhotos}
         onDeletePhoto={handleDeleteItemPhoto}

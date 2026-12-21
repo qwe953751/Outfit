@@ -69,5 +69,16 @@ test('所有彈窗、對話框與可關閉面板的 X 按鈕皆套用 close-head
   assert.match(wardrobeView, /key:\s*'brand',\s*label:\s*'品牌'/);
   assert.match(wardrobeView, /key:\s*'collaboration',\s*label:\s*'聯名'/);
   assert.match(read('src/components/Modals.tsx'), /key:\s*'collaboration',\s*label:\s*'聯名'/);
-  assert.match(read('src/components/IntakeAndMatchView.tsx'), /key:\s*'collaboration',\s*label:\s*'聯名'/);
+  const intakeView = read('src/components/IntakeAndMatchView.tsx');
+  assert.match(intakeView, /key:\s*'collaboration',\s*label:\s*'聯名'/);
+  // 找衣與入庫採明確模式分離，相似卡片以「查看單品」為主動作、補照片前有明確二次確認，且預覽彈窗可直接確認補入
+  assert.match(intakeView, /role="tablist"\s+aria-label="入庫與找衣模式"/);
+  assert.match(intakeView, /查看單品/);
+  assert.match(intakeView, /改為補照到此單品/);
+  assert.match(intakeView, /確認補照片/);
+  assert.match(read('src/components/Modals.tsx'), /pendingPhotoAction/);
+  // 入庫與找衣相似搜尋使用 Gemini 4 Hydrogen (Low)
+  const providers = read('worker/providers.mjs');
+  assert.match(providers, /const effort = similarity \? 'low' : 'high';/);
+  assert.match(providers, /Gemini 4 Hydrogen \(Low\)/);
 });

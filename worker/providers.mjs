@@ -209,7 +209,7 @@ async function gemini(prompt, images, directory, signal, similarity) {
     const model = options.find((entry) => entry.id === 'model');
     if (!model) throw new WorkerError('model_unavailable');
     const requested = similarity ? undefined : process.env.OUTFIT_GEMINI_MODEL;
-    const effort = similarity ? 'medium' : 'high';
+    const effort = similarity ? 'low' : 'high';
     const namedEffort = new RegExp('\\b' + effort + '\\b', 'i');
     const matching = model.options.filter((entry) => requested
       ? [entry.value, entry.name].includes(requested)
@@ -236,7 +236,7 @@ async function gemini(prompt, images, directory, signal, similarity) {
     }
     const result = await call('session/prompt', { sessionId, prompt: content });
     if (result.stopReason !== 'end_turn') throw new WorkerError('model_failed');
-    return { result: parseResult(answer), modelName: similarity ? 'Gemini 4 Hydrogen (Medium)' : choice.name ?? choice.value };
+    return { result: parseResult(answer), modelName: similarity ? 'Gemini 4 Hydrogen (Low)' : choice.name ?? choice.value };
   } finally {
     lines.close();
     child.stdin.end();
