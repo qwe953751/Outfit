@@ -40,7 +40,7 @@
 ### 待部署及驗收
 - 派工已開啟。2026-12-20 22:42 正式站第一輪由私人 Mac 完成 GPT 與 Gemini，各附 2 張圖。CI 的 `SUPABASE_ACCESS_TOKEN` 仍缺 `edge_functions_secrets_write` 權限，`deploy-supabase.yml` 的 `worker=on`／`off` 不能用。要開關時由管理者在 Supabase 的 Edge Functions → Secrets 改 `OUTFIT_WORKER_ENABLED`。
 - 後端 v21 已部署（2026-12-20），會把 Gemini 的回覆與搭配一併回傳。待 Frank 在正式站問一題，確認左側有 Gemini 回覆、右側有「Gemini 搭配」。
-- 私人 Mac 的常駐服務已準備升至 v10；後端換版期間相容 v10、v9、v8（v7 僅接聊天室）。
+- 私人 Mac 的常駐服務已升級至 v10（2026-12-21，commit `da798c3`），GPT 與 Gemini 實圖驗證通過並印出 `[Outfit Worker v10] 已連上後端，等候派工`；後端 v25 換版期間相容 v10、v9、v8（v7 僅接聊天室）。
 - 公司 Windows 的常駐服務目前以 v9 執行中（換版期間可照常領件，但入庫搜尋仍走 Medium）。待在公司 Windows 拉取最新 `main` 後重跑 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows-worker.ps1` 換至 v10（啟用 Low 推理強度），再於正式站問一題、上傳照片驗收（記錄在 `%LOCALAPPDATA%\Outfit\Logs`）。重裝或換版步驟見 [開發環境](開發環境.md#安裝成-windows-常駐服務)。
 - 公司 Windows 2026-12-21 以 Worker v9 真 CLI 對模擬雲端走過：GPT 與 Gemini 各看 2 張真實照片、各自給 3 套與 4 套並達 1 套共識，入庫搜尋從 5 張圖找到同一件外套。GPT‑6.2 Sol 由本機 ChatGPT 帳號拒絕，改用可用的預設 High；Gemini 4 Hydrogen High 與 Medium 通過。私人 Mac 以 v6 真 CLI 對模擬雲端走過查證、GPT、Gemini、附圖與只換鞋（2026-12-19）。
 - GPT 首選已在正式站出現。待驗收 Gemini 搭配、達門檻的共識、選卡續聊與活動查證，以及 Windows 失敗時由 Mac 接手。見 [Drive API 設定](Google雲端設定.md#網站與-worker-的-drive-api)。
