@@ -29,13 +29,13 @@
 
 ### 已討論的結論
 - [F03／F07 左側 Chat 完整實作方案](待實作/F03-F07-Chat實作方案.md)的工項 01–06 已完成程式，實作與驗證紀錄寫在該文件最後。
-- [v1.13 聊天室規格](plan/Outfit_專案計劃與驗收_v1.13.md#05-ai-推薦的行為約定)：每次送出讀取該衣櫃已儲存的「穿搭 Prompt」，按題目附上選取的衣物、靈感圖或空清單。明確要求從衣櫃挑選時才讀取完整可穿衣櫃。具體活動先查場次和 dress code，兩個模型共用查證結果，保留 GPT 首選、風格候選、Gemini 搭配及達門檻的雙模型共識。
+- [v1.14 聊天室規格](plan/Outfit_專案計劃與驗收_v1.14.md#05-ai-推薦的行為約定)：每次送出讀取該衣櫃已儲存的「穿搭 Prompt」，按題目附上選取的衣物、靈感圖或空清單。明確要求從衣櫃挑選時才讀取完整可穿衣櫃。具體活動先查場次和 dress code，兩個模型共用查證結果，保留 GPT 首選、風格候選、Gemini 搭配及達門檻的雙模型共識。
 - F03／F07 已實作雙模型派工、GPT 首選、共識、選卡續聊、只換鞋與重整續查。Worker 關閉、訪客及未授權的帳號使用規則引擎。拍照找衣用顏色與輪廓比對。
 - 拍照找衣只用同一張照片的變暗、裁切、旋轉版本測過（33/33 排第一），還沒用真的重拍照片測。
 - Worker 的裝置身分憑當輪租約經 Outfit 後端唯讀取預覽，只拿得到本輪清單裡的檔案。其他已配置的 Google 工作區以各自的檢視者身分直接呼叫 Drive API。Worker 核對預覽 SHA-256，Supabase 負責派工和租約。
 - 本機拍照找衣已支援手動框選單件與名稱／編號查找。拍照找衣的外部視覺模型、潮流查證仍待串接。「新對話」會清掉舊對話，保留並切換多個聊天主題待評估。
-- 單件入庫與拍照找衣服的相似搜尋均由 Worker（公司 Windows 優先，私人 Mac 接手）使用 Gemini 4 Hydrogen（Low）搜尋已同步衣櫃，最多列兩件（Worker v10，2026-12-21 實測 5 組實圖與 Medium 結果 5/5 一致且平均提速約 13%，最複雜實穿照由 21.42 秒降至 16.70 秒）。待公司 Windows 更新至 v10 並以正式帳號驗證。發布證據見 [版本紀錄](版本紀錄.md)。
-- 2026-12-21 使用者決定公司 Windows 是 24 小時常駐的預設 Worker：GPT、Gemini、活動查證與入庫搜尋都先派給它，私人 Mac 接手 Windows 沒領、逾時或失敗的任務（藍圖 v1.13）。同一台的 Gemini 搭配與入庫搜尋共用一個執行位。
+- 單件入庫與拍照找衣服的相似搜尋均由 Worker（私人 Mac 優先，公司 Windows 接手）使用 Gemini 4 Hydrogen（Low）搜尋已同步衣櫃，最多列兩件（Worker v10，2026-12-21 實測 5 組實圖與 Medium 結果 5/5 一致且平均提速約 13%，最複雜實穿照由 21.42 秒降至 16.70 秒）。待公司 Windows 更新至 v10 並以正式帳號驗證。發布證據見 [版本紀錄](版本紀錄.md)。
+- 2026-12-21 晚間使用者改為私人 Mac 優先：GPT、Gemini、活動查證與入庫搜尋都先派 Mac，Mac 30 秒內沒領件、逾時或失敗時改派 24 小時開機的公司 Windows，每件只換一次裝置（藍圖 v1.14，推翻同日稍早 v1.13 的 Windows 優先）。某台沒登記金鑰時只派另一台。同一台的 Gemini 搭配與入庫搜尋共用一個執行位。
 
 ### 待部署及驗收
 - 派工已開啟。2026-12-20 22:42 正式站第一輪由私人 Mac 完成 GPT 與 Gemini，各附 2 張圖。CI 的 `SUPABASE_ACCESS_TOKEN` 仍缺 `edge_functions_secrets_write` 權限，`deploy-supabase.yml` 的 `worker=on`／`off` 不能用。要開關時由管理者在 Supabase 的 Edge Functions → Secrets 改 `OUTFIT_WORKER_ENABLED`。
@@ -43,7 +43,7 @@
 - 私人 Mac 的常駐服務已升級至 v10（2026-12-21，commit `da798c3`），GPT 與 Gemini 實圖驗證通過並印出 `[Outfit Worker v10] 已連上後端，等候派工`；後端 v25 換版期間相容 v10、v9、v8（v7 僅接聊天室）。
 - 公司 Windows 的常駐服務目前以 v9 執行中（換版期間可照常領件，但入庫搜尋仍走 Medium）。待在公司 Windows 拉取最新 `main` 後重跑 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-windows-worker.ps1` 換至 v10（啟用 Low 推理強度），再於正式站問一題、上傳照片驗收（記錄在 `%LOCALAPPDATA%\Outfit\Logs`）。重裝或換版步驟見 [開發環境](開發環境.md#安裝成-windows-常駐服務)。
 - 公司 Windows 2026-12-21 以 Worker v9 真 CLI 對模擬雲端走過：GPT 與 Gemini 各看 2 張真實照片、各自給 3 套與 4 套並達 1 套共識，入庫搜尋從 5 張圖找到同一件外套。GPT‑6.2 Sol 由本機 ChatGPT 帳號拒絕，改用可用的預設 High；Gemini 4 Hydrogen High 與 Medium 通過。私人 Mac 以 v6 真 CLI 對模擬雲端走過查證、GPT、Gemini、附圖與只換鞋（2026-12-19）。
-- GPT 首選已在正式站出現。待驗收 Gemini 搭配、達門檻的共識、選卡續聊與活動查證，以及 Windows 失敗時由 Mac 接手。見 [Drive API 設定](Google雲端設定.md#網站與-worker-的-drive-api)。
+- GPT 首選已在正式站出現。待驗收 Gemini 搭配、達門檻的共識、選卡續聊與活動查證，以及 Mac 關機、休眠或失敗時約 30 秒後由公司 Windows 接手。見 [Drive API 設定](Google雲端設定.md#網站與-worker-的-drive-api)。
 - 100／300／500 張的取圖與核對已用模擬檔案量過，500 張約 5 秒（每張模擬 40 ms 延遲），501 張或合計超過 48 MB 會擋下。模型看 100 張以上真實照片的耗時、用量與命中率仍待正式衣櫃實測（目標先訂 10 次至少 7 次願穿）。
 
 ---

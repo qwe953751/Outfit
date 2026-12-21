@@ -33,44 +33,44 @@ test('PostgreSQL 任務佇列可重複部署，雙模型獨立、完整租約驗
     assert.equal((await jobs(other)).length, 1);
 
     const [gemini, gpt] = await jobs(main);
-    assert.equal(gpt.device, 'windows');
-    assert.equal(gemini.device, 'windows');
+    assert.equal(gpt.device, 'mac');
+    assert.equal(gemini.device, 'mac');
     const broadcasts = (await pg.query('select topic, private, payload from realtime.messages')).rows;
     assert.equal(broadcasts.length, 3);
     assert.ok(broadcasts.every((row) => row.private && Object.keys(row.payload).sort().join() === 'model,offer,runId'));
 
-    assert.equal(await move('claim', main, 'gpt', 'mac', gpt.offer), null);
+    assert.equal(await move('claim', main, 'gpt', 'windows', gpt.offer), null);
     const claims = await Promise.all([
-      move('claim', main, 'gpt', 'windows', gpt.offer),
-      move('claim', main, 'gpt', 'windows', gpt.offer),
+      move('claim', main, 'gpt', 'mac', gpt.offer),
+      move('claim', main, 'gpt', 'mac', gpt.offer),
     ]);
     assert.equal(claims.filter(Boolean).length, 1);
-    const win = claims.find(Boolean);
-    assert.equal(await move('claim', main, 'gemini', 'mac', gemini.offer), null);
-    const gem = await move('claim', main, 'gemini', 'windows', gemini.offer);
-    assert.deepEqual(await move('finish', main, 'gemini', 'windows', gem.lease, { good: true }), { ok: true });
-    assert.deepEqual(await move('renew', main, 'gpt', 'windows', win.lease), { ok: true });
+    const first = claims.find(Boolean);
+    assert.equal(await move('claim', main, 'gemini', 'windows', gemini.offer), null);
+    const gem = await move('claim', main, 'gemini', 'mac', gemini.offer);
+    assert.deepEqual(await move('finish', main, 'gemini', 'mac', gem.lease, { good: true }), { ok: true });
+    assert.deepEqual(await move('renew', main, 'gpt', 'mac', first.lease), { ok: true });
 
     await pg.query("update public.outfit_chat_jobs set wake_at = now() - interval '1 second' where run_id = $1 and model = 'gpt'", [main]);
     await pg.exec('select public.outfit_chat_tick()');
     const [done, rerouted] = await jobs(main);
     assert.equal(done.state, 'ok');
-    assert.equal(rerouted.device, 'mac');
+    assert.equal(rerouted.device, 'windows');
     assert.equal(rerouted.state, 'queued');
     assert.notEqual(rerouted.offer, gpt.offer);
-    assert.equal(await move('finish', main, 'gpt', 'windows', win.lease, { stale: true }), null);
-    const mac = await move('claim', main, 'gpt', 'mac', rerouted.offer);
-    assert.deepEqual(await move('finish', main, 'gpt', 'mac', mac.lease, { first: true }), { ok: true });
-    assert.equal(await move('finish', main, 'gpt', 'mac', mac.lease, { replay: true }), null);
+    assert.equal(await move('finish', main, 'gpt', 'mac', first.lease, { stale: true }), null);
+    const backupClaim = await move('claim', main, 'gpt', 'windows', rerouted.offer);
+    assert.deepEqual(await move('finish', main, 'gpt', 'windows', backupClaim.lease, { first: true }), { ok: true });
+    assert.equal(await move('finish', main, 'gpt', 'windows', backupClaim.lease, { replay: true }), null);
     assert.equal(await enqueue(followup, user1, 'followup'), true);
 
     const [offline] = await jobs(followup);
-    await move('claim', followup, 'gpt', 'windows', offline.offer).then((win) =>
-      move('finish', followup, 'gpt', 'windows', win.lease, null, 'CLI failure'));
-    const [backup] = await jobs(followup);
-    assert.equal(backup.device, 'mac');
-    await move('claim', followup, 'gpt', 'mac', backup.offer).then((claim) =>
+    await move('claim', followup, 'gpt', 'mac', offline.offer).then((claim) =>
       move('finish', followup, 'gpt', 'mac', claim.lease, null, 'CLI failure'));
+    const [backup] = await jobs(followup);
+    assert.equal(backup.device, 'windows');
+    await move('claim', followup, 'gpt', 'windows', backup.offer).then((claim) =>
+      move('finish', followup, 'gpt', 'windows', claim.lease, null, 'CLI failure'));
     assert.equal((await jobs(followup))[0].state, 'error');
 
     await pg.query("update public.outfit_chat_runs set created_at = now() - interval '25 hours' where id = $1", [main]);
@@ -109,7 +109,7 @@ test('活動查證先派單一任務，完成或兩台都失敗才派搭配；�
     const found = await enqueue(true);
     let state = await jobs(found);
     assert.deepEqual(Object.keys(state), ['research']);
-    assert.equal(state.research.device, 'windows');
+    assert.equal(state.research.device, 'mac');
     await pg.query("update public.outfit_chat_runs set deadline = now() + interval '1 minute' where id = $1", [found]);
     assert.deepEqual(await finish(found, state.research, { state: 'ok', event: '測試活動' }), { ok: true });
     state = await jobs(found);
@@ -125,7 +125,7 @@ test('活動查證先派單一任務，完成或兩台都失敗才派搭配；�
     state = await jobs(missing);
     await finish(missing, state.research, null, 'CLI failure');
     state = await jobs(missing);
-    assert.deepEqual([state.research.device, state.research.state, state.gpt], ['mac', 'queued', undefined]);
+    assert.deepEqual([state.research.device, state.research.state, state.gpt], ['windows', 'queued', undefined]);
     await pg.query("update public.outfit_chat_jobs set wake_at = now() - interval '1 second' where run_id = $1", [missing]);
     await pg.exec('select public.outfit_chat_tick()');
     state = await jobs(missing);
@@ -149,7 +149,7 @@ test('活動查證先派單一任務，完成或兩台都失敗才派搭配；�
   }
 });
 
-test('Gemini 與入庫搜尋先派常駐的 Windows，失敗或沒領件才改派 Mac；Windows 未登記時直接派 Mac', async () => {
+test('私人 Mac 優先、公司 Windows 備援：Mac 30 秒沒領或失敗改派 Windows，每件只換一次；某台未登記時只派另一台', async () => {
   const pg = await openChatDb();
   try {
     const owner = randomUUID();
@@ -170,33 +170,56 @@ test('Gemini 與入庫搜尋先派常駐的 Windows，失敗或沒領件才改�
       const claim = await move('claim', id, job, job.offer);
       return move('finish', id, job, claim.lease, result, error);
     };
+    const expire = async (id) => {
+      await pg.query("update public.outfit_chat_jobs set wake_at = now() - interval '1 second' where run_id = $1", [id]);
+      await pg.exec('select public.outfit_chat_tick()');
+    };
 
+    // Mac 在線時幾秒內就會領件，只等 30 秒；Mac 的 Gemini 失敗改派 Windows 完成。
     const chat = await enqueue({ kind: 'generate' });
     let state = await jobs(chat);
-    assert.deepEqual([state.gpt.device, state.gemini.device], ['windows', 'windows']);
-    assert.ok(state.gemini.wait <= 90);
+    assert.deepEqual([state.gpt.device, state.gemini.device], ['mac', 'mac']);
+    assert.ok(state.gpt.wait <= 30 && state.gemini.wait <= 30 && state.gemini.wait >= 25);
     assert.deepEqual(await finish(chat, state.gemini, null, 'CLI failure'), { ok: true });
     state = await jobs(chat);
-    assert.deepEqual([state.gemini.device, state.gemini.state, state.gemini.error], ['mac', 'queued', 'CLI failure']);
+    assert.deepEqual([state.gemini.device, state.gemini.state, state.gemini.error], ['windows', 'queued', 'CLI failure']);
+    assert.ok(state.gemini.wait > 60);
     assert.deepEqual(await finish(chat, state.gemini, { ok: 1 }), { ok: true });
     assert.deepEqual(await finish(chat, state.gpt, { ok: 1 }), { ok: true });
 
-    // Windows 沒在時間內領入庫搜尋，排程改派 Mac；Mac 也失敗就結束。
+    // Mac 離線沒領入庫搜尋，排程改派 Windows；Windows 也沒領就結束，不會再丟回 Mac。
     const search = await enqueue({ kind: 'similarity' });
     state = await jobs(search);
-    assert.equal(state.similarity.device, 'windows');
-    await pg.query("update public.outfit_chat_jobs set wake_at = now() - interval '1 second' where run_id = $1", [search]);
-    await pg.exec('select public.outfit_chat_tick()');
+    assert.equal(state.similarity.device, 'mac');
+    await expire(search);
     state = await jobs(search);
-    assert.deepEqual([state.similarity.device, state.similarity.state], ['mac', 'queued']);
-    await finish(search, state.similarity, null, 'CLI failure');
-    assert.equal((await jobs(search)).similarity.state, 'error');
+    assert.deepEqual([state.similarity.device, state.similarity.state, state.similarity.error], ['windows', 'queued', '裝置未在時間內領件']);
+    await expire(search);
+    state = await jobs(search);
+    assert.deepEqual([state.similarity.device, state.similarity.state], ['windows', 'error']);
 
-    const unregistered = await enqueue({ kind: 'generate', firstDevice: 'mac' });
+    // 部署前還在 Windows 排隊的舊任務，第一次失敗仍改派 Mac。
+    const legacy = await enqueue({ kind: 'followup' });
+    await pg.query("update public.outfit_chat_jobs set device = 'windows' where run_id = $1", [legacy]);
+    await expire(legacy);
+    assert.deepEqual([(await jobs(legacy)).gpt.device, (await jobs(legacy)).gpt.state], ['mac', 'queued']);
+    await expire(legacy);
+
+    // Windows 沒登記金鑰：全部只派 Mac、等 120 秒，失敗不改派。
+    const unregistered = await enqueue({ kind: 'generate', onlyDevice: 'mac' });
     state = await jobs(unregistered);
     assert.deepEqual([state.gpt.device, state.gemini.device], ['mac', 'mac']);
-    const offline = await enqueue({ kind: 'similarity', firstDevice: 'mac' });
-    assert.equal((await jobs(offline)).similarity.device, 'mac');
+    assert.ok(state.gpt.wait > 100);
+    await finish(unregistered, state.gemini, null, 'CLI failure');
+    assert.deepEqual([(await jobs(unregistered)).gemini.device, (await jobs(unregistered)).gemini.state], ['mac', 'error']);
+    await finish(unregistered, state.gpt, { ok: 1 });
+
+    // Mac 沒登記金鑰：全部只派 Windows。
+    const macless = await enqueue({ kind: 'similarity', onlyDevice: 'windows' });
+    state = await jobs(macless);
+    assert.equal(state.similarity.device, 'windows');
+    await expire(macless);
+    assert.deepEqual([(await jobs(macless)).similarity.device, (await jobs(macless)).similarity.state], ['windows', 'error']);
   } finally {
     await pg.close();
   }

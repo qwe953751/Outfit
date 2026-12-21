@@ -162,8 +162,9 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
     if (typeof id !== 'string' || !ID.test(id)) throw fail('bad_request', '任務識別碼無效');
     return id;
   };
-  // Windows 沒有登記金鑰就不可能領件，所有任務直接派給 Mac，不用等它逾時。
-  const routed = (input) => deviceKeys?.windows === '' ? { ...input, firstDevice: 'mac' } : input;
+  // 私人 Mac 優先、公司 Windows 備援。某台沒有登記金鑰就不可能領件，只派另一台，不用等它逾時。
+  const routed = (input) => deviceKeys?.windows === '' ? { ...input, onlyDevice: 'mac' }
+    : deviceKeys?.mac === '' ? { ...input, onlyDevice: 'windows' } : input;
   const getRun = async (id) => (await rows('runs', { id: eq(requireId(id)) }))[0];
   const getJobs = (id) => rows('jobs', { run_id: eq(id) });
   /** 一輪任務屬於送出時的帳號、試算表和照片位置。只同步紀錄的帳號沒有照片位置，rootId 是空字串。 */
@@ -298,7 +299,7 @@ export function createChatActions({ env, supabase, supabaseJson, readBook, fail,
         const workspace = await ownerWorkspace(run);
         // 查證只需要問題本身，衣櫃、偏好和照片都不交出去。
         if (model === 'research') return { claim: { lease: job.lease, input: { prompt: run.input.prompt }, workspace: null } };
-        const { firstDevice: _, ...asked } = run.input;
+        const { firstDevice: _, onlyDevice: __, ...asked } = run.input;
         const input = run.evidence ? { ...asked, evidence: run.evidence } : asked;
         if (!run.input.photos.length) return { claim: { lease: job.lease, input, workspace: null } };
         const viewerEmail = workspace?.viewers?.[device];
