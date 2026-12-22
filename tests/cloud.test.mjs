@@ -91,14 +91,22 @@ test('評價、靈感場合、實穿的搭配名稱、官網連結、聯名、�
   const b = await ready();
   await b.call('pull');
   b.sheet('Items').cells = b.sheet('Items').cells.map((row) => row.slice(0, -3));
-  const pc = device(closet(item(1, 'a', { officialUrl: url, brand: "FREAK'S STORE", collaboration: collab, productCode })));
+  const photoFree = item(2, 'b', { color: '', colorHex: '#888888', mainPhotoId: '', photos: [] });
+  const pc = device(closet(item(1, 'a', { officialUrl: url, brand: "FREAK'S STORE", collaboration: collab, productCode }), photoFree));
   await syncDevice(b, pc);
   assert.deepEqual(b.sheet('Items').cells[0], TABLES.Items);
   const phone = device();
   await syncDevice(b, phone);
-  assert.equal(phone.ws.items[0].officialUrl, url);
-  assert.equal(phone.ws.items[0].collaboration, collab);
-  assert.equal(phone.ws.items[0].productCode, productCode);
+  const catalogItem = phone.ws.items.find((entry) => entry.itemId === 'ITM-1');
+  assert.equal(catalogItem.officialUrl, url);
+  assert.equal(catalogItem.collaboration, collab);
+  assert.equal(catalogItem.productCode, productCode);
+  // 只建單品紀錄時，其他裝置也能收到單品，並保留空的主圖與照片清單。
+  const received = phone.ws.items.find((entry) => entry.itemId === photoFree.itemId);
+  assert.equal(received.name, photoFree.name);
+  assert.equal(received.mainPhotoId, '');
+  assert.deepEqual(received.photos, []);
+  assert.equal(received.color, '');
 });
 
 test('權限：沒登入、憑證無效回 401；同專案其他帳號回 403；錯誤訊息不含金鑰', async () => {

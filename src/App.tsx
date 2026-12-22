@@ -202,7 +202,6 @@ export function App() {
   const { data, getData, setData, status, saveStatus, commitWorkspace, commit } = useAppData();
   const [windowWidth, setWindowWidth] = useState(window.innerWidth);
   const [activePage, setActivePage] = useState<NavPage>(notesTab === 'my' || notesTab === 'exceptions' ? 'notes' : 'workbench');
-  const [intakeTab, setIntakeTab] = useState<'upload' | 'match'>('upload');
   const [intakeLink, setIntakeLink] = useState<IntakeLink>();
   const [focusedInspirationId, setFocusedInspirationId] = useState<string>();
 
@@ -545,6 +544,7 @@ export function App() {
         if (d.existingItemId && !existing) throw new Error('有要補照的原單品已移除，請重新選擇');
         if (!existing && (!d.name || !d.category)) throw new Error('新單品需要名稱與類別');
         const itemId = existing ? existing.itemId : nextId('ITM', itemIds, itemOffset++);
+        const needsMainPhoto = !existing || existing.photos.length === 0;
         const photos = d.photos.map((ph, i) => ({
           photoId: nextId('PH', photoIds, photoOffset++),
           entityType: 'item' as const,
@@ -552,10 +552,14 @@ export function App() {
           url: stored[n][i].url,
           originalFilename: ph.originalFilename,
           mimeType: ph.mimeType,
-          role: i === 0 && !existing ? ('主圖' as const) : ('細節' as const),
+          role: i === 0 && needsMainPhoto ? ('主圖' as const) : ('細節' as const),
         }));
         if (existing) {
-          appended.set(itemId, { ...existing, photos: [...existing.photos, ...photos] });
+          appended.set(itemId, {
+            ...existing,
+            mainPhotoId: needsMainPhoto ? photos[0]?.photoId ?? '' : existing.mainPhotoId,
+            photos: [...existing.photos, ...photos],
+          });
           return [];
         }
         return [{
@@ -574,7 +578,7 @@ export function App() {
           ...(d.officialUrl ? { officialUrl: d.officialUrl } : {}),
           ownershipStatus: '已擁有',
           wearStatus: d.wearStatus,
-          mainPhotoId: photos[0].photoId,
+          mainPhotoId: photos[0]?.photoId ?? '',
           photos,
           tags: d.tags,
           wearCount: 0,
@@ -596,16 +600,20 @@ export function App() {
       const item = w.items.find((i) => i.itemId === itemId);
       if (!item) throw new Error('原單品已移除，請重新選擇');
       const ids = allPhotoIds(w);
+      const needsMainPhoto = item.photos.length === 0;
+      const added = stored.map(({ url, originalFilename, mimeType }, n) => ({
+        photoId: nextId('PH', ids, n), entityType: 'item' as const,
+        entityId: itemId, url, originalFilename, mimeType,
+        role: needsMainPhoto && n === 0 ? ('主圖' as const) : ('細節' as const),
+      }));
       const next = linkIntake(w, link, item);
       return {
         ...next,
         intakeDraft: next.intakeDraft?.id === draftId ? undefined : next.intakeDraft,
         items: next.items.map((i) => i === item ? {
           ...i,
-          photos: [...i.photos, ...stored.map(({ url, originalFilename, mimeType }, n) => ({
-            photoId: nextId('PH', ids, n), entityType: 'item' as const,
-            entityId: itemId, url, originalFilename, mimeType, role: '細節' as const,
-          }))],
+          mainPhotoId: needsMainPhoto ? added[0]?.photoId ?? '' : i.mainPhotoId,
+          photos: [...i.photos, ...added],
         } : i),
       };
     }, stored);
@@ -799,7 +807,6 @@ export function App() {
   };
   const openLinkedIntake = (link: IntakeLink) => {
     setUnownedTarget(null);
-    setIntakeTab('upload');
     setIntakeLink(link);
     setActivePage('intake');
   };
@@ -1044,26 +1051,20 @@ export function App() {
             onSetConstraint={setConstraint}
             onOpenItem={openItem}
             onGoWorkbench={() => setActivePage('workbench')}
-            onGoIntake={(tab) => {
-              setIntakeLink(undefined);
-              setIntakeTab(tab);
-              setActivePage('intake');
-            }}
+            onGoIntake={() => navigate('intake')}
           />
         )}
 
         {activePage === 'intake' && (
           <IntakeAndMatchView
-            key={`${profileId}-${intakeTab}-${intakeLink?.id ?? ''}-${intakeLink?.index ?? ''}`}
+            key={`${profileId}-${intakeLink?.id ?? ''}-${intakeLink?.index ?? ''}`}
             device={device}
-            initialTab={intakeTab}
             items={ws.items}
             draft={ws.intakeDraft}
             startLink={intakeLink}
             onSaveDraft={handleSaveDraft}
             onDiscardDraft={(id) => save((w) => w.intakeDraft?.id === id ? { ...w, intakeDraft: undefined } : w)}
             onFindManually={() => navigate('wardrobe')}
-            cloudLinked={Boolean(cloud.link?.loginId && cloud.link.sheetUrl)}
             similarityEnabled={workerMode}
             similarityApi={cloud.api}
             onAddItems={handleAddItems}

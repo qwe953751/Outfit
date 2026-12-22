@@ -229,14 +229,24 @@ export const ItemDetailModal: React.FC<{
           {/* Left Gallery */}
           <div className="sm:col-span-5 space-y-2.5">
             <div className="relative aspect-[3/4] overflow-hidden rounded-xl border border-[var(--border-subtle)] ui-plinth">
-              <img
-                src={assetUrl(activePhoto?.url)}
-                alt={item.name}
-                className="h-full w-full object-cover"
-              />
-              <span className="ui-mono absolute left-2 top-2 rounded bg-black/65 px-2 py-0.5 text-[10px] text-white">
-                {activePhoto?.photoId} · {activePhoto?.role}
-              </span>
+              {activePhoto ? (
+                <>
+                  <img src={assetUrl(activePhoto.url)} alt={item.name} className="h-full w-full object-cover" />
+                  <span className="ui-mono absolute left-2 top-2 rounded bg-black/65 px-2 py-0.5 text-[10px] text-white">
+                    {activePhoto.photoId} · {activePhoto.role}
+                  </span>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  aria-label="補照片"
+                  onClick={() => photoInput.current?.click()}
+                  disabled={busy}
+                  className="flex h-full w-full flex-col items-center justify-center gap-2 text-sm text-[var(--accent)] hover:bg-[var(--accent-soft)] disabled:opacity-50"
+                >
+                  <ImagePlus aria-hidden="true" className="h-5 w-5" /> 補照片
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -255,6 +265,7 @@ export const ItemDetailModal: React.FC<{
               ))}
               <input
                 ref={photoInput}
+                aria-label="單品補照檔案"
                 type="file"
                 accept="image/*"
                 multiple
@@ -265,15 +276,17 @@ export const ItemDetailModal: React.FC<{
                   });
                 }}
               />
-              <button
-                type="button"
-                onClick={() => photoInput.current?.click()}
-                disabled={busy}
-                aria-label="補照片"
-                className="flex h-14 w-11 items-center justify-center rounded border border-dashed border-[var(--border-strong)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
-              >
-                <ImagePlus className="h-4 w-4" />
-              </button>
+              {activePhoto && (
+                <button
+                  type="button"
+                  onClick={() => photoInput.current?.click()}
+                  disabled={busy}
+                  aria-label="補照片"
+                  className="flex h-14 w-11 items-center justify-center rounded border border-dashed border-[var(--border-strong)] text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                >
+                  <ImagePlus className="h-4 w-4" />
+                </button>
+              )}
             </div>
             {activePhoto && (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">

@@ -73,12 +73,16 @@ test('所有彈窗、對話框與可關閉面板的 X 按鈕皆套用 close-head
   const intakeView = read('src/components/IntakeAndMatchView.tsx');
   assert.match(intakeView, /key:\s*'collaboration',\s*label:\s*'聯名'/);
   assert.match(intakeView, /key:\s*'productCode',\s*label:\s*'貨號'/);
-  // 找衣與入庫採明確模式分離，相似卡片以「查看單品」為主動作、補照片前有明確二次確認，且預覽彈窗可直接確認補入
-  assert.match(intakeView, /role="tablist"\s+aria-label="入庫與找衣模式"/);
+  // 單件入庫共用找衣入口。可以直接建檔，有上傳主圖時會先搜尋。
+  assert.doesNotMatch(intakeView, /入庫與找衣模式|initialTab|ref=\{matchInput\}/);
+  assert.match(intakeView, /const queryPhoto = uploadMode === 'single' \? photos\[0\] : undefined/);
+  assert.match(intakeView, /\{\(!searching \|\| isManualSearch\) && \(/);
+  assert.match(intakeView, /const singleReady = Boolean\(form.name.trim\(\)\) && form.category !== null/);
   assert.match(intakeView, /查看單品/);
-  assert.match(intakeView, /改為補照到此單品/);
+  assert.match(intakeView, /補照到此單品/);
   assert.match(intakeView, /確認補照片/);
   assert.match(read('src/components/Modals.tsx'), /pendingPhotoAction/);
+  assert.equal((wardrobeView.match(/onClick=\{onGoIntake\}/g) ?? []).length, 1);
   // 入庫與找衣相似搜尋使用 Gemini 4 Hydrogen (Low)
   const providers = read('worker/providers.mjs');
   assert.match(providers, /const effort = similarity \? 'low' : 'high';/);

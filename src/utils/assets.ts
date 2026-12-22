@@ -20,6 +20,7 @@ export function resolvedPhotoUrl(url: string): string | undefined {
  * 本機照片庫（idb:）、以及 data:／blob:／http(s)。
  */
 export function assetUrl(path?: string): string {
+  if (path === undefined) return BLANK;
   if (!path) return '';
   // 還沒從雲端下載好的照片先用透明圖，避免出現破圖。
   if (path.startsWith('idb:')) return photoUrls.get(path) || BLANK;

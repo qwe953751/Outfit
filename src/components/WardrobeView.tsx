@@ -31,7 +31,7 @@ interface WardrobeViewProps {
   onSetConstraint: (itemId: string, role: SelectionRole | null) => void;
   onOpenItem: (item: WardrobeItem) => void;
   onGoWorkbench: () => void;
-  onGoIntake: (tab: 'upload' | 'match') => void;
+  onGoIntake: () => void;
 }
 
 const CATEGORIES: CategoryType[] = ['外套', '上衣', '褲裙', '洋裝', '鞋', '包', '配件'];
@@ -134,22 +134,14 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => onGoIntake('match')}
-            className="ui-pill flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)]"
-          >
-            <Camera className="h-3.5 w-3.5 text-[var(--accent)]" />
-            <span>拍照找衣服</span>
-          </button>
-          <button
-            onClick={() => onGoIntake('upload')}
-            className="ui-accent-btn flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold transition"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>新增單品</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={onGoIntake}
+          className="ui-accent-btn flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold transition"
+        >
+          <Camera className="h-3.5 w-3.5" />
+          <span>拍照找衣與入庫</span>
+        </button>
       </div>
 
       {showDemoNotice && (
@@ -374,12 +366,19 @@ export const WardrobeView: React.FC<WardrobeViewProps> = ({
             >
               {/* Image Plinth */}
               <div className="relative aspect-[3/4] w-full overflow-hidden ui-plinth">
-                <img
-                  src={assetUrl(mainPhoto(item)?.url)}
-                  alt={item.name}
-                  loading="lazy"
-                  className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.03]"
-                />
+                {item.photos.length > 0 ? (
+                  <img
+                    src={assetUrl(mainPhoto(item)?.url)}
+                    alt={item.name}
+                    loading="lazy"
+                    className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.03]"
+                  />
+                ) : (
+                  <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-[var(--text-secondary)]">
+                    <Camera aria-hidden="true" className="h-5 w-5" />
+                    尚無照片
+                  </div>
+                )}
 
                 {/* Top-Left Badge */}
                 <div className="absolute left-2.5 top-2.5 flex flex-wrap gap-1">
