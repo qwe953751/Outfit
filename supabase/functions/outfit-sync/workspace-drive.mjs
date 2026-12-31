@@ -148,6 +148,16 @@ export function workspaceDirectory({ env, drive, request, fail, personal }) {
   /** 服務帳號只有檔案本身的具名權限時，Google 不回傳上層編號；看得到而且不對才算移走。 */
   const inside = (file, parents) => !file.parents?.length || parents.includes(file.parents[0]);
 
+  /**
+   * 照片資料夾還在這個工作區。本人授權的資料夾直接放在 rootId；photoRoot 不同時是還沒搬完的舊位置，兩邊都算。
+   * 其他工作區的 photoRoot 就是 rootId，上層一定看得到，要完全相符。
+   */
+  const photoFolder = (workspace, file, id) => {
+    const { rootId, photoRoot, driveId } = workspace;
+    if (workspace.transport !== 'edge') return child(file, id, photoRoot, driveId, FOLDER);
+    return file?.id === id && !file.driveId && file.trashed === false && file.mimeType === FOLDER && inside(file, [rootId, photoRoot]);
+  };
+
   async function checkedSheetToken(workspace) {
     const token = await workspace.writeToken();
     const { rootId, photoRoot, driveId, sheetId } = workspace;
@@ -161,7 +171,7 @@ export function workspaceDirectory({ env, drive, request, fail, personal }) {
     return token;
   }
 
-  /** Outfit 自己的資料夾還在使用者指定的資料夾裡，才繼續上傳。 */
+  /** 還沒搬完的帳號：舊的那一層還在使用者指定的資料夾裡，才繼續上傳。 */
   async function checkPhotoRoot(workspace, token) {
     const { rootId, photoRoot } = workspace;
     if (photoRoot === rootId) return;
@@ -206,5 +216,5 @@ export function workspaceDirectory({ env, drive, request, fail, personal }) {
     if (await outsidePhotos(workspace, rows)) throw fail('drive_migration', '試算表仍引用舊工作區的照片，請先完成照片遷移');
   }
 
-  return { forUser, linked, requireLinked, checkWorkspace, checkedSheetToken, checkPhotoRoot, checkExistingPhotos, outsidePhotos, metadata, child };
+  return { forUser, linked, requireLinked, checkWorkspace, checkedSheetToken, checkPhotoRoot, checkExistingPhotos, outsidePhotos, metadata, child, photoFolder };
 }

@@ -23,6 +23,8 @@ const json = (body, status = 200) => Response.json(body, { status });
 const FOLDER = 'application/vnd.google-apps.folder';
 const SPREADSHEET = 'application/vnd.google-apps.spreadsheet';
 const SERVICE_ACCOUNT = 'robot@google.test';
+/** 同一個人在每個檔案上的權限編號都一樣，和 Google 相同。 */
+const permissionId = (email) => 'user-' + email;
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
 const newBook = (title) => ({ title, sheets: [{ id: 0, title: '工作表1', rowCount: 1000, cells: [] }], named: [] });
@@ -49,6 +51,10 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     appMayUseForeignParent: false,
     /** Google 拒絕移動資料夾（'deny'），或回成功卻沒移（'ignore'）。 */
     moves: '',
+    /** 測試用：再移動這麼多次之後 Google 就拒絕，測搬到一半失敗。 */
+    movesLeft: Infinity,
+    /** 測試用：剛分享的權限還沒生效，接下來這麼多次修改都被拒。 */
+    shareLag: 0,
     /** 測試用：App 看不到自己沒有權限的上層資料夾編號。 */
     hideForeignParents: false,
     sessions: [],
@@ -275,15 +281,26 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     return json({ message: 'not found' }, 404);
   }
 
-  /** 這個 Google 帳號對檔案的權限：owner／writer／reader／''（看不到）。分享沿著上層資料夾繼承。 */
+  /** 具名分享（含從上層繼承來的），不含「知道連結的任何人」。 */
+  const named = (f, account, depth = 0) => Boolean(f) && depth <= 20 && (f.account === account ||
+    Boolean(f.editors?.includes(account) || f.viewers?.includes(account)) ||
+    (!f.inheritedPermissionsDisabled && (f.parents ?? []).some((p) => named(state.google.files.get(p), account, depth + 1))));
+
+  /**
+   * 這個 Google 帳號對檔案的權限：owner／writer／reader／metadata／''（看不到）。分享沿著上層資料夾繼承。
+   * 關掉繼承的資料夾，上層的具名使用者只看得到名稱（metadata），打不開也看不到裡面。
+   */
   function roleOf(f, account, depth = 0) {
     if (!f || depth > 20) return '';
     if (f.account === account) return 'owner';
     if (f.editors?.includes(account)) return 'writer';
     // 「知道連結的任何人」：任何登入的 Google 身分（含 service account）拿檔案編號就能用。
     if (f.anyone === 'writer') return 'writer';
-    const inherited = f.inheritedPermissionsDisabled ? '' : (f.parents ?? []).map((p) => roleOf(state.google.files.get(p), account, depth + 1)).find(Boolean);
-    return inherited || (f.viewers?.includes(account) || f.anyone === 'reader' ? 'reader' : '');
+    const parents = (f.parents ?? []).map((p) => state.google.files.get(p));
+    const inherited = f.inheritedPermissionsDisabled ? ''
+      : parents.map((p) => roleOf(p, account, depth + 1)).find((role) => role && role !== 'metadata');
+    return inherited || (f.viewers?.includes(account) || f.anyone === 'reader' ? 'reader' : '') ||
+      (f.inheritedPermissionsDisabled && parents.some((p) => named(p, account, depth + 1)) ? 'metadata' : '');
   }
   const used = (account) => [...state.google.files.values()].filter((f) => f.account === account).reduce((n, f) => n + (f.data?.length ?? 0), 0);
 
@@ -401,8 +418,14 @@ export function createBackend({ password = 'correct-horse' } = {}) {
     const [_, changedFile, changedPermission] = /^\/drive\/v3\/files\/([^/]+)\/permissions\/([^/]+)$/.exec(path) ?? [];
     if (changedFile && method === 'DELETE') {
       const f = g.files.get(changedFile);
-      if (!canEdit(f) || changedPermission !== 'anyone') return error(403, 'Cannot update permissions');
-      delete f.anyone;
+      if (!canEdit(f)) return error(403, 'Cannot update permissions');
+      if (changedPermission === 'anyone') delete f.anyone;
+      else {
+        const others = (list) => list?.filter((email) => permissionId(email) !== decodeURIComponent(changedPermission));
+        const [editors, viewers] = [others(f.editors), others(f.viewers)];
+        if (editors?.length === f.editors?.length && viewers?.length === f.viewers?.length) return error(404, 'Permission not found');
+        Object.assign(f, { editors, viewers });
+      }
       return new Response(null, { status: 204 });
     }
     const share = /^\/drive\/v3\/files\/([^/]+)\/permissions$/.exec(path)?.[1];
@@ -410,11 +433,13 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       const item = g.files.get(share);
       if (!item || !role(item)) return error(404, 'File not found');
       const describe = (file) => [
-        { type: 'user', role: 'owner', emailAddress: file.account },
-        ...(file.editors ?? []).map((emailAddress) => ({ type: 'user', role: 'writer', emailAddress })),
-        ...(file.viewers ?? []).map((emailAddress) => ({ type: 'user', role: 'reader', emailAddress })),
+        { id: permissionId(file.account), type: 'user', role: 'owner', emailAddress: file.account },
+        ...(file.editors ?? []).map((emailAddress) => ({ id: permissionId(emailAddress), type: 'user', role: 'writer', emailAddress })),
+        ...(file.viewers ?? []).map((emailAddress) => ({ id: permissionId(emailAddress), type: 'user', role: 'reader', emailAddress })),
         ...(file.anyone ? [{ id: 'anyone', type: 'anyone', role: file.anyone }] : []),
-        ...(file.inheritedPermissionsDisabled ? [] : file.parents.flatMap((parent) => g.files.has(parent) ? describe(g.files.get(parent)) : [])),
+        // 關掉繼承後，上層的共用對象仍列在清單裡，但只看得到名稱。
+        ...file.parents.flatMap((parent) => g.files.has(parent) ? describe(g.files.get(parent)) : [])
+          .map((entry) => file.inheritedPermissionsDisabled && entry.role !== 'owner' ? { ...entry, role: 'reader', view: 'metadata' } : entry),
       ];
       return json({ permissions: describe(item) });
     }
@@ -427,20 +452,22 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       if (body.emailAddress === SERVICE_ACCOUNT && file.mimeType === SPREADSHEET) state.books[file.id] ??= newBook(file.name);
       if (body.role === 'writer') (file.editors ??= []).push(body.emailAddress);
       else (file.viewers ??= []).push(body.emailAddress);
-      return json({ id: `perm-${crypto.randomUUID()}` });
+      return json({ id: permissionId(body.emailAddress) });
     }
     const id = /^\/drive\/v3\/files\/([^/]+)$/.exec(path)?.[1];
     const file = id && g.files.get(decodeURIComponent(id));
     if (!file || !role(file) || (file.driveId && url.searchParams.get('supportsAllDrives') !== 'true')) return error(404, 'File not found');
     if (method === 'PATCH') {
-      if (!canEdit(file)) return error(403, 'The user does not have sufficient permissions for this file.', 'insufficientFilePermissions');
+      const lagging = account !== file.account && state.shareLag > 0 && state.shareLag--;
+      if (lagging || !canEdit(file)) return error(403, 'The user does not have sufficient permissions for this file.', 'insufficientFilePermissions');
       const [add, remove] = ['addParents', 'removeParents'].map((name) => url.searchParams.get(name));
       if (add) {
         // 編輯者可以把項目從一個自己能編輯的資料夾，移到另一個自己能編輯的資料夾。
         const bad = parentsOk([remove, add].filter(Boolean));
         if (bad) return bad;
         if (remove !== file.parents[0]) return error(403, 'Increasing the number of parents is not allowed', 'cannotAddParent');
-        if (state.moves === 'deny') return error(403, 'Cannot move this item', 'cannotMoveItem');
+        if (state.moves === 'deny' || state.movesLeft <= 0) return error(403, 'Cannot move this item', 'cannotMoveItem');
+        state.movesLeft--;
         if (state.moves !== 'ignore') file.parents = [add];
       }
       Object.assign(file, body === undefined ? {} : typeof body === 'object' ? body : JSON.parse(body));
@@ -457,7 +484,7 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       appProperties: file.appProperties,
       owners: [{ emailAddress: file.account }],
       size: file.data?.length,
-      capabilities: { canEdit: canEdit(file), canShare: canEdit(file), canAddChildren: file.mimeType === FOLDER && canEdit(file), canListChildren: file.mimeType === FOLDER },
+      capabilities: { canEdit: canEdit(file), canShare: canEdit(file), canAddChildren: file.mimeType === FOLDER && canEdit(file), canListChildren: file.mimeType === FOLDER && role(file) !== 'metadata' },
     });
   }
 
@@ -592,6 +619,19 @@ export function createBackend({ password = 'correct-horse' } = {}) {
       state.users[email].app_metadata.outfit_drive = { root, token: Buffer.concat([iv, ciphertext]).toString('base64') };
       return token;
     },
+    /** 改成 2026-12-18 那版綁定後的樣子：四個照片資料夾（和 Outfit 建立的試算表）包在「Outfit 雲端資料」裡。回傳那一層的編號。 */
+    useLegacyLayout(email = OWNER) {
+      const { files } = state.google;
+      const record = state.users[email].app_metadata.outfit_personal_photos;
+      if (record.photoRoot !== record.rootId) return record.photoRoot;
+      const id = `folder-legacy-${crypto.randomUUID()}`;
+      files.set(id, { id, name: 'Outfit 雲端資料', mimeType: FOLDER, account: files.get(record.folders.item).account, app: true,
+        appProperties: { outfit_place: 'data:' + record.rootId }, parents: [record.rootId], trashed: false });
+      for (const folder of Object.values(record.folders)) Object.assign(files.get(folder), { parents: [id], inheritedPermissionsDisabled: true });
+      if (files.get(record.sheetId).app) files.get(record.sheetId).parents = [id];
+      record.photoRoot = id;
+      return id;
+    },
     /** 某個 Google 帳號在雲端硬碟裡擁有的檔案（含資料夾）。 */
     driveFiles: (account = 'frank-google') => [...state.google.files.values()].filter((f) => f.account === account),
     /** 使用者自己在雲端硬碟建的資料夾（不是網站建的），回傳編號；editors／viewers 是分享對象。 */
@@ -668,6 +708,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           'select model, device, state, error, wake_at from public.outfit_chat_jobs order by wake_at');
         return res.end(JSON.stringify(rows));
       }
+      // 把綁定好的 Frank 改回舊版的資料夾位置，測搬移。
+      if (req.url === '/legacy') return res.end(backend.useLegacyLayout());
       if (req.url === '/wipe') return res.end(String((backend.sheet('Items').cells.length = 1)));
       // 讓憑證過期，測自動換新。
       if (req.url === '/expire') return res.end(String(backend.state.sessions.forEach((s) => { s.access = crypto.randomUUID(); })));

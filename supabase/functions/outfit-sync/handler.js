@@ -5,7 +5,7 @@ import { DEVICE_KEYS, verifyDeviceLogin } from './devices.mjs';
 import { createDrivePhotoActions } from './drive-photo.mjs';
 import { DRIVE_WRITE, SHEETS_WRITE, serviceAccountToken } from './google-account.mjs';
 import { workspaceDirectory } from './workspace-drive.mjs';
-import { APP_FOLDER_NAME, createPersonalDrive, privatePhotoPayload } from './personal-drive.mjs';
+import { createPersonalDrive, privatePhotoPayload } from './personal-drive.mjs';
 
 export const TABLES = {
   Items: ['item_id', 'name', 'category', 'color', 'color_hex', 'fit', 'brand', 'size', 'material', 'location', 'ownership_status', 'wear_status', 'main_photo_id', 'tags', 'wear_count', 'last_worn', 'feedback_json', 'official_url', 'collaboration', 'product_code'],
@@ -478,7 +478,7 @@ export function createHandler(env, request = fetch, { deviceKeys = DEVICE_KEYS }
    * 還沒同意過或授權失效時丟 drive_auth，前端收到就開 Google 同意頁。
    */
   async function connectPersonal(user, root, sheet) {
-    const { record, isPublic } = await personal.connect(user, root, sheet);
+    const { record, isPublic, finish } = await personal.connect(user, root, sheet);
     const { token } = driveOf(user);
     const existing = await readBook(record.sheetId, personal.sheetToken);
     const book = await openBook(record.sheetId, personal.sheetToken, existing);
@@ -490,8 +490,10 @@ export function createHandler(env, request = fetch, { deviceKeys = DEVICE_KEYS }
     await revoke(token);
     // 舊照片不在新位置不擋綁定：紀錄照留，講清楚有幾個檔案讀不到。
     const outside = await workspaces.outsidePhotos(workspaces.requireLinked(user), existing.tables.Photos ?? []);
+    const kept = await finish();
     const notice = [
-      outside ? `試算表裡有 ${outside} 個舊照片檔不在「${APP_FOLDER_NAME}」，其他裝置看不到，請在拍照的裝置重新加入` : '',
+      outside ? `試算表裡有 ${outside} 個舊照片檔不在照片資料夾裡，其他裝置看不到，請在拍照的裝置重新加入` : '',
+      kept.length ? `照片資料夾已放在指定資料夾。「${kept.join('」「')}」裡還有其他檔案或無法確認，先保留，沒有要用可以自己刪除` : '',
       isPublic ? '照片資料夾目前是公開連結，請在 Google 雲端硬碟把一般存取權改成「限制」' : '',
     ].filter(Boolean).join('；');
     return { linked: true, folderUrl: folderLink(record.rootId), name: book.title, sheetUrl: book.url, ...(notice ? { notice } : {}) };

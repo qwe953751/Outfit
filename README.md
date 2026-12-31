@@ -21,7 +21,7 @@
 - 密碼保護的是雲端；已登入的瀏覽器，能使用它的人都看得到衣櫃。
 - 工作台由 GPT 與 Gemini 各自回覆並提出搭配（兩者都先由私人 Mac 執行，Mac 不在線或失敗時由 24 小時開機的公司 Windows 接手），選得相近時另列共識。按「新對話」可清掉訊息重新開始。可只用文字提問、指定單品或靈感圖，或勾「用我的衣櫃搭」。提到活動會先查場次與服裝規定並附來源。訪客或尚未綁定 Google 時使用規則引擎。見 [開發環境](Doc/開發環境.md#訂閱-worker)。
 - Gemini 搜尋需要登入、綁定 Google 試算表以及可領件的 Worker（私人 Mac 優先，公司 Windows 接手）。Gemini 4 Hydrogen（Low）比較上傳預覽、已同步的單品描述和可讀取的衣櫃預覽，最多回傳兩件並附比對理由。訪客或 Gemini 搜尋失敗時用本機顏色與輪廓比對。
-- Frank 沿用原資料夾與試算表。照片由原 Gmail 以 `drive.file` 上傳到資料夾裡由 Outfit 建立的「Outfit 雲端資料」。Frank 的 Worker 用自己的 Outfit 帳號唯讀取圖，Google 憑證留在後端。 [Google 雲端設定](Doc/Google雲端設定.md)
+- Frank 沿用原資料夾與試算表。照片由原 Gmail 以 `drive.file` 上傳到資料夾裡由 Outfit 建立的四個照片資料夾。Frank 的 Worker 用自己的 Outfit 帳號唯讀取圖，Google 憑證留在後端。 [Google 雲端設定](Doc/Google雲端設定.md)
 - 首次開啟新版會保留本機舊資料並升級 IndexedDB。舊版分頁請重新整理後繼續操作。
 
 後續項目見 [TODO](Doc/TODO.md)。

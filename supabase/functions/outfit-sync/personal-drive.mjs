@@ -1,8 +1,8 @@
 import { DRIVE_FILE, DRIVE_READ, DRIVE_WRITE, SHEETS_WRITE, isGoogleUserEmail, isServiceEmail, serviceAccountToken, uploadAccountToken } from './google-account.mjs';
 import { isDriveId } from './chat-contract.mjs';
 
-/** Outfit 在使用者指定的資料夾裡自己建立的資料夾，四個照片資料夾都在裡面。 */
-export const APP_FOLDER_NAME = 'Outfit 雲端資料';
+/** 2026-12-18 那版把四個照片資料夾包在這一層裡。現在直接放在使用者指定的資料夾，這裡只用來搬出來。 */
+const LEGACY_FOLDER_NAME = 'Outfit 雲端資料';
 const STAGING_NAME = 'Outfit 設定中（完成後自動移除）';
 export const PHOTO_FOLDER_NAMES = { item: '單品原圖', inspiration: '靈感原圖', wear: '實穿原圖', preview: '預覽' };
 export const PHOTO_FOLDER_TYPE = 'application/vnd.google-apps.folder';
@@ -54,7 +54,7 @@ export function privatePhotoPayload(env, fail) {
  * 「同步紀錄與照片」：使用者在 Google 同意頁按一次允許就綁定，不用選檔案，也不用管理者逐一核准。
  *
  * 只要求 drive.file：App 只碰得到自己建立的檔案，碰不到使用者硬碟的其他東西。代價是 App 也打不開使用者
- * 指定的資料夾，所以由它建立「Outfit 雲端資料」，再由對指定資料夾有編輯權的服務帳號移進去。
+ * 指定的資料夾，所以由它建立四個照片資料夾，再由對指定資料夾有編輯權的服務帳號移進去。
  */
 export function createPersonalDrive({ env, request, drive, fail, codec, sheetName }) {
   const oauth = () => ({ clientId: env('GOOGLE_OAUTH_CLIENT_ID'), clientSecret: env('GOOGLE_OAUTH_CLIENT_SECRET') });
@@ -79,7 +79,7 @@ export function createPersonalDrive({ env, request, drive, fail, codec, sheetNam
   /** 只用來把 Outfit 自己的資料夾移進指定資料夾。 */
   const moverToken = serviceToken(DRIVE_WRITE);
   const getFile = (token, id) => drive(token, '/files/' + encodeURIComponent(id) +
-    '?supportsAllDrives=true&fields=id,name,mimeType,parents,owners(emailAddress),driveId,trashed,capabilities(canAddChildren,canEdit,canShare)');
+    '?supportsAllDrives=true&fields=id,name,mimeType,parents,owners(emailAddress),driveId,trashed,capabilities(canAddChildren,canEdit,canShare,canListChildren)');
   const isFolder = (file, id) => file?.id === id && file.mimeType === PHOTO_FOLDER_TYPE && !file.driveId && file.trashed === false;
   const denied = () => fail('drive_auth', '請在 Google 同意頁按「允許」，Outfit 才能同步照片');
   const accountChanged = () => fail('drive_folder_locked', '請沿用目前綁定的資料夾與試算表；要換資料夾請先解除綁定');
@@ -165,104 +165,199 @@ export function createPersonalDrive({ env, request, drive, fail, codec, sheetNam
 
   const tagged = async (token, value, mimeType = PHOTO_FOLDER_TYPE) => (await drive(token, '/files?' + new URLSearchParams({
     q: `appProperties has { key='${TAG}' and value='${value}' } and mimeType = '${mimeType}' and trashed = false`,
-    corpora: 'user', fields: 'files(id,parents,appProperties)', pageSize: '10',
+    corpora: 'user', fields: 'files(id,name,parents,appProperties)', pageSize: '10',
   })))?.files?.[0];
   const create = (token, name, tag, parent, mimeType = PHOTO_FOLDER_TYPE) => drive(token, '/files?fields=id,parents', {
     name, mimeType, appProperties: { [TAG]: tag }, ...(parent ? { parents: [parent] } : {}),
   });
-  const patch = (token, id, body, query = {}) =>
-    request(DRIVE + '/files/' + encodeURIComponent(id) + '?' + new URLSearchParams({ fields: 'id', ...query }), {
-      method: 'PATCH', redirect: 'error', signal: AbortSignal.timeout(20_000),
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
+  const send = (token, path, init) => request(DRIVE + '/files/' + path, {
+    redirect: 'error', signal: AbortSignal.timeout(20_000), ...init, headers: { Authorization: 'Bearer ' + token, ...init.headers },
+  });
+  const patch = (token, id, body, query = {}) => send(token, encodeURIComponent(id) + '?' + new URLSearchParams({ fields: 'id', ...query }), {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
 
+  /** 打得開這個項目的人。關掉繼承的資料夾，上層的共用對象仍會列出來（view=metadata），只看得到名稱，不算。 */
+  const permissionsOf = async (token, id) =>
+    ((await drive(token, '/files/' + id + '/permissions?fields=permissions(id,type,role,emailAddress,view)'))?.permissions ?? [])
+      .filter((entry) => entry.view !== 'metadata');
+  const isWriter = (entry) => entry.role === 'writer' && entry.emailAddress?.toLowerCase() === writerEmail.toLowerCase();
   async function shareWithWriter(token, id) {
-    const { permissions = [] } = await drive(token, '/files/' + id + '/permissions?fields=permissions(type,role,emailAddress)') ?? {};
-    if (permissions.some((entry) => entry.role === 'writer' && entry.emailAddress?.toLowerCase() === writerEmail.toLowerCase())) return;
+    if ((await permissionsOf(token, id)).some(isWriter)) return;
     if (!await drive(token, '/files/' + id + '/permissions?sendNotificationEmail=false',
       { type: 'user', role: 'writer', emailAddress: writerEmail })) throw fail('drive_folder', 'Google 未能分享 Outfit 的雲端資料夾');
   }
-
-  /** 「Outfit 雲端資料」的編號，沒有就建立並放進使用者指定的資料夾。Google 不給看上層時，視為還在原位。 */
-  async function appFolder(token, rootId) {
-    let [folder, staging] = await Promise.all([tagged(token, 'data:' + rootId), tagged(token, 'staging:' + rootId)]);
-    // 資料夾已經到位，暫存資料夾就不留在使用者的雲端硬碟；清不掉也不影響綁定。
-    const placed = async (id) => {
-      if (staging) await patch(token, staging.id, { trashed: true }).catch(() => undefined);
-      return id;
-    };
-    if (folder && (!folder.parents?.length || folder.parents[0] === rootId)) return placed(folder.id);
-    if (folder && folder.parents[0] !== staging?.id) {
-      throw fail('drive_folder', `「${APP_FOLDER_NAME}」已被移出指定資料夾，請在 Google 雲端硬碟移回後再按一次`);
+  /** 照片資料夾只給本人：收回服務帳號搬移時用的權限，回傳其餘的共用設定。 */
+  async function withdrawWriter(token, id) {
+    const permissions = await permissionsOf(token, id);
+    for (const entry of permissions.filter(isWriter)) {
+      const res = await send(token, id + '/permissions/' + encodeURIComponent(entry.id), { method: 'DELETE' });
+      if (!res.ok && res.status !== 404) console.error('Outfit folder permission cleanup failed: HTTP ' + res.status);
     }
-    if (!folder) {
-      // Google 若肯讓 App 直接放進指定資料夾，一步就完成。
-      const direct = await create(token, APP_FOLDER_NAME, 'data:' + rootId, rootId).catch(refused);
-      if (direct?.parents?.[0] === rootId) return placed(direct.id);
-      if (direct) await patch(token, direct.id, { trashed: true });
-    }
-    // 先確認服務帳號放得進去，才在使用者的雲端硬碟建立東西。
-    const mover = await moverToken();
-    const root = await getFile(mover, rootId).catch(refused);
-    if (!isFolder(root, rootId) || root.capabilities?.canAddChildren !== true) throw needShare();
-    staging ??= await create(token, STAGING_NAME, 'staging:' + rootId);
-    folder ??= await create(token, APP_FOLDER_NAME, 'data:' + rootId, staging.id);
-    await shareWithWriter(token, staging.id);
-    let moved;
-    for (const wait of [0, 700, 1500, 3000]) {
-      // 剛分享的權限要一點時間才生效，這段期間 Google 回 404。
-      if (wait) await pause(wait);
-      moved = await patch(mover, folder.id, {}, { addParents: rootId, removeParents: staging.id, fields: 'id,parents' });
-      if (moved.status !== 404) break;
-    }
-    const parent = moved.ok ? (await moved.json()).parents?.[0] ?? rootId : '';
-    if (parent !== rootId) {
-      console.error('Outfit folder placement failed: HTTP ' + moved.status);
-      throw fail('drive_folder', `Google 沒有把「${APP_FOLDER_NAME}」放進指定資料夾。請在 Google 雲端硬碟打開「${STAGING_NAME}」，把裡面的「${APP_FOLDER_NAME}」拖進指定資料夾，再回來按一次「確認授權並綁定」`);
-    }
-    return placed(folder.id);
+    return permissions.filter((entry) => !isWriter(entry));
   }
 
-  async function photoFolders(token, rootId, photoRoot) {
-    return Object.fromEntries(await Promise.all(FOLDER_KINDS.map(async (kind) => {
-      const existing = await tagged(token, kind + ':' + rootId);
-      if (existing?.parents?.[0] === photoRoot) return [kind, existing.id];
-      const { id } = await create(token, PHOTO_FOLDER_NAMES[kind], kind + ':' + rootId, photoRoot);
+  /**
+   * 四個照片資料夾（還沒有試算表時連同試算表）直接放在使用者指定的資料夾 rootId。
+   *
+   * App 打不開指定資料夾，所以先建在暫存資料夾，再由服務帳號移進去。2026-12-18 那版把四個資料夾包在
+   * 「Outfit 雲端資料」裡，走同一條路搬出來：檔案編號不變，照片不用重傳。holders 就是這兩個中途的資料夾。
+   */
+  function placer(token, rootId, holders) {
+    let appMayPlace = true;
+    let mover;
+    /** 對指定資料夾有編輯權的服務帳號；沒有就先請使用者分享，不在他的雲端硬碟留下東西。 */
+    async function rootMover() {
+      if (!mover) {
+        const service = await moverToken();
+        const root = await getFile(service, rootId).catch(refused);
+        if (!isFolder(root, rootId) || root.capabilities?.canAddChildren !== true) throw needShare();
+        mover = service;
+      }
+      return mover;
+    }
+
+    /** 找到或建立這個項目。回傳的 holder 是它現在待的中途資料夾，空白＝已經在指定資料夾。 */
+    async function prepare(kind, file) {
+      const [name, type] = kind === 'sheet' ? [sheetName, SHEET_TYPE] : [PHOTO_FOLDER_NAMES[kind], PHOTO_FOLDER_TYPE];
+      const tag = kind + ':' + rootId;
       // 指定資料夾若開了連結共用，照片資料夾不跟著公開；照片只由 Outfit 後端用本人授權讀寫。
-      await patch(token, id, { inheritedPermissionsDisabled: true });
-      return [kind, id];
-    })));
+      const ready = async (id, holder) => {
+        if (type === PHOTO_FOLDER_TYPE) await patch(token, id, { inheritedPermissionsDisabled: true });
+        return { kind, name, id, holder };
+      };
+      if (file) {
+        // Google 不給看上層時，視為還在原位。
+        if (!file.parents?.length || file.parents[0] === rootId) return { kind, name, id: file.id };
+        const holder = holders.find((entry) => entry.id === file.parents[0]);
+        if (!holder) throw fail('drive_folder', `「${name}」已被移出指定資料夾，請在 Google 雲端硬碟移回後再按一次`);
+        return ready(file.id, holder);
+      }
+      // Google 若肯讓 App 直接放進指定資料夾，一步就完成。
+      const direct = appMayPlace ? await create(token, name, tag, rootId, type).catch(refused) : null;
+      if (direct?.parents?.[0] === rootId) return ready(direct.id);
+      if (direct) await patch(token, direct.id, { trashed: true });
+      appMayPlace = false;
+      await rootMover();
+      let staging = holders.find((entry) => entry.name === STAGING_NAME);
+      if (!staging) {
+        staging = { id: (await create(token, STAGING_NAME, 'staging:' + rootId)).id, name: STAGING_NAME };
+        holders.push(staging);
+      }
+      return ready((await create(token, name, tag, staging.id, type)).id, staging);
+    }
+
+    /** 上層不再是中途的資料夾，就是搬走了。App 看得到中途的資料夾，看不到指定資料夾。 */
+    async function moved(res, { id, holder }) {
+      if (!res.ok) return false;
+      const parent = (await res.json()).parents?.[0];
+      return parent ? parent === rootId : (await getFile(token, id))?.parents?.[0] !== holder.id;
+    }
+    const move = (as, { id, holder }) => patch(as, id, {}, { addParents: rootId, removeParents: holder.id, fields: 'id,parents' });
+
+    async function moveAsService(service, item) {
+      let refusal = '';
+      for (const wait of [0, 700, 1500, 3000]) {
+        if (wait) await pause(wait);
+        const res = await move(service, item);
+        if (res.ok) return moved(res, item);
+        const reason = (await res.json().catch(() => null))?.error?.errors?.[0]?.reason ?? '';
+        refusal = 'HTTP ' + res.status + ' ' + reason;
+        // 剛分享的權限要一點時間才生效，這段期間 Google 回 404 或權限不足。
+        if (res.status !== 404 && reason !== 'insufficientFilePermissions') break;
+      }
+      console.error('Outfit folder placement failed: ' + refusal);
+      return false;
+    }
+
+    /** 一次搬一個，第一個不成就停。已搬和沒搬的都還能同步，再按一次會接著做。 */
+    async function settle(items) {
+      const waiting = items.filter((item) => item.holder);
+      while (appMayPlace && waiting.length) {
+        if (await moved(await move(token, waiting[0]), waiting[0])) waiting.shift();
+        else appMayPlace = false;
+      }
+      if (!waiting.length) return;
+      const service = await rootMover();
+      try {
+        await Promise.all([...new Set(waiting.flatMap((item) => [item.holder.id, item.id]))].map((id) => shareWithWriter(token, id)));
+        for (const item of waiting) {
+          if (!await moveAsService(service, item)) {
+            throw fail('drive_folder', `Google 沒有把「${item.name}」放進指定資料夾。請在 Google 雲端硬碟打開「${item.holder.name}」，把裡面 Outfit 的項目全部拖進指定資料夾，再回來按一次`);
+          }
+        }
+      } catch (error) {
+        await Promise.allSettled(waiting.filter((item) => item.kind !== 'sheet').map((item) => withdrawWriter(token, item.id)));
+        throw error;
+      }
+    }
+    return { prepare, settle };
   }
 
-  async function ownSheet(token, rootId, photoRoot) {
-    const { id } = await tagged(token, 'sheet:' + rootId, SHEET_TYPE) ??
-      await create(token, sheetName, 'sheet:' + rootId, photoRoot, SHEET_TYPE);
+  /**
+   * 搬空的中途資料夾丟進垃圾桶，回傳留下來的名稱。App 看不到使用者自己放進去的檔案，要由服務帳號確認是空的；
+   * 不是空的或確認不了就留著，不影響綁定。
+   */
+  async function clearHolders(token, holders, placed) {
+    const kept = [];
+    for (const { id, name } of holders) {
+      const cleared = await (async () => {
+        await shareWithWriter(token, id);
+        const service = await moverToken();
+        if ((await getFile(service, id))?.capabilities?.canListChildren !== true) return false;
+        const query = '/files?' + new URLSearchParams({ q: `'${id}' in parents and trashed = false`, fields: 'files(id)', pageSize: '100' });
+        for (const reader of [service, token]) {
+          const { files } = await drive(reader, query) ?? {};
+          // 剛搬走的項目可能還在 Google 的清單裡，已經確認過位置，不算。
+          if (!files || files.some((file) => !placed.includes(file.id))) return false;
+        }
+        return (await patch(token, id, { trashed: true })).ok;
+      })().catch(() => false);
+      if (!cleared) kept.push(name);
+    }
+    return kept;
+  }
+
+  /** 等服務帳號打得開剛建好的試算表。 */
+  async function openToWriter(token, id) {
     await shareWithWriter(token, id);
     for (const wait of [700, 1500, 3000]) {
       if (await getFile(await sheetToken(), id)) break;
       await pause(wait);
     }
-    return id;
   }
 
-  /** 用存好的授權綁定；還沒授權或授權失效時丟 drive_auth，前端就開同意頁。可以重複執行。 */
+  /**
+   * 用存好的授權綁定；還沒授權或授權失效時丟 drive_auth，前端就開同意頁。可以重複執行。
+   * finish 等 record 存好才呼叫：先存新位置，再丟掉搬空的舊資料夾。
+   */
   async function connect(user, rootId, currentSheet) {
     const target = recordTarget(user, rootId, currentSheet);
     const credential = user.app_metadata.outfit_personal_photos?.credential;
     if (!credential) throw denied();
     const token = await userToken(user, credential);
-    const sheet = target.sheetId ? await readSheet(target.sheetId) : null;
-    const photoRoot = await appFolder(token, rootId);
-    if (sheet?.parents?.length && ![rootId, photoRoot].includes(sheet.parents[0])) {
+    const [sheet, legacy, staging, ownSheet, ...existing] = await Promise.all([
+      target.sheetId ? readSheet(target.sheetId) : null,
+      tagged(token, 'data:' + rootId), tagged(token, 'staging:' + rootId), tagged(token, 'sheet:' + rootId, SHEET_TYPE),
+      ...FOLDER_KINDS.map((kind) => tagged(token, kind + ':' + rootId)),
+    ]);
+    const holders = [legacy && { id: legacy.id, name: legacy.name || LEGACY_FOLDER_NAME }, staging && { id: staging.id, name: STAGING_NAME }].filter(Boolean);
+    if (sheet?.parents?.length && ![rootId, ...holders.map((holder) => holder.id)].includes(sheet.parents[0])) {
       throw fail('drive_sheet', '原試算表不在這個資料夾裡，請把它移進來，或改貼試算表所在的資料夾');
     }
-    const [folders, sheetId] = await Promise.all([
-      photoFolders(token, rootId, photoRoot), target.sheetId || ownSheet(token, rootId, photoRoot),
-    ]);
-    const { permissions = [] } = await drive(token, '/files/' + folders.item + '/permissions?fields=permissions(type)') ?? {};
+    const { prepare, settle } = placer(token, rootId, holders);
+    const items = [];
+    for (const [index, kind] of FOLDER_KINDS.entries()) items.push(await prepare(kind, existing[index]));
+    // 綁定的若是使用者自己的試算表（例如 Frank 的），留在原位不動。
+    if (!target.sheetId || target.sheetId === ownSheet?.id) items.push(await prepare('sheet', ownSheet));
+    await settle(items);
+    const { sheet: sheetId = target.sheetId, ...folders } = Object.fromEntries(items.map(({ kind, id }) => [kind, id]));
+    if (!target.sheetId) await openToWriter(token, sheetId);
+    const access = await Promise.all(FOLDER_KINDS.map((kind) => withdrawWriter(token, folders[kind])));
     return {
-      record: { rootId, sheetId, photoRoot, folders, credential },
-      isPublic: permissions.some((entry) => ['anyone', 'domain'].includes(entry.type)),
+      record: { rootId, sheetId, photoRoot: rootId, folders, credential },
+      isPublic: access.flat().some((entry) => ['anyone', 'domain'].includes(entry.type)),
+      finish: () => clearHolders(token, holders, [...Object.values(folders), sheetId]),
     };
   }
 
